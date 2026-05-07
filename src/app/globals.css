@@ -1,0 +1,63 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-talent), ui-sans-serif, system-ui, sans-serif;
+
+  --color-bg: #ffffff;
+  --color-bg-soft: #f7f8fb;
+  --color-fg: #0e1015;
+  --color-fg-muted: #6b7280;
+  --color-fg-subtle: #9ca3af;
+  --color-border: #e7e8ec;
+  --color-border-soft: #f0f1f4;
+
+  --color-primary: #a89bfb;
+  --color-primary-strong: #8b7df0;
+  --color-primary-soft: #c8c0fb;
+  --color-primary-bg: #f1eeff;
+
+  --color-success: #1fc77a;
+  --color-error: #ef4444;
+  --color-pink: #ec4899;
+  --color-cyan: #14b8c4;
+  --color-lime: #b5e853;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+html,
+body {
+  font-family: var(--font-talent), ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  color: var(--color-fg);
+  background: #f8f9fc;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  /* TalentFS ships only Light + Regular — synthesize bolder weights */
+  font-synthesis-weight: auto;
+}
+
+/* Force every element to inherit the project font, beating any
+   user-agent default on form controls. */
+*,
+::before,
+::after {
+  font-family: inherit;
+}
+
+/* Hide native password reveal in Edge/IE */
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}
+
+/* Hide default search clear/decoration */
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+}
