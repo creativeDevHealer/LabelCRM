@@ -61,3 +61,10 @@ input[type="search"]::-webkit-search-cancel-button,
 input[type="search"]::-webkit-search-decoration {
   -webkit-appearance: none;
 }
+
+/* Images are decorative/UI assets — never let the browser drag them as a
+   ghost (which steals drop-zone interactions and looks unprofessional). */
+img {
+  -webkit-user-drag: none;
+  user-select: none;
+}

@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { postAuthDestination } from "@/lib/auth/redirects";
 
 export type VerifyResult = { error: string } | undefined;
 
@@ -12,10 +13,10 @@ export async function verifySignupOtp(
   const token = String(formData.get("token") ?? "").trim();
 
   if (!email) return { error: "כתובת דוא׳ל חסרה" };
-  if (token.length !== 6) return { error: "יש להזין קוד בן 6 ספרות" };
+  if (token.length === 0) return { error: "יש להזין את הקוד שקיבלת בדוא׳ל" };
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.verifyOtp({
+  const { data, error } = await supabase.auth.verifyOtp({
     email,
     token,
     type: "signup",
@@ -31,7 +32,7 @@ export async function verifySignupOtp(
     return { error: error.message };
   }
 
-  redirect("/dashboard");
+  redirect(postAuthDestination(data.user));
 }
 
 export async function resendSignupOtp(email: string): Promise<VerifyResult> {

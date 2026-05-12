@@ -1,0 +1,170 @@
+"use client";
+
+/* eslint-disable @next/next/no-img-element */
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import { CircleCheckIcon, SpinnerIcon } from "@/components/icons";
+
+const PLAN_FEATURES = [
+  "ניהול לקוחות, לידים ומשימות ללא הגבלה",
+  "עוזר AI חכם שמבין עברית מושלמת",
+  "אוטומציות לחיסכון של שעות עבודה בשבוע",
+  "קליטת לידים ישירות מהוואטסאפ והמייל",
+  "תמיכה אנושית מהירה (בעברית כמובן)",
+];
+
+export default function PlanPage() {
+  const router = useRouter();
+  const [pending, startTransition] = React.useTransition();
+
+  const handleStart = () => {
+    startTransition(() => {
+      router.push("/dashboard");
+    });
+  };
+
+  return (
+    <div className="flex h-screen gap-0 overflow-hidden bg-white p-6">
+      {/* Form panel — RTL start (right) */}
+      <main className="relative z-10 flex flex-1 flex-col overflow-y-auto rounded-xl bg-white px-12 py-8 lg:px-16 lg:py-10">
+        <header className="flex justify-start">
+          <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
+        </header>
+
+        <div className="mt-10 flex flex-1 flex-col gap-8">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <h1 className="text-[44px] leading-[1.05] tracking-tight text-[var(--color-fg)]">
+              <span className="font-light">הכל מוכן!</span>
+              <br />
+              <span className="font-bold">בואו נתחיל להגדיל הכנסות</span>
+            </h1>
+            <p className="max-w-[480px] text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
+              המערכת מוגדרת לפי היעדים שהזנת. נשאר רק לבחור מסלול.
+            </p>
+          </div>
+
+          {/* Pricing card */}
+          <div className="relative mx-auto w-full max-w-[480px] rounded-2xl border border-[var(--color-primary)] bg-white p-8 text-center shadow-[0_8px_24px_rgba(168,155,251,0.12)]">
+            {/* "מומלץ" corner badge — rounded top-right matches the card's
+                corner radius; other corners stay sharp so the badge sits flush
+                in the corner with no whitespace. */}
+            <span className="absolute right-0 top-0 inline-flex items-center rounded-tr-2xl rounded-bl-2xl bg-[var(--color-primary)] px-5 py-2 text-[12px] font-medium text-white">
+              מומלץ
+            </span>
+
+            <div className="flex flex-col items-center gap-1">
+              <span className="text-[15px] font-semibold text-[var(--color-fg)]">
+                מסלול Pro
+              </span>
+              <h2 className="text-[40px] font-bold leading-[1.05] tracking-tight text-[var(--color-primary-strong)]">
+                ללא עלות ל30 ימים!
+              </h2>
+              <p className="mt-1 text-[16px] font-semibold text-[var(--color-fg)]">
+                גישה מלאה לכל המערכת
+              </p>
+              <p className="text-[13px] text-[var(--color-fg-muted)]">
+                ללא התחייבות, ביטול בכל עת.
+              </p>
+            </div>
+
+            <div className="my-6 h-px w-full bg-[var(--color-border)]" />
+
+            <ul className="flex flex-col gap-4 text-right">
+              {PLAN_FEATURES.map((feature) => (
+                <li
+                  key={feature}
+                  className="flex items-center justify-start gap-3 text-[15px] text-[var(--color-fg)]"
+                >
+                  <CircleCheckIcon
+                    size={22}
+                    className="shrink-0 text-[var(--color-primary-strong)]"
+                  />
+                  <span>{feature}</span>
+                </li>
+              ))}
+            </ul>
+
+            <button
+              type="button"
+              onClick={handleStart}
+              disabled={pending}
+              className="mt-8 inline-flex h-[52px] w-full items-center justify-center gap-3 rounded-xl bg-[var(--color-primary)] text-[15px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-80"
+            >
+              <span>התחל תקופת ניסיון בחינם</span>
+              {pending && <SpinnerIcon size={18} />}
+            </button>
+
+            <p className="mt-4 text-[13px] text-[var(--color-fg-muted)]">
+              ₪49.90 לחודש לאחר תקופת הניסיון
+            </p>
+          </div>
+        </div>
+      </main>
+
+      {/* Preview panel — RTL end (left) */}
+      <aside
+        aria-hidden="true"
+        className="relative hidden flex-1 overflow-hidden rounded-xl bg-[#F8F9FC] lg:block"
+      >
+        <img
+          src="/assets/auth-blur-top-left.svg"
+          alt=""
+          className="pointer-events-none absolute left-0 top-0 select-none"
+        />
+        <img
+          src="/assets/auth-blur-bottom-right.svg"
+          alt=""
+          className="pointer-events-none absolute bottom-0 right-0 select-none"
+        />
+
+        {/* Decorative gradient spheres */}
+        <img
+          src="/assets/onboarding-asset1.svg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute z-[2] h-auto select-none"
+          style={{ top: "0px", right: 0, width: "20%" }}
+        />
+        <img
+          src="/assets/onboarding-asset3.svg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute z-[2] select-none"
+          style={{ top: "17%", right: "10%", width: 32, height: 32 }}
+        />
+        <img
+          src="/assets/onboarding-asset2.svg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute z-[15] select-none"
+          style={{ bottom: "9%", left: "0px", width: "15%" }}
+        />
+
+        {/* Title block */}
+        <div
+          className="absolute z-20 flex flex-col gap-2"
+          style={{ top: "22%", right: "56px" }}
+        >
+          <span className="text-[14px] font-medium text-[var(--color-primary-strong)]">
+            לדבר עם נתוני העסק שלך
+          </span>
+          <h2 className="text-[36px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)]">
+            ניהול עסק. עכשיו בגרסת הדיאלוג.
+          </h2>
+        </div>
+
+        {/* Dashboard preview */}
+        <div
+          className="pointer-events-none absolute z-10"
+          style={{ bottom: 0, left: 0, width: "70%" }}
+        >
+          <img
+            src="/assets/onboarding-loading-layout.png"
+            alt=""
+            className="block h-auto w-full select-none"
+          />
+        </div>
+      </aside>
+    </div>
+  );
+}

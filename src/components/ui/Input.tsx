@@ -22,7 +22,7 @@ export const Input = React.forwardRef<HTMLInputElement, Props>(function Input(
       {label && (
         <label
           htmlFor={inputId}
-          className="text-[14px] font-medium text-[var(--color-fg)]"
+          className="text-[13px] font-medium text-[var(--color-fg)]"
         >
           {label}
         </label>

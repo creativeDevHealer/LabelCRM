@@ -213,3 +213,209 @@ export const TrendUpTinyIcon = (p: IconProps) =>
       <path d="M14 6h7v7" />
     </>,
   );
+
+/* ---------- Onboarding ---------- */
+
+export const UserIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21a8 8 0 0 1 16 0" />
+    </>,
+  );
+
+export const UserPlusIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <circle cx="10" cy="8" r="4" />
+      <path d="M2 21a8 8 0 0 1 16 0" />
+      <path d="M19 8v6" />
+      <path d="M22 11h-6" />
+    </>,
+  );
+
+export const BuildingIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <rect x="4" y="3" width="16" height="18" rx="2" />
+      <path d="M9 8h.01M15 8h.01M9 12h.01M15 12h.01M9 16h.01M15 16h.01" />
+    </>,
+  );
+
+export const ChevronDownIcon = (p: IconProps) =>
+  svg(p, <path d="m6 9 6 6 6-6" />);
+
+export const ArrowLeftIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
+    </>,
+  );
+
+export const XIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M18 6 6 18" />
+      <path d="m6 6 12 12" />
+    </>,
+  );
+
+export const CheckIcon = (p: IconProps) => svg(p, <path d="M20 6 9 17l-5-5" />);
+
+export const ArrowRightIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M5 12h14" />
+      <path d="m12 5 7 7-7 7" />
+    </>,
+  );
+
+export const SpinnerIcon = (p: IconProps) => {
+  const { size = 18, className = "", ...rest } = p;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      className={`animate-spin ${className}`}
+      aria-hidden="true"
+      {...rest}
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        opacity="0.25"
+      />
+      <path
+        d="M21 12a9 9 0 0 1-9 9"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+};
+
+export const BoltIcon = (p: IconProps) => {
+  const { size = 20, className, ...rest } = p;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+      {...rest}
+    >
+      <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z" />
+    </svg>
+  );
+};
+
+export const LayersIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="m12 2 9 5-9 5-9-5 9-5z" />
+      <path d="m3 17 9 5 9-5" />
+      <path d="m3 12 9 5 9-5" />
+    </>,
+  );
+
+export const ShieldCheckIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+      <path d="m9 12 2 2 4-4" />
+    </>,
+  );
+
+export const CircleCheckIcon = (p: IconProps) =>
+  svg(
+    p,
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m8 12 3 3 5-6" />
+    </>,
+  );
+
+export const SparklesIcon = (p: IconProps) => {
+  const { size = 20, className, ...rest } = p;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      className={className}
+      aria-hidden="true"
+      {...rest}
+    >
+      <path d="M12 3 13.5 8.5 19 10l-5.5 1.5L12 17l-1.5-5.5L5 10l5.5-1.5L12 3z" />
+      <path d="M19 14l.9 2.6L22.5 17.5l-2.6.9L19 21l-.9-2.6-2.6-.9 2.6-.9L19 14z" />
+    </svg>
+  );
+};
+
+export const UploadFileIcon = (p: IconProps) => {
+  const { size = 64, className, ...rest } = p;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 64 64"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+      {...rest}
+    >
+      {/* back document */}
+      <rect
+        x="18"
+        y="10"
+        width="28"
+        height="36"
+        rx="3"
+        fill="#F4F6FA"
+        stroke="#D9DCE3"
+        strokeWidth="1.5"
+      />
+      {/* front document */}
+      <rect
+        x="10"
+        y="18"
+        width="28"
+        height="36"
+        rx="3"
+        fill="#FFFFFF"
+        stroke="#D9DCE3"
+        strokeWidth="1.5"
+      />
+      {/* lines on front doc */}
+      <rect x="15" y="28" width="14" height="2" rx="1" fill="#E5E7EB" />
+      <rect x="15" y="33" width="10" height="2" rx="1" fill="#E5E7EB" />
+      <rect x="15" y="38" width="12" height="2" rx="1" fill="#E5E7EB" />
+      {/* plus circle on bottom */}
+      <circle cx="46" cy="46" r="10" fill="#A89BFB" />
+      <path
+        d="M46 41v10M41 46h10"
+        stroke="white"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+};

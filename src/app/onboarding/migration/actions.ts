@@ -1,0 +1,69 @@
+"use server";
+
+import { createClient } from "@/lib/supabase/server";
+import { updateCurrentProfile } from "@/lib/db/profile";
+
+export type OnboardingPayload = {
+  fullName: string;
+  company: string;
+  occupation: string;
+  occupationOther: string;
+  clientVolume: string;
+  mainGoal: string;
+  leadSources: string[];
+};
+
+export type MigrationResult = { error: string } | undefined;
+
+/**
+ * Final onboarding step. Writes the entire draft (collected in localStorage
+ * across steps 1–3) to the profiles row, marks onboarding complete, and
+ * mirrors the flag to user_metadata so the middleware can route without an
+ * extra database round-trip per request.
+ *
+ * Returns undefined on success so the caller can clear the local draft and
+ * navigate to /onboarding/processing.
+ */
+export async function completeOnboarding(
+  payload: OnboardingPayload,
+): Promise<MigrationResult> {
+  const fullName = payload.fullName.trim();
+  const company = payload.company.trim();
+  const occupation = payload.occupation.trim();
+  const occupationOther = payload.occupationOther.trim();
+  const clientVolume = payload.clientVolume.trim();
+  const mainGoal = payload.mainGoal.trim();
+  const leadSources = payload.leadSources.map((s) => s.trim()).filter(Boolean);
+
+  if (!fullName) return { error: "יש להזין שם מלא" };
+  if (!company) return { error: "יש להזין שם עסק / חברה" };
+  if (!occupation) return { error: "יש לבחור תחום עיסוק" };
+  if (occupation === "other" && !occupationOther) {
+    return { error: "יש לרשום את תחום העיסוק" };
+  }
+  if (!clientVolume) return { error: "יש לבחור כמות לקוחות" };
+  if (!mainGoal) return { error: "יש לבחור מטרה מרכזית" };
+  if (leadSources.length === 0) {
+    return { error: "יש לבחור לפחות מקור אחד של לידים" };
+  }
+
+  // 1) Source of truth: profiles table — single write for all onboarding data.
+  const { error: profileErr } = await updateCurrentProfile({
+    full_name: fullName,
+    company_name: company,
+    occupation,
+    occupation_other: occupation === "other" ? occupationOther : null,
+    client_volume: clientVolume,
+    main_goal: mainGoal,
+    lead_sources: leadSources,
+    onboarding_completed: true,
+  });
+  if (profileErr) return { error: profileErr };
+
+  // 2) Fast-path cache: user_metadata (read by proxy on every request)
+  const supabase = await createClient();
+  const { error: metaErr } = await supabase.auth.updateUser({
+    data: { onboarding_completed: true },
+  });
+  if (metaErr) return { error: metaErr.message };
+}

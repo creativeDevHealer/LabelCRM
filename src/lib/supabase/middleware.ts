@@ -13,6 +13,9 @@ const PUBLIC_ROUTES = [
 const isPublic = (pathname: string) =>
   PUBLIC_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
+const isOnboardingRoute = (pathname: string) =>
+  pathname === "/onboarding" || pathname.startsWith("/onboarding/");
+
 /**
  * Refresh the auth session on every request and gate protected routes.
  *
@@ -44,33 +47,78 @@ export async function updateSession(request: NextRequest) {
     },
   );
 
-  // IMPORTANT: keep `getUser()` directly after `createServerClient`. Anything
-  // between them risks the session being out of sync.
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  // Local JWT verification — validates the signature against the project's
+  // cached JWKS public key. No network call to Supabase auth, unlike
+  // `getUser()`. The SDK still refreshes near-expired tokens and pushes new
+  // cookies through the `setAll` callback above.
+  const { data: claimsData, error: claimsError } =
+    await supabase.auth.getClaims();
+
+  if (claimsError) {
+    // Stale session — the refresh token in the cookie has been rotated,
+    // revoked, or never existed. Drop the local session so this request's
+    // downstream server components (and future requests) don't keep retrying
+    // the refresh and spamming the log with `refresh_token_not_found`. The
+    // `setAll` callback above will write deletion cookies onto both the
+    // mutated request (visible to server components) and the response
+    // (visible to the browser).
+    await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+  }
+
+  const claims = claimsData?.claims;
+  const userId = claims?.sub;
+  const userMetadata = claims?.user_metadata as
+    | { onboarding_completed?: boolean }
+    | undefined;
 
   const { pathname } = request.nextUrl;
 
   // Unauthenticated request to a protected page → bounce to /login.
-  if (!user && !isPublic(pathname) && pathname !== "/") {
+  if (!userId && !isPublic(pathname) && pathname !== "/") {
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     url.searchParams.set("next", pathname);
     return NextResponse.redirect(url);
   }
 
-  // Authenticated user hitting a public auth page → send to dashboard.
-  if (
-    user &&
-    (pathname === "/login" ||
+  if (userId) {
+    const onboarded = userMetadata?.onboarding_completed === true;
+
+    // Authenticated user hitting a public auth page → punt them forward.
+    if (
+      pathname === "/login" ||
       pathname === "/signup" ||
-      pathname === "/verify")
-  ) {
-    const url = request.nextUrl.clone();
-    url.pathname = "/dashboard";
-    url.search = "";
-    return NextResponse.redirect(url);
+      pathname === "/verify"
+    ) {
+      const url = request.nextUrl.clone();
+      url.pathname = onboarded ? "/dashboard" : "/onboarding";
+      url.search = "";
+      return NextResponse.redirect(url);
+    }
+
+    // Pending onboarding → force them through it before anything else.
+    if (!onboarded && !isOnboardingRoute(pathname)) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/onboarding";
+      url.search = "";
+      return NextResponse.redirect(url);
+    }
+
+    // Already onboarded but trying to revisit onboarding → bounce home.
+    // Exception: /onboarding/processing and /onboarding/plan are the
+    // post-completion screens that run *after* onboarding_completed is flipped
+    // to true.
+    if (
+      onboarded &&
+      isOnboardingRoute(pathname) &&
+      pathname !== "/onboarding/processing" &&
+      pathname !== "/onboarding/plan"
+    ) {
+      const url = request.nextUrl.clone();
+      url.pathname = "/dashboard";
+      url.search = "";
+      return NextResponse.redirect(url);
+    }
   }
 
   return supabaseResponse;
