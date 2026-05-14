@@ -24,27 +24,27 @@ export default function PlanPage() {
   };
 
   return (
-    <div className="flex h-screen gap-0 overflow-hidden bg-white p-6">
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
       {/* Form panel — RTL start (right) */}
-      <main className="relative z-10 flex flex-1 flex-col overflow-y-auto rounded-xl bg-white px-12 py-8 lg:px-16 lg:py-10">
-        <header className="flex justify-start">
+      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
+        <header className="flex shrink-0 justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
         </header>
 
-        <div className="mt-10 flex flex-1 flex-col gap-8">
+        <div className="scrollbar-modern mt-8 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto pl-1 sm:mt-10 sm:gap-8">
           <div className="flex flex-col items-center gap-3 text-center">
-            <h1 className="text-[44px] leading-[1.05] tracking-tight text-[var(--color-fg)]">
+            <h1 className="text-[28px] leading-[1.15] tracking-tight text-[var(--color-fg)] sm:text-[36px] lg:text-[44px] lg:leading-[1.05]">
               <span className="font-light">הכל מוכן!</span>
               <br />
               <span className="font-bold">בואו נתחיל להגדיל הכנסות</span>
             </h1>
-            <p className="max-w-[480px] text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
+            <p className="max-w-[480px] text-[14px] leading-relaxed text-[var(--color-fg-muted)] sm:text-[15px]">
               המערכת מוגדרת לפי היעדים שהזנת. נשאר רק לבחור מסלול.
             </p>
           </div>
 
           {/* Pricing card */}
-          <div className="relative mx-auto w-full max-w-[480px] rounded-2xl border border-[var(--color-primary)] bg-white p-8 text-center shadow-[0_8px_24px_rgba(168,155,251,0.12)]">
+          <div className="relative mx-auto w-full max-w-[480px] rounded-2xl border border-[var(--color-primary)] bg-white p-6 text-center shadow-[0_8px_24px_rgba(168,155,251,0.12)] sm:p-8">
             {/* "מומלץ" corner badge — rounded top-right matches the card's
                 corner radius; other corners stay sharp so the badge sits flush
                 in the corner with no whitespace. */}
@@ -56,7 +56,7 @@ export default function PlanPage() {
               <span className="text-[15px] font-semibold text-[var(--color-fg)]">
                 מסלול Pro
               </span>
-              <h2 className="text-[40px] font-bold leading-[1.05] tracking-tight text-[var(--color-primary-strong)]">
+              <h2 className="text-[28px] font-bold leading-[1.1] tracking-tight text-[var(--color-primary-strong)] sm:text-[34px] lg:text-[40px] lg:leading-[1.05]">
                 ללא עלות ל30 ימים!
               </h2>
               <p className="mt-1 text-[16px] font-semibold text-[var(--color-fg)]">

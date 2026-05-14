@@ -47,7 +47,7 @@ export default async function DashboardPage() {
       : (profile?.occupation && OCCUPATION_LABELS[profile.occupation]) ?? null;
 
   return (
-    <div className="min-h-screen bg-[#f8f9fc] px-10 py-12" dir="rtl">
+    <div className="px-6 py-8 sm:px-10 sm:py-12">
       <div className="mx-auto max-w-3xl rounded-[20px] border border-[var(--color-border-soft)] bg-white p-8 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
         <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
           ברוך הבא ל-Label, {profile?.full_name ?? userEmail}

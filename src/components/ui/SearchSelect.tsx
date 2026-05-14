@@ -13,6 +13,15 @@ type Props = {
   placeholder?: string;
   searchPlaceholder?: string;
   startIcon?: React.ReactNode;
+  /**
+   * When the search yields no matches, render this option instead of a
+   * "no results" message. The callback receives the typed search text so the
+   * caller can pre-fill a custom-value input.
+   */
+  otherOption?: {
+    label: (typed: string) => string;
+    onSelect: (typed: string) => void;
+  };
 };
 
 export function SearchSelect({
@@ -23,6 +32,7 @@ export function SearchSelect({
   placeholder = "בחר מהרשימה",
   searchPlaceholder = "חיפוש...",
   startIcon,
+  otherOption,
 }: Props) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
@@ -127,11 +137,26 @@ export function SearchSelect({
               </button>
             </div>
             <ul className="max-h-[280px] overflow-y-auto">
-              {filtered.length === 0 && (
-                <li className="px-5 py-4 text-[14px] text-[var(--color-fg-subtle)]">
-                  לא נמצאו תוצאות
-                </li>
-              )}
+              {filtered.length === 0 &&
+                (otherOption ? (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        otherOption.onSelect(search.trim());
+                        setOpen(false);
+                        setSearch("");
+                      }}
+                      className="flex h-[52px] w-full items-center justify-between px-5 text-[15px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+                    >
+                      <span>{otherOption.label(search.trim())}</span>
+                    </button>
+                  </li>
+                ) : (
+                  <li className="px-5 py-4 text-[14px] text-[var(--color-fg-subtle)]">
+                    לא נמצאו תוצאות
+                  </li>
+                ))}
               {filtered.map((opt, idx) => {
                 const isSelected = opt.value === value;
                 return (

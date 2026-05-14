@@ -47,8 +47,19 @@ export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
     onFile?.(file);
   };
 
+  const openPicker = () => inputRef.current?.click();
+
   return (
     <div
+      role="button"
+      tabIndex={0}
+      onClick={openPicker}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openPicker();
+        }
+      }}
       onDragOver={(e) => {
         e.preventDefault();
         setIsDragging(true);
@@ -60,10 +71,10 @@ export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
         handleFile(e.dataTransfer.files?.[0]);
       }}
       className={[
-        "flex flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white p-8 transition-colors",
+        "flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white p-8 transition-colors focus:outline-none focus-visible:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/30",
         isDragging
           ? "border-[var(--color-primary)] bg-[var(--color-primary-bg)]/40"
-          : "border-[var(--color-border)]",
+          : "border-[var(--color-border)] hover:border-[var(--color-primary)] hover:bg-[var(--color-bg-soft)]",
       ].join(" ")}
     >
       <input
@@ -85,16 +96,20 @@ export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
 
       <div className="flex flex-col items-center gap-1 text-center">
         <p className="text-[15px] font-medium text-[var(--color-fg)]">
-          לחץ להעלאת קובץ CSV / Excel
+          העלה קובץ Excel
         </p>
         <p className="text-[13px] text-[var(--color-fg-muted)]">
-          גרור את הקובץ לכאן כדי לייבא את כל הלקוחות והלידים
+          עיון במחשב או גרור קובץ לכאן
         </p>
       </div>
 
       <button
         type="button"
-        onClick={() => inputRef.current?.click()}
+        onClick={(e) => {
+          // Prevent the outer zone's click handler from firing twice.
+          e.stopPropagation();
+          openPicker();
+        }}
         className="mt-2 h-[40px] rounded-full border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
       >
         עיון במחשב

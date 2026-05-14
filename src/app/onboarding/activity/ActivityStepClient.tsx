@@ -4,6 +4,7 @@ import * as React from "react";
 /* eslint-disable @next/next/no-img-element */
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Input } from "@/components/ui/Input";
 import { SegmentedButtons } from "@/components/ui/SegmentedButtons";
 import {
   OptionCardGroup,
@@ -56,6 +57,7 @@ const LEAD_SOURCES: OptionCardData[] = [
   { value: "organic-social", label: "סושיאל ארגוני" },
   { value: "paid-campaigns", label: "קמפיינים ממומנים" },
   { value: "outbound", label: "פניות יזומות" },
+  { value: "other", label: "אחר" },
 ];
 
 export function ActivityStepClient({ userId }: { userId: string }) {
@@ -68,6 +70,7 @@ export function ActivityStepClient({ userId }: { userId: string }) {
     MAIN_GOALS[0].value,
   );
   const [leadSources, setLeadSources] = React.useState<string[]>([]);
+  const [leadSourceOther, setLeadSourceOther] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [pending, startTransition] = React.useTransition();
 
@@ -76,6 +79,7 @@ export function ActivityStepClient({ userId }: { userId: string }) {
     if (d.clientVolume !== undefined) setClientVolume(d.clientVolume);
     if (d.mainGoal !== undefined) setMainGoal(d.mainGoal);
     if (d.leadSources !== undefined) setLeadSources(d.leadSources);
+    if (d.leadSourceOther !== undefined) setLeadSourceOther(d.leadSourceOther);
     setHydrated(true);
   }, [userId]);
 
@@ -84,8 +88,13 @@ export function ActivityStepClient({ userId }: { userId: string }) {
   // with the default state on first render.
   React.useEffect(() => {
     if (!hydrated) return;
-    writeOnboardingDraft(userId, { clientVolume, mainGoal, leadSources });
-  }, [hydrated, userId, clientVolume, mainGoal, leadSources]);
+    writeOnboardingDraft(userId, {
+      clientVolume,
+      mainGoal,
+      leadSources,
+      leadSourceOther,
+    });
+  }, [hydrated, userId, clientVolume, mainGoal, leadSources, leadSourceOther]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,13 +104,16 @@ export function ActivityStepClient({ userId }: { userId: string }) {
     if (leadSources.length === 0) {
       return setError("יש לבחור לפחות מקור אחד של לידים");
     }
+    if (leadSources.includes("other") && !leadSourceOther.trim()) {
+      return setError("יש לרשום מקור ליד מותאם אישית");
+    }
     startTransition(() => router.push("/onboarding/migration"));
   };
 
   return (
-    <div className="flex h-screen gap-0 overflow-hidden bg-white p-6">
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
       {/* Form panel — RTL start (right) */}
-      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-12 py-8 lg:px-16 lg:py-10">
+      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
         </header>
@@ -109,10 +121,10 @@ export function ActivityStepClient({ userId }: { userId: string }) {
         <form
           id="activity-form"
           onSubmit={handleSubmit}
-          className="mt-6 flex flex-1 flex-col gap-5 overflow-hidden"
+          className="scrollbar-modern mt-6 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pl-1"
         >
           <div className="flex flex-col gap-2">
-            <h1 className="text-[44px] font-bold leading-[1.05] tracking-tight text-[var(--color-fg)]">
+            <h1 className="text-[30px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)] sm:text-[36px] lg:text-[44px] lg:leading-[1.05]">
               קצת על הפעילות שלך
             </h1>
             <p className="max-w-[440px] text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
@@ -158,6 +170,17 @@ export function ActivityStepClient({ userId }: { userId: string }) {
                 value={leadSources}
                 onChange={setLeadSources}
               />
+
+              {leadSources.includes("other") && (
+                <Input
+                  name="leadSourceOther"
+                  label="מקור ליד אחר"
+                  placeholder="לדוגמה: שיתופי פעולה"
+                  value={leadSourceOther}
+                  onChange={(e) => setLeadSourceOther(e.target.value)}
+                  required
+                />
+              )}
             </div>
           </div>
 

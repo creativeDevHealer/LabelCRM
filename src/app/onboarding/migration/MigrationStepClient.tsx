@@ -15,6 +15,7 @@ import {
   clearOnboardingDraft,
   readOnboardingDraft,
 } from "@/lib/onboarding/draft";
+import { createClient } from "@/lib/supabase/client";
 import { completeOnboarding } from "./actions";
 
 export function MigrationStepClient({ userId }: { userId: string }) {
@@ -22,9 +23,9 @@ export function MigrationStepClient({ userId }: { userId: string }) {
   const [error, setError] = React.useState<string | null>(null);
   const [pending, startTransition] = React.useTransition();
   const [hasFile, setHasFile] = React.useState(false);
+  const [showSkipModal, setShowSkipModal] = React.useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const proceed = () => {
     setError(null);
 
     const draft = readOnboardingDraft(userId);
@@ -40,6 +41,19 @@ export function MigrationStepClient({ userId }: { userId: string }) {
       return;
     }
 
+    const customLeadSource = draft.leadSourceOther?.trim() ?? "";
+    if (draft.leadSources.includes("other") && !customLeadSource) {
+      setError("חסרים פרטים בשלב השני");
+      router.push("/onboarding/activity");
+      return;
+    }
+
+    // Replace the "other" sentinel with the user's typed text so the DB
+    // stores the actual custom value, not the placeholder code.
+    const leadSources = draft.leadSources.flatMap((s) =>
+      s === "other" ? [customLeadSource] : [s],
+    );
+
     startTransition(async () => {
       const result = await completeOnboarding({
         fullName: draft.fullName!,
@@ -48,21 +62,45 @@ export function MigrationStepClient({ userId }: { userId: string }) {
         occupationOther: draft.occupationOther ?? "",
         clientVolume: draft.clientVolume!,
         mainGoal: draft.mainGoal!,
-        leadSources: draft.leadSources!,
+        leadSources,
       });
       if (result?.error) {
         setError(result.error);
         return;
       }
+
+      // The action wrote `onboarding_completed: true` to user_metadata, but
+      // the JWT in the browser cookie is still the pre-update one. Force the
+      // browser-side Supabase client to refresh now (it writes new cookies
+      // synchronously in this context). Without this, the next request's
+      // middleware reads the stale JWT and bounces /dashboard back to
+      // /onboarding in a loop.
+      const supabase = createClient();
+      await supabase.auth.refreshSession();
+
       clearOnboardingDraft(userId);
+      // router.refresh() forces the next navigation to re-fetch from the
+      // server with the new cookies, so middleware decisions reflect the
+      // refreshed JWT.
+      router.refresh();
       router.push("/onboarding/processing");
     });
   };
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    proceed();
+  };
+
+  const confirmSkip = () => {
+    setShowSkipModal(false);
+    proceed();
+  };
+
   return (
-    <div className="flex h-screen gap-0 overflow-hidden bg-white p-6">
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
       {/* Form panel — RTL start (right) */}
-      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-12 py-8 lg:px-16 lg:py-10">
+      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
         </header>
@@ -70,10 +108,10 @@ export function MigrationStepClient({ userId }: { userId: string }) {
         <form
           id="migration-form"
           onSubmit={handleSubmit}
-          className="mt-6 flex flex-1 flex-col gap-5 overflow-hidden"
+          className="scrollbar-modern mt-6 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pl-1"
         >
           <div className="flex flex-col gap-2">
-            <h1 className="text-[44px] font-bold leading-[1.05] tracking-tight text-[var(--color-fg)]">
+            <h1 className="text-[30px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)] sm:text-[36px] lg:text-[44px] lg:leading-[1.05]">
               מעבר קל למערכת
             </h1>
             <p className="max-w-[440px] text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
@@ -114,8 +152,21 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           )}
         </form>
 
+        {!hasFile && (
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowSkipModal(true)}
+              disabled={pending}
+              className="text-[12px] text-[var(--color-fg-muted)] underline-offset-4 transition-colors hover:text-[var(--color-fg)] hover:underline disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              דלג בינתיים
+            </button>
+          </div>
+        )}
+
         {/* Footer with divider */}
-        <div className="mt-4 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
+        <div className="mt-3 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
           <Link
             href="/onboarding/activity"
             className="inline-flex items-center gap-2 text-[15px] font-medium text-[var(--color-fg)] hover:opacity-70"
@@ -126,10 +177,10 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           <button
             form="migration-form"
             type="submit"
-            disabled={pending}
-            className="inline-flex h-[52px] items-center gap-3 rounded-xl bg-[var(--color-fg)] px-7 text-[15px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-80"
+            disabled={pending || !hasFile}
+            className="inline-flex h-[52px] items-center gap-3 rounded-xl bg-[var(--color-fg)] px-7 text-[15px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <span>{hasFile ? "בואו נתחיל" : "דלג"}</span>
+            <span>בואו נתחיל</span>
             {pending ? <SpinnerIcon size={18} /> : <ArrowLeftIcon size={18} />}
           </button>
         </div>
@@ -203,6 +254,51 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           </div>
         </div>
       </aside>
+
+      {showSkipModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="skip-modal-title"
+          onClick={() => !pending && setShowSkipModal(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+        >
+          <div
+            dir="rtl"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+          >
+            <h2
+              id="skip-modal-title"
+              className="text-[22px] font-bold text-[var(--color-fg)]"
+            >
+              האם אתה בטוח?
+            </h2>
+            <p className="mt-2 text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
+              העלאת קובץ Excel תעזור לארגן את כל הנתונים אוטומטית ב-CRM. ללא
+              קובץ, תצטרך להוסיף את הלקוחות והלידים באופן ידני.
+            </p>
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={confirmSkip}
+                disabled={pending}
+                className="inline-flex h-[44px] items-center rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {pending ? <SpinnerIcon size={16} /> : "דלג בכל זאת"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSkipModal(false)}
+                disabled={pending}
+                className="inline-flex h-[44px] items-center rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                המשך העלאה
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

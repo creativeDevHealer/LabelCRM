@@ -90,9 +90,9 @@ export function ProfileStepClient({ userId }: { userId: string }) {
   };
 
   return (
-    <div className="flex h-screen gap-0 overflow-hidden bg-white p-6">
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
       {/* Form panel — RTL start (right) */}
-      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-12 py-8 lg:px-16 lg:py-10">
+      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
         </header>
@@ -100,10 +100,10 @@ export function ProfileStepClient({ userId }: { userId: string }) {
         <form
           id="profile-form"
           onSubmit={handleSubmit}
-          className="mt-6 flex flex-1 flex-col gap-5 overflow-hidden"
+          className="scrollbar-modern mt-6 flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto pl-1"
         >
           <div className="flex flex-col gap-2">
-            <h1 className="text-[44px] font-bold leading-[1.05] tracking-tight text-[var(--color-fg)]">
+            <h1 className="text-[30px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)] sm:text-[36px] lg:text-[44px] lg:leading-[1.05]">
               איזה כיף שהצטרפת!
             </h1>
             <p className="max-w-[280px] text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
@@ -141,6 +141,14 @@ export function ProfileStepClient({ userId }: { userId: string }) {
               onChange={setOccupation}
               placeholder="בחר מהרשימה"
               searchPlaceholder="חיפוש איש קשר/יישות..."
+              otherOption={{
+                label: (typed) =>
+                  typed ? `אחר: "${typed}"` : "אחר ( רשום תחום עיסוק )",
+                onSelect: (typed) => {
+                  setOccupation("other");
+                  setOccupationOther(typed);
+                },
+              }}
             />
 
             {occupation === "other" && (

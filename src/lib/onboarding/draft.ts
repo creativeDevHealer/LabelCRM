@@ -13,6 +13,7 @@ export type OnboardingDraft = {
   clientVolume?: string | null;
   mainGoal?: string | null;
   leadSources?: string[];
+  leadSourceOther?: string;
 };
 
 const STORAGE_PREFIX = "label:onboarding:";

@@ -32,12 +32,10 @@ export default function SignupPage() {
   const handleGoogle = async () => {
     setError(null);
     const supabase = createClient();
-    const origin =
-      process.env.NEXT_PUBLIC_SITE_URL ?? window.location.origin;
     const { error: oauthError } = await supabase.auth.signInWithOAuth({
       provider: "google",
       options: {
-        redirectTo: `${origin}/auth/callback?next=/dashboard`,
+        redirectTo: `${window.location.origin}/auth/callback?next=/dashboard`,
       },
     });
     if (oauthError) setError(oauthError.message);

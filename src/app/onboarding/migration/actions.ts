@@ -66,4 +66,14 @@ export async function completeOnboarding(
     data: { onboarding_completed: true },
   });
   if (metaErr) return { error: metaErr.message };
+
+  // updateUser persists the new metadata to the user record but does NOT
+  // re-issue the access token in the cookie. Without this refresh, the
+  // very next request's middleware reads the stale JWT (still says
+  // onboarding_completed: false) and bounces /dashboard → /onboarding
+  // forever. refreshSession exchanges the refresh token for a fresh
+  // access+refresh pair carrying the updated user_metadata; the new
+  // cookies are written via the server client's setAll callback.
+  const { error: refreshErr } = await supabase.auth.refreshSession();
+  if (refreshErr) return { error: refreshErr.message };
 }

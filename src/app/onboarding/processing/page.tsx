@@ -17,16 +17,16 @@ export default function ProcessingPage() {
   }, [router]);
 
   return (
-    <div className="flex h-screen gap-0 overflow-hidden bg-white p-6">
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
       {/* Right form panel — centered loading content */}
-      <main className="relative z-10 flex flex-1 flex-col rounded-xl bg-white px-12 py-8 lg:px-16 lg:py-10">
-        <header className="flex justify-start">
+      <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
+        <header className="flex shrink-0 justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
         </header>
 
-        <div className="flex flex-1 flex-col items-center justify-center gap-8">
+        <div className="scrollbar-modern flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-y-auto py-8 sm:gap-8">
           {/* Spinner with sparkles in the middle */}
-          <div className="relative h-[200px] w-[200px]">
+          <div className="relative h-[140px] w-[140px] shrink-0 sm:h-[200px] sm:w-[200px]">
             <div className="absolute inset-0 animate-spin rounded-full border-[6px] border-[var(--color-border)] border-t-[var(--color-primary)]" />
             <div className="absolute inset-0 grid place-items-center">
               <img
@@ -34,14 +34,14 @@ export default function ProcessingPage() {
                 alt=""
                 width={56}
                 height={56}
-                className="select-none"
+                className="h-10 w-10 select-none sm:h-14 sm:w-14"
               />
             </div>
           </div>
 
           {/* Title + subtitle */}
           <div className="flex flex-col items-center gap-2 text-center">
-            <h1 className="text-[44px] font-bold leading-[1.05] tracking-tight text-[var(--color-fg)]">
+            <h1 className="text-[30px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)] sm:text-[36px] lg:text-[44px] lg:leading-[1.05]">
               הקסם קורה...
             </h1>
             <p className="text-[15px] text-[var(--color-fg-muted)]">
@@ -50,7 +50,7 @@ export default function ProcessingPage() {
           </div>
         </div>
 
-        <footer className="flex justify-start gap-6 text-[13px] text-[var(--color-fg-muted)]">
+        <footer className="flex shrink-0 justify-start gap-6 text-[13px] text-[var(--color-fg-muted)]">
           <a href="#" className="hover:text-[var(--color-fg)] transition-colors">
             מדיניות הפרטיות
           </a>
