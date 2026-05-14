@@ -4,6 +4,24 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import {
+  DndContext,
+  DragOverlay,
+  MouseSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  closestCenter,
+  type DragEndEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  useSortable,
+  arrayMove,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { EyeIcon, EyeOffIcon } from "@/components/icons";
 import {
   fetchMenuPreferences,
@@ -54,8 +72,15 @@ export function Sidebar({ userId }: { userId: string }) {
   const [hiddenItems, setHiddenItems] = React.useState<Set<string>>(
     () => new Set(),
   );
-  const dragIndexRef = React.useRef<number | null>(null);
-  const [draggingIndex, setDraggingIndex] = React.useState<number | null>(null);
+  // ID of the row currently being dragged — drives the DragOverlay render.
+  const [draggingHref, setDraggingHref] = React.useState<string | null>(null);
+
+  // Pointer must move 6px before drag starts — keeps click-on-handle from
+  // immediately triggering a drag.
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 6 } }),
+  );
 
   // Gate writes on first hydration so we don't immediately overwrite the
   // user's stored prefs with the default state on initial render.
@@ -128,35 +153,29 @@ export function Sidebar({ userId }: { userId: string }) {
     });
   };
 
-  const handleDragStart = (index: number) => () => {
-    dragIndexRef.current = index;
-    setDraggingIndex(index);
+  const handleDragStart = (event: DragStartEvent) => {
+    setDraggingHref(String(event.active.id));
   };
 
-  const handleDragOver = (e: React.DragEvent) => {
-    // Without preventDefault the drop event never fires.
-    e.preventDefault();
-  };
-
-  const handleDrop = (index: number) => () => {
-    const from = dragIndexRef.current;
-    dragIndexRef.current = null;
-    setDraggingIndex(null);
-    if (from === null || from === index) return;
-    setOrderedItems((prev) => {
-      const next = [...prev];
-      const [moved] = next.splice(from, 1);
-      next.splice(index, 0, moved);
-      return next;
+  const handleDragEnd = (event: DragEndEvent) => {
+    setDraggingHref(null);
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    setOrderedItems((items) => {
+      const from = items.findIndex((i) => i.href === active.id);
+      const to = items.findIndex((i) => i.href === over.id);
+      if (from === -1 || to === -1) return items;
+      return arrayMove(items, from, to);
     });
   };
 
-  const handleDragEnd = () => {
-    // Covers the case where the drop happened outside any valid target —
-    // clear the "lifted" state regardless.
-    dragIndexRef.current = null;
-    setDraggingIndex(null);
+  const handleDragCancel = () => {
+    setDraggingHref(null);
   };
+
+  const draggingItem = draggingHref
+    ? orderedItems.find((i) => i.href === draggingHref) ?? null
+    : null;
 
   // What actually renders in the nav: in edit mode show all items (so user
   // can toggle their visibility); otherwise filter out hidden ones.
@@ -269,31 +288,53 @@ export function Sidebar({ userId }: { userId: string }) {
         )}
 
         {/* Primary + secondary groups — single continuous list, no extra gap. */}
-        <div className="flex flex-col gap-0.5">
-          {visibleItems.map((item, index) => (
-            <NavRow
-              key={item.href}
-              item={item}
-              active={isActive(item.href)}
-              collapsed={collapsed}
-              editMode={editMode && !collapsed}
-              hidden={hiddenItems.has(item.href)}
-              isDragging={draggingIndex === index}
-              onToggleHidden={() => toggleHidden(item.href)}
-              onDragStart={handleDragStart(index)}
-              onDragOver={handleDragOver}
-              onDrop={handleDrop(index)}
-              onDragEnd={handleDragEnd}
-            />
-          ))}
-        </div>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleDragStart}
+          onDragEnd={handleDragEnd}
+          onDragCancel={handleDragCancel}
+        >
+          <SortableContext
+            items={visibleItems.map((i) => i.href)}
+            strategy={verticalListSortingStrategy}
+          >
+            <div className="flex flex-col gap-0.5">
+              {visibleItems.map((item) => (
+                <SortableNavRow
+                  key={item.href}
+                  item={item}
+                  active={isActive(item.href)}
+                  collapsed={collapsed}
+                  editMode={editMode && !collapsed}
+                  hidden={hiddenItems.has(item.href)}
+                  onToggleHidden={() => toggleHidden(item.href)}
+                />
+              ))}
+            </div>
+          </SortableContext>
+
+          {/* Floating "lifted card" that follows the cursor during drag. */}
+          <DragOverlay dropAnimation={{ duration: 200 }}>
+            {draggingItem ? (
+              <NavRowVisual
+                item={draggingItem}
+                active={false}
+                collapsed={collapsed}
+                editMode={editMode && !collapsed}
+                hidden={hiddenItems.has(draggingItem.href)}
+                lifted
+              />
+            ) : null}
+          </DragOverlay>
+        </DndContext>
       </nav>
 
       {/* Bottom area: system links + upgrade, pinned */}
       <div className="shrink-0 border-t border-[var(--color-border-soft)] py-4">
         <div className="flex flex-col gap-0.5 px-3">
           {FOOTER_GROUP.map((item) => (
-            <NavRow
+            <NavRowVisual
               key={item.href}
               item={item}
               active={isActive(item.href)}
@@ -310,180 +351,194 @@ export function Sidebar({ userId }: { userId: string }) {
   );
 }
 
-function NavRow({
+/**
+ * Sortable wrapper around NavRowVisual — integrates a row into dnd-kit's
+ * SortableContext. Listeners are attached to the drag handle only so the row
+ * can still be clicked normally (when not in edit mode).
+ */
+function SortableNavRow({
   item,
   active,
   collapsed,
   editMode = false,
   hidden = false,
-  isDragging = false,
   onToggleHidden,
-  onDragStart,
-  onDragOver,
-  onDrop,
-  onDragEnd,
 }: {
   item: NavItem;
   active: boolean;
   collapsed: boolean;
   editMode?: boolean;
   hidden?: boolean;
-  isDragging?: boolean;
   onToggleHidden?: () => void;
-  onDragStart?: (e: React.DragEvent) => void;
-  onDragOver?: (e: React.DragEvent) => void;
-  onDrop?: (e: React.DragEvent) => void;
-  onDragEnd?: (e: React.DragEvent) => void;
 }) {
-  // Only allow drag-start when the user pressed down on the drag handle.
-  // Without this, mousedown anywhere on the row would initiate a drag.
-  const dragArmedRef = React.useRef(false);
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: item.href, disabled: !editMode });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+  };
 
   return (
-    <Link
-      href={item.href}
-      className="group relative block"
-      draggable={editMode}
-      onDragStart={(e) => {
-        if (!dragArmedRef.current) {
-          e.preventDefault();
-          return;
-        }
-        // Apply the lifted-card styling synchronously to the inner row div
-        // so the browser's drag-image snapshot (captured during dragstart)
-        // includes the white background + shadow. React state can't reach
-        // the DOM fast enough for the snapshot to see it.
-        const inner = e.currentTarget.firstElementChild as HTMLElement | null;
-        if (inner) {
-          inner.style.backgroundColor = "white";
-          inner.style.boxShadow = "0 8px 24px rgba(15,17,21,0.12)";
-          inner.style.border = "1px solid rgb(231 232 236)";
-        }
-        e.dataTransfer.effectAllowed = "move";
-        e.dataTransfer.setData("text/plain", item.href);
-        onDragStart?.(e);
-      }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = "move";
-        onDragOver?.(e);
-      }}
-      onDrop={onDrop}
-      onDragEnd={(e) => {
-        // Revert the inline styles applied for the drag-image snapshot.
-        const inner = e.currentTarget.firstElementChild as HTMLElement | null;
-        if (inner) {
-          inner.style.backgroundColor = "";
-          inner.style.boxShadow = "";
-          inner.style.border = "";
-        }
-        dragArmedRef.current = false;
-        onDragEnd?.(e);
-      }}
-      // In edit mode the row is for drag/toggle interactions only — block
-      // navigation so clicking doesn't try to follow the link.
-      onClick={editMode ? (e) => e.preventDefault() : undefined}
-    >
-      {/* Inner wrapper handles the rounded shape + overflow clip so the
-          active indicator bar gets trimmed to the rounded corners in BOTH
-          expanded and collapsed states. The tooltip lives outside this
-          wrapper so it can extend past the row. */}
-      <div
-        className={[
-          "relative flex h-11 items-center gap-3 overflow-hidden rounded-[20px] text-[14px] transition-colors",
-          collapsed ? "justify-center px-0" : "justify-start px-3",
-          active && !editMode
-            ? "bg-[var(--color-primary-bg)] font-medium text-[var(--color-primary-strong)]"
-            : "text-[var(--color-fg-muted)] group-hover:bg-[var(--color-bg-soft)] group-hover:text-[var(--color-fg)]",
-          // Hidden-in-edit-mode look: dashed border + dimmed text/icon.
-          editMode && hidden
-            ? "border border-dashed border-[var(--color-border)] opacity-60"
-            : "",
-          // Faded-placeholder look while this row is being dragged — the
-          // browser's auto-captured drag ghost follows the cursor at full
-          // opacity, so the source becomes a "this is where it came from"
-          // indicator.
-          isDragging ? "opacity-40" : "",
-        ].join(" ")}
-      >
-        {/* Active indicator: half-pill at row's right edge (RTL start).
-            Hidden during edit mode so the dashed border / drag UI is clean. */}
-        {active && !editMode && (
-          <img
-            src={`${ICON_BASE}/selected-sidebar.svg`}
-            alt=""
-            aria-hidden="true"
-            draggable={false}
-            className="pointer-events-none absolute right-0 top-1/2 h-6 w-2 -translate-y-1/2 select-none"
-          />
-        )}
-
-        {/* Drag handle — placed FIRST in DOM so RTL puts it on the right of
-            the menu icon (per the design). Only this element arms drag. */}
-        {editMode && (
-          <span
-            onMouseDown={() => {
-              dragArmedRef.current = true;
-            }}
-            onMouseUp={() => {
-              // If a drag actually started, onDragEnd clears the ref. This
-              // covers the click-without-drag case so we don't leave the row
-              // armed for a future stray drag.
-              dragArmedRef.current = false;
-            }}
-            className="cursor-grab active:cursor-grabbing"
-            aria-hidden="true"
-          >
-            <DragHandleGlyph />
-          </span>
-        )}
-
-        <MaskedIcon
-          src={item.icon}
-          active={active && !editMode}
-          collapsed={collapsed}
-        />
-
-        {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
-
-        {/* Edit-mode eye toggle — pushed to the LEFT end of the row (RTL end). */}
-        {editMode && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onToggleHidden?.();
-            }}
-            aria-label={hidden ? "הצג פריט" : "הסתר פריט"}
-            aria-pressed={hidden}
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            {hidden ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
-          </button>
-        )}
-      </div>
-
-      {/* Tooltip on hover when collapsed — appears to the LEFT of the icon
-          (RTL: physical left = the main-content side, away from screen edge).
-          right-full puts the tooltip's right edge at the row's left edge so
-          it extends into the main area. A rotated square tail pokes out the
-          tooltip's right side, pointing toward the icon. */}
-      {collapsed && (
-        <span
-          role="tooltip"
-          className="pointer-events-none absolute right-full top-1/2 z-50 mr-3 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[var(--color-fg)] px-3 py-2 text-[13px] font-medium text-white opacity-0 shadow-[0_4px_14px_rgba(0,0,0,0.25)] transition-opacity group-hover:opacity-100"
-        >
-          {item.label}
-          <span
-            aria-hidden="true"
-            className="absolute right-[-3px] top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[1px] bg-[var(--color-fg)]"
-          />
-        </span>
-      )}
-    </Link>
+    <NavRowVisual
+      ref={setNodeRef}
+      style={style}
+      item={item}
+      active={active}
+      collapsed={collapsed}
+      editMode={editMode}
+      hidden={hidden}
+      onToggleHidden={onToggleHidden}
+      // Faded "this is where the item came from" placeholder. The DragOverlay
+      // renders the actual lifted card following the cursor.
+      placeholder={isDragging}
+      dragHandleProps={{ ...attributes, ...listeners }}
+    />
   );
 }
+
+/**
+ * Pure-visual NavRow render — used both inside the list (wrapped by
+ * SortableNavRow) and inside the DragOverlay (with `lifted` styling).
+ */
+type NavRowVisualProps = {
+  item: NavItem;
+  active: boolean;
+  collapsed: boolean;
+  editMode?: boolean;
+  hidden?: boolean;
+  /** Source row while a drag is in progress — render as a faded placeholder. */
+  placeholder?: boolean;
+  /** True only inside DragOverlay — render the floating lifted-card look. */
+  lifted?: boolean;
+  onToggleHidden?: () => void;
+  /** Props from dnd-kit's `useSortable`, spread onto the drag handle. */
+  dragHandleProps?: React.HTMLAttributes<HTMLElement>;
+  style?: React.CSSProperties;
+};
+
+const NavRowVisual = React.forwardRef<HTMLAnchorElement, NavRowVisualProps>(
+  function NavRowVisual(
+    {
+      item,
+      active,
+      collapsed,
+      editMode = false,
+      hidden = false,
+      placeholder = false,
+      lifted = false,
+      onToggleHidden,
+      dragHandleProps,
+      style,
+    },
+    ref,
+  ) {
+    return (
+      <Link
+        ref={ref}
+        href={item.href}
+        style={style}
+        className="group relative block"
+        // In edit mode the row is for drag/toggle interactions only — block
+        // navigation so clicking doesn't try to follow the link.
+        onClick={editMode ? (e) => e.preventDefault() : undefined}
+      >
+        {/* Inner wrapper handles the rounded shape + overflow clip so the
+            active indicator bar gets trimmed to the rounded corners. The
+            tooltip lives outside this wrapper so it can extend past the row. */}
+        <div
+          className={[
+            "relative flex h-11 items-center gap-3 overflow-hidden rounded-[20px] text-[14px] transition-colors",
+            collapsed ? "justify-center px-0" : "justify-start px-3",
+            active && !editMode
+              ? "bg-[var(--color-primary-bg)] font-medium text-[var(--color-primary-strong)]"
+              : "text-[var(--color-fg-muted)] group-hover:bg-[var(--color-bg-soft)] group-hover:text-[var(--color-fg)]",
+            // Hidden-in-edit-mode look: dashed border + dimmed text/icon.
+            editMode && hidden
+              ? "border border-dashed border-[var(--color-border)] opacity-60"
+              : "",
+            // Faded source while the user drags it elsewhere.
+            placeholder ? "opacity-40" : "",
+            // Lifted-card look (only inside DragOverlay).
+            lifted
+              ? "bg-white shadow-[0_8px_24px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)]"
+              : "",
+          ].join(" ")}
+        >
+          {/* Active indicator: half-pill at row's right edge (RTL start).
+              Hidden during edit mode so the dashed border / drag UI is clean. */}
+          {active && !editMode && (
+            <img
+              src={`${ICON_BASE}/selected-sidebar.svg`}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+              className="pointer-events-none absolute right-0 top-1/2 h-6 w-2 -translate-y-1/2 select-none"
+            />
+          )}
+
+          {/* Drag handle — placed FIRST in DOM so RTL puts it on the right of
+              the menu icon. Only this element initiates drag (handle pattern). */}
+          {editMode && (
+            <span
+              {...dragHandleProps}
+              className="cursor-grab touch-none active:cursor-grabbing"
+              aria-label="גרור לסידור מחדש"
+            >
+              <DragHandleGlyph />
+            </span>
+          )}
+
+          <MaskedIcon
+            src={item.icon}
+            active={active && !editMode}
+            collapsed={collapsed}
+          />
+
+          {!collapsed && <span className="flex-1 truncate">{item.label}</span>}
+
+          {/* Edit-mode eye toggle — pushed to the LEFT end of the row (RTL end). */}
+          {editMode && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleHidden?.();
+              }}
+              aria-label={hidden ? "הצג פריט" : "הסתר פריט"}
+              aria-pressed={hidden}
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              {hidden ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
+            </button>
+          )}
+        </div>
+
+        {/* Tooltip on hover when collapsed — appears to the LEFT of the icon
+            (RTL: physical left = the main-content side, away from screen edge). */}
+        {collapsed && !lifted && (
+          <span
+            role="tooltip"
+            className="pointer-events-none absolute right-full top-1/2 z-50 mr-3 -translate-y-1/2 whitespace-nowrap rounded-lg bg-[var(--color-fg)] px-3 py-2 text-[13px] font-medium text-white opacity-0 shadow-[0_4px_14px_rgba(0,0,0,0.25)] transition-opacity group-hover:opacity-100"
+          >
+            {item.label}
+            <span
+              aria-hidden="true"
+              className="absolute right-[-3px] top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[1px] bg-[var(--color-fg)]"
+            />
+          </span>
+        )}
+      </Link>
+    );
+  },
+);
 
 /**
  * Renders an SVG via CSS `mask-image` so its color follows `background-color`.
