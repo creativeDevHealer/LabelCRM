@@ -92,6 +92,19 @@ img {
   animation: dialog-pop-in 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* Drawer that slides in from the LEFT edge. */
+@keyframes drawer-slide-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+.drawer-anim-left {
+  animation: drawer-slide-in-left 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
 /* Floating, modern scrollbar — opt-in via `.scrollbar-modern`.
  *
  * Trick: the rail is 14px wide but the thumb gets a 4px transparent border

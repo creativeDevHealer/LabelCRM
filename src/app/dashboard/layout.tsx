@@ -38,7 +38,7 @@ export default async function DashboardLayout({
       <Sidebar userId={userId} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Header fullName={fullName} />
-        <main className="scrollbar-modern flex-1 overflow-y-auto">
+        <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
           {children}
         </main>
       </div>
