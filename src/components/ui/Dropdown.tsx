@@ -54,7 +54,7 @@ export function Dropdown({
       setCoords({
         top: rect.bottom + 6,
         left: rect.left,
-        width: menuWidth ?? rect.width,
+        width: menuWidth ?? Math.max(rect.width, 200),
       });
     }
     setOpen(true);

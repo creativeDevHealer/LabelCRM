@@ -1,40 +1,21 @@
 import { createClient } from "@/lib/supabase/server";
+import type {
+  LinkedEntityType,
+  Task,
+  TaskActivity,
+  TaskInput,
+  TaskPriority,
+  TaskStatus,
+} from "@/lib/db/task-types";
 
-export type TaskStatus = "פתוח" | "בתהליך" | "הושלם" | "בוטל";
-export type TaskPriority = "גבוהה" | "בינונית" | "נמוכה";
-
-/** App-shaped task (camelCase) consumed by the UI. */
-export type Task = {
-  id: string;
-  title: string;
-  description: string;
-  dueDate: string | null; // ISO date (yyyy-mm-dd) or null
-  reminderAt: string | null; // ISO timestamp or null
-  status: TaskStatus;
-  priority: TaskPriority;
-  assignee: string;
-  linkedEntity: string;
-  createdAt: string; // ISO timestamp
-};
-
-export type TaskInput = {
-  title: string;
-  description?: string;
-  dueDate?: string | null;
-  reminderAt?: string | null;
-  status?: TaskStatus;
-  priority?: TaskPriority;
-  assignee?: string;
-  linkedEntity?: string;
-};
-
-export type TaskActivity = {
-  id: string;
-  author: string;
-  role: string;
-  body: string;
-  occurredAt: string;
-};
+export type {
+  LinkedEntityType,
+  Task,
+  TaskActivity,
+  TaskInput,
+  TaskPriority,
+  TaskStatus,
+} from "@/lib/db/task-types";
 
 type TaskRow = {
   id: string;
@@ -46,11 +27,13 @@ type TaskRow = {
   priority: TaskPriority;
   assignee: string;
   linked_entity: string;
+  linked_contact_id: string | null;
+  linked_entity_type: LinkedEntityType;
   created_at: string;
 };
 
 const SELECT =
-  "id, title, description, due_date, reminder_at, status, priority, assignee, linked_entity, created_at";
+  "id, title, description, due_date, reminder_at, status, priority, assignee, linked_entity, linked_contact_id, linked_entity_type, created_at";
 
 function rowToTask(r: TaskRow): Task {
   return {
@@ -63,6 +46,8 @@ function rowToTask(r: TaskRow): Task {
     priority: r.priority,
     assignee: r.assignee,
     linkedEntity: r.linked_entity,
+    linkedContactId: r.linked_contact_id,
+    linkedEntityType: r.linked_entity_type ?? "",
     createdAt: r.created_at,
   };
 }
@@ -102,6 +87,8 @@ export async function createTask(
       priority: input.priority ?? "בינונית",
       assignee: input.assignee ?? "",
       linked_entity: input.linkedEntity ?? "",
+      linked_contact_id: input.linkedContactId ?? null,
+      linked_entity_type: input.linkedEntityType ?? "",
     })
     .select(SELECT)
     .single();
@@ -127,6 +114,10 @@ export async function updateTask(
   if (patch.priority !== undefined) row.priority = patch.priority;
   if (patch.assignee !== undefined) row.assignee = patch.assignee;
   if (patch.linkedEntity !== undefined) row.linked_entity = patch.linkedEntity;
+  if (patch.linkedContactId !== undefined)
+    row.linked_contact_id = patch.linkedContactId;
+  if (patch.linkedEntityType !== undefined)
+    row.linked_entity_type = patch.linkedEntityType;
 
   const supabase = await createClient();
   const { data, error } = await supabase
@@ -196,16 +187,53 @@ export async function createTaskActivity(
   body: string,
   author = "",
   role = "",
+  occurredAt?: string,
 ): Promise<{ data?: TaskActivity; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
   const supabase = await createClient();
+  const row: Record<string, unknown> = {
+    user_id: userId,
+    task_id: taskId,
+    body,
+    author,
+    role,
+  };
+  if (occurredAt) row.occurred_at = occurredAt;
   const { data, error } = await supabase
     .from("task_activities")
-    .insert({ user_id: userId, task_id: taskId, body, author, role })
+    .insert(row)
     .select("id, author, role, body, occurred_at")
     .single();
   if (error || !data) return { error: error?.message ?? "הוספה נכשלה" };
+  return {
+    data: {
+      id: data.id,
+      author: data.author,
+      role: data.role,
+      body: data.body,
+      occurredAt: data.occurred_at,
+    },
+  };
+}
+
+export async function updateTaskActivity(
+  id: string,
+  patch: { body?: string; occurredAt?: string },
+): Promise<{ data?: TaskActivity; error?: string }> {
+  const userId = await getUserId();
+  if (!userId) return { error: "לא מחובר" };
+  const row: Record<string, unknown> = {};
+  if (patch.body !== undefined) row.body = patch.body;
+  if (patch.occurredAt !== undefined) row.occurred_at = patch.occurredAt;
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("task_activities")
+    .update(row)
+    .eq("id", id)
+    .select("id, author, role, body, occurred_at")
+    .single();
+  if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
   return {
     data: {
       id: data.id,

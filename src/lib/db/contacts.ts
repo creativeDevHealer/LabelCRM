@@ -1,39 +1,40 @@
 import { createClient } from "@/lib/supabase/server";
+import {
+  EMPTY_EXTENDED,
+  EMPTY_UTM,
+  type Contact,
+  type ContactExtendedInfo,
+  type ContactInput,
+  type ContactStatus,
+  type ContactType,
+  type ContactUtm,
+  type CustomFieldValue,
+} from "@/lib/db/contact-types";
 
-export type ContactType = "לקוח" | "צוות" | "ספק" | "קולגה";
-
-export type ContactStatus =
-  | "חדש"
-  | "בטיפול"
-  | "אבוד"
-  | "פעיל"
-  | "ללא הצלחה"
-  | "חוסר רלוונטיות";
-
-/** App-shaped contact (camelCase, Hebrew enums) consumed by the UI. */
-export type Contact = {
-  id: string;
-  fullName: string;
-  company: string;
-  type: ContactType;
-  email: string;
-  phone: string;
-  status: ContactStatus;
-  linkedProcesses: string;
-  hasWhatsapp: boolean;
-};
-
-/** Fields a user may set when creating/updating a contact. */
-export type ContactInput = {
-  fullName: string;
-  company: string;
-  type: ContactType;
-  email: string;
-  phone: string;
-  status?: ContactStatus;
-  linkedProcesses?: string;
-  hasWhatsapp?: boolean;
-};
+export type {
+  Contact,
+  ContactInput,
+  ContactStatus,
+  ContactType,
+  ContactUtm,
+  ContactExtendedInfo,
+  CustomFieldValue,
+} from "@/lib/db/contact-types";
+export {
+  EMPTY_UTM,
+  EMPTY_EXTENDED,
+  CONTACT_TYPES,
+  CONTACT_TYPE_FILTERS,
+  CONTACT_CORE_COLUMNS,
+  CONTACT_FORM_FIELD_COLUMNS,
+  CONTACT_FORM_FIELD_KEYS,
+  CONTACT_DEFAULT_COLUMN_ORDER,
+  CONTACT_TABLE_COLUMN_LABELS,
+  CONTACT_BIRTHDAY_COLUMN,
+  contactTypeLabel,
+  contactColumnValue,
+  isContactType,
+} from "@/lib/db/contact-types";
 
 /** Raw DB row shape (snake_case), as returned by Supabase. */
 type ContactRow = {
@@ -46,7 +47,24 @@ type ContactRow = {
   status: ContactStatus;
   linked_processes: string;
   has_whatsapp: boolean;
+  birthday: string | null;
+  custom_fields: Record<string, CustomFieldValue> | null;
+  extended_info: ContactExtendedInfo | null;
+  utm: ContactUtm | null;
+  created_at: string;
 };
+
+function parseUtm(raw: ContactUtm | null | undefined): ContactUtm {
+  if (!raw || typeof raw !== "object") return { ...EMPTY_UTM };
+  return { ...EMPTY_UTM, ...raw };
+}
+
+function parseExtended(
+  raw: ContactExtendedInfo | null | undefined,
+): ContactExtendedInfo {
+  if (!raw || typeof raw !== "object") return { ...EMPTY_EXTENDED };
+  return { ...EMPTY_EXTENDED, ...raw };
+}
 
 function rowToContact(r: ContactRow): Contact {
   return {
@@ -59,11 +77,16 @@ function rowToContact(r: ContactRow): Contact {
     status: r.status,
     linkedProcesses: r.linked_processes,
     hasWhatsapp: r.has_whatsapp,
+    birthday: r.birthday,
+    customFields: r.custom_fields ?? {},
+    extendedInfo: parseExtended(r.extended_info),
+    utm: parseUtm(r.utm),
+    createdAt: r.created_at,
   };
 }
 
 const SELECT =
-  "id, full_name, company, type, email, phone, status, linked_processes, has_whatsapp";
+  "id, full_name, company, type, email, phone, status, linked_processes, has_whatsapp, birthday, custom_fields, extended_info, utm, created_at";
 
 async function getUserId(): Promise<string | null> {
   const supabase = await createClient();
@@ -105,6 +128,10 @@ export async function createContact(
       status: input.status ?? "חדש",
       linked_processes: input.linkedProcesses ?? "-",
       has_whatsapp: input.hasWhatsapp ?? false,
+      birthday: input.birthday ?? null,
+      custom_fields: input.customFields ?? {},
+      extended_info: input.extendedInfo ?? EMPTY_EXTENDED,
+      utm: input.utm ?? EMPTY_UTM,
     })
     .select(SELECT)
     .single();
@@ -131,6 +158,10 @@ export async function updateContact(
   if (patch.linkedProcesses !== undefined)
     row.linked_processes = patch.linkedProcesses;
   if (patch.hasWhatsapp !== undefined) row.has_whatsapp = patch.hasWhatsapp;
+  if (patch.birthday !== undefined) row.birthday = patch.birthday;
+  if (patch.customFields !== undefined) row.custom_fields = patch.customFields;
+  if (patch.extendedInfo !== undefined) row.extended_info = patch.extendedInfo;
+  if (patch.utm !== undefined) row.utm = patch.utm;
 
   const supabase = await createClient();
   const { data, error } = await supabase

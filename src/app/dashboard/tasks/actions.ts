@@ -8,6 +8,7 @@ import {
   setTasksStatus,
   listTaskActivities,
   createTaskActivity,
+  updateTaskActivity,
   deleteTaskActivity,
   type Task,
   type TaskInput,
@@ -62,8 +63,18 @@ export async function createTaskActivityAction(
   body: string,
   author = "",
   role = "",
+  occurredAt?: string,
 ): Promise<{ data?: TaskActivity; error?: string }> {
-  const res = await createTaskActivity(taskId, body, author, role);
+  const res = await createTaskActivity(taskId, body, author, role, occurredAt);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function updateTaskActivityAction(
+  id: string,
+  patch: { body?: string; occurredAt?: string },
+): Promise<{ data?: TaskActivity; error?: string }> {
+  const res = await updateTaskActivity(id, patch);
   if (!res.error) touch();
   return res;
 }

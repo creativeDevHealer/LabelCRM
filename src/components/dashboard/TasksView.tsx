@@ -22,13 +22,15 @@ import {
 } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { Dropdown } from "@/components/ui/Dropdown";
+import type { Contact as CrmContact } from "@/lib/db/contact-types";
 import type {
   Task,
   TaskStatus,
   TaskPriority,
   TaskInput,
   TaskActivity,
-} from "@/lib/db/tasks";
+  LinkedEntityType,
+} from "@/lib/db/task-types";
 import {
   createTaskAction,
   updateTaskAction,
@@ -36,8 +38,23 @@ import {
   setTasksStatusAction,
   getTaskActivitiesAction,
   createTaskActivityAction,
+  updateTaskActivityAction,
   deleteTaskActivityAction,
 } from "@/app/dashboard/tasks/actions";
+import { ActivityComposer } from "@/components/dashboard/ActivityComposer";
+import {
+  TaskDrawerEntityLink,
+  DRAWER_COMM_BTN_CLS,
+  TaskEntityLinkField,
+} from "@/components/dashboard/TaskEntityLinkField";
+import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import { loadSegments, saveSegments } from "@/lib/segments-storage";
+import {
+  buildTaskMentionOptions,
+  taskMatchesTextSearch,
+  TASK_ASSIGNEE_OPTIONS,
+} from "@/lib/task-mentions";
+import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
 
 // Task types are imported from the data layer (@/lib/db/tasks) — single
 // source of truth shared with the server actions and Supabase row mapping.
@@ -70,7 +87,7 @@ const PRIORITY_CONFIG: Record<
   { bg: string; fg: string; dot: string }
 > = {
   גבוהה: { bg: "#FFE4EC", fg: "#C81E4E", dot: "#F0357E" },
-  בינונית: { bg: "#FFEAD5", fg: "#B45309", dot: "#F59E0B" },
+  בינונית: { bg: "#FFF0E0", fg: "#0F1115", dot: "#F59E0B" },
   נמוכה: { bg: "#EEF0FF", fg: "#475467", dot: "#8B9BFF" },
 };
 const PRIORITIES: TaskPriority[] = ["גבוהה", "בינונית", "נמוכה"];
@@ -82,8 +99,10 @@ type ColKey =
   | "title"
   | "description"
   | "dueDate"
+  | "reminderAt"
   | "createdAt"
   | "status"
+  | "priority"
   | "assignee"
   | "linkedEntity";
 
@@ -91,11 +110,16 @@ const COLUMNS: { key: ColKey; label: string }[] = [
   { key: "title", label: "כותרת משימה" },
   { key: "description", label: "תיאור משימה" },
   { key: "dueDate", label: "תאריך יעד" },
+  { key: "reminderAt", label: "תזכורת" },
   { key: "createdAt", label: "תאריך יצירה" },
   { key: "status", label: "סטטוס משימה" },
+  { key: "priority", label: "דחיפות" },
   { key: "assignee", label: "אחראי משימה" },
   { key: "linkedEntity", label: "יישות מקושרת" },
 ];
+
+const SEGMENTS_STORAGE_KEY = "labelcrm-task-segments";
+const DEFAULT_TASK_SEGMENTS = ["כל המשימות"] as const;
 
 const COLUMN_LABEL = Object.fromEntries(
   COLUMNS.map((c) => [c.key, c.label]),
@@ -104,7 +128,7 @@ const COLUMN_LABEL = Object.fromEntries(
 const DEFAULT_COLUMN_ORDER = COLUMNS.map((c) => c.key);
 
 // Columns offered for grouping (subset that makes sense to group by).
-const GROUPABLE: ColKey[] = ["status", "assignee", "linkedEntity"];
+const GROUPABLE: ColKey[] = ["status", "priority", "assignee", "linkedEntity"];
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
@@ -149,12 +173,24 @@ function dueBucket(
 
 const FILTER_OPERATORS = ["מכיל", "שווה ל", "מתחיל ב", "לא ריק"] as const;
 type FilterOp = (typeof FILTER_OPERATORS)[number];
+type FilterLogic = "AND" | "OR";
 
 type FilterCondition = {
   id: string;
   column: ColKey;
   op: FilterOp;
   value: string;
+  logic: FilterLogic;
+};
+
+type SavedSegment = {
+  name: string;
+  filters: FilterCondition[];
+  hiddenCols: string[];
+  groupKey: string | null;
+  sortKey: string | null;
+  sortDir: "asc" | "desc";
+  columnOrder: string[];
 };
 
 type OpenTool = "filter" | "sort" | "group" | "columns" | null;
@@ -168,9 +204,11 @@ const SCROLL_THRESHOLD = 280;
 
 export function TasksView({
   initialTasks = [],
+  linkableContacts = [],
   currentUser = "אני",
 }: {
   initialTasks?: Task[];
+  linkableContacts?: CrmContact[];
   currentUser?: string;
 }) {
   // Local aliases let the rest of this file — copied verbatim from
@@ -217,6 +255,13 @@ export function TasksView({
   const [errorToast, setErrorToast] = React.useState<string | null>(null);
   const undoRef = React.useRef<(() => void) | null>(null);
 
+  const commitDelete = useDelayedDelete(
+    setContacts,
+    deleteTasksAction,
+    undoRef,
+    setErrorToast,
+  );
+
   React.useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 5000);
@@ -243,6 +288,8 @@ export function TasksView({
       priority: input.priority ?? "בינונית",
       assignee: input.assignee ?? "",
       linkedEntity: input.linkedEntity ?? "",
+      linkedContactId: input.linkedContactId ?? null,
+      linkedEntityType: input.linkedEntityType ?? "",
       createdAt: new Date().toISOString(),
     };
     setContacts((prev) => [optimistic, ...prev]);
@@ -294,40 +341,13 @@ export function TasksView({
     if (ids.length === 0) return;
     const idSet = new Set(ids);
     const removed = contacts.filter((c) => idSet.has(c.id));
-    setContacts((prev) => prev.filter((c) => !idSet.has(c.id)));
-    void deleteTasksAction(ids).then((res) => {
-      if (res.error) {
-        setContacts((prev) => {
-          const have = new Set(prev.map((c) => c.id));
-          return [...removed.filter((r) => !have.has(r.id)), ...prev];
-        });
-        setErrorToast(res.error);
-      }
-    });
+    commitDelete(ids, removed);
   };
 
   const deleteSelected = () => {
     const ids = [...selected];
-    const removed = contacts.filter((c) => selected.has(c.id));
     deleteContactsById(ids);
     setSelected(new Set());
-    // Undo recreates the rows server-side (new ids) and restores them locally.
-    undoRef.current = () => {
-      removed.forEach((r) => {
-        void createTaskAction({
-          title: r.title,
-          description: r.description,
-          dueDate: r.dueDate,
-          reminderAt: r.reminderAt,
-          status: r.status,
-          priority: r.priority,
-          assignee: r.assignee,
-          linkedEntity: r.linkedEntity,
-        }).then((res) => {
-          if (res.data) setContacts((prev) => [res.data!, ...prev]);
-        });
-      });
-    };
     setToast("הפעולה בוצעה בהצלחה");
   };
 
@@ -369,9 +389,15 @@ export function TasksView({
     setBulkStatusOpen(false);
     setToast("הפעולה בוצעה בהצלחה");
   };
-  // Segmentation tabs.
-  const [segments, setSegments] = React.useState<string[]>(["כל המשימות"]);
+  // Segmentation tabs — static defaults for SSR; restored from localStorage after mount.
+  const [savedSegments, setSavedSegments] = React.useState<
+    Record<string, SavedSegment>
+  >({});
+  const [segments, setSegments] = React.useState<string[]>([
+    ...DEFAULT_TASK_SEGMENTS,
+  ]);
   const [activeSegment, setActiveSegment] = React.useState(0);
+  const segmentsHydratedRef = React.useRef(false);
   // Index of the tab being renamed inline (double-click), or null.
   const [editingSegment, setEditingSegment] = React.useState<number | null>(
     null,
@@ -386,12 +412,25 @@ export function TasksView({
   const commitRenameSegment = () => {
     if (editingSegment === null) return;
     const name = draftName.trim();
-    if (name) {
-      const idx = editingSegment;
-      setSegments((prev) =>
-        prev.map((s, i) => (i === idx ? name : s)),
-      );
+    if (!name) {
+      setEditingSegment(null);
+      return;
     }
+    const idx = editingSegment;
+    const oldName = segments[idx];
+    const nextSegments = segments.map((s, i) => (i === idx ? name : s));
+    setSegments(nextSegments);
+    let nextSaved = savedSegments;
+    if (oldName && oldName !== name) {
+      const seg = savedSegments[oldName];
+      nextSaved = { ...savedSegments };
+      if (seg) {
+        delete nextSaved[oldName];
+        nextSaved[name] = { ...seg, name };
+      }
+      setSavedSegments(nextSaved);
+    }
+    persistSegmentsToStorage(nextSegments, activeSegment, nextSaved);
     setEditingSegment(null);
   };
   // Right-click context menu on a segmentation tab (viewport coords + which
@@ -403,34 +442,145 @@ export function TasksView({
   } | null>(null);
 
   // Name-input dialog for "add tab" (segmentation).
-  const [namePrompt, setNamePrompt] = React.useState<"tab" | null>(null);
+  const [namePrompt, setNamePrompt] = React.useState<"tab" | "segment" | null>(
+    null,
+  );
   const [nameValue, setNameValue] = React.useState("");
+
+  const buildSegmentSnapshot = React.useCallback(
+    (name: string): SavedSegment => ({
+      name,
+      filters,
+      hiddenCols: [...hiddenCols],
+      groupKey,
+      sortKey,
+      sortDir,
+      columnOrder,
+    }),
+    [filters, hiddenCols, groupKey, sortKey, sortDir, columnOrder],
+  );
+
+  const persistSegmentsToStorage = React.useCallback(
+    (
+      nextSegments: string[],
+      nextActive: number,
+      nextSaved: Record<string, SavedSegment>,
+    ) => {
+      saveSegments(SEGMENTS_STORAGE_KEY, {
+        segments: nextSegments,
+        activeSegment: nextActive,
+        saved: nextSaved,
+      });
+    },
+    [],
+  );
+
+  const buildEmptySegmentSnapshot = React.useCallback(
+    (name: string): SavedSegment => ({
+      name,
+      filters: [],
+      hiddenCols: [],
+      groupKey: null,
+      sortKey: null,
+      sortDir: "asc",
+      columnOrder: DEFAULT_COLUMN_ORDER,
+    }),
+    [],
+  );
+
+  const applySegmentState = React.useCallback((seg: SavedSegment | undefined) => {
+    if (!seg) {
+      setFilters([]);
+      setHiddenCols(new Set());
+      setGroupKey(null);
+      setSortKey(null);
+      setSortDir("asc");
+      return;
+    }
+    setFilters(seg.filters ?? []);
+    setHiddenCols(new Set(seg.hiddenCols ?? []));
+    setGroupKey(seg.groupKey ?? null);
+    setSortKey(seg.sortKey ?? null);
+    setSortDir(seg.sortDir ?? "asc");
+    if (seg.columnOrder?.length) setColumnOrder(seg.columnOrder);
+  }, []);
+
+  React.useEffect(() => {
+    const stored = loadSegments(SEGMENTS_STORAGE_KEY);
+    if (stored) {
+      const saved =
+        (stored.saved as Record<string, SavedSegment> | undefined) ?? {};
+      setSegments(
+        stored.segments?.length ? stored.segments : [...DEFAULT_TASK_SEGMENTS],
+      );
+      setActiveSegment(stored.activeSegment ?? 0);
+      setSavedSegments(saved);
+      const activeName = stored.segments[stored.activeSegment];
+      const activeSeg = activeName ? saved[activeName] : undefined;
+      if (activeSeg) applySegmentState(activeSeg);
+    }
+    segmentsHydratedRef.current = true;
+  }, [applySegmentState]);
 
   const addSegment = () => {
     setNameValue("");
     setNamePrompt("tab");
   };
 
+  const createSegmentTab = (
+    name: string,
+    withCurrentFilters: boolean,
+  ) => {
+    if (segments.includes(name)) {
+      setErrorToast("שם הפילוח כבר קיים");
+      return false;
+    }
+    const nextSaved = { ...savedSegments };
+    const outgoingName = segments[activeSegment];
+    if (outgoingName) {
+      nextSaved[outgoingName] = buildSegmentSnapshot(outgoingName);
+    }
+    const snapshot = withCurrentFilters
+      ? buildSegmentSnapshot(name)
+      : buildEmptySegmentSnapshot(name);
+    nextSaved[name] = snapshot;
+    const nextSegments = [...segments, name];
+    const nextActive = nextSegments.length - 1;
+    setSegments(nextSegments);
+    setActiveSegment(nextActive);
+    setSavedSegments(nextSaved);
+    applySegmentState(snapshot);
+    persistSegmentsToStorage(nextSegments, nextActive, nextSaved);
+    return true;
+  };
+
   const confirmNamePrompt = () => {
     const name = nameValue.trim();
     if (!name) return;
-    if (namePrompt === "tab") {
-      setSegments((prev) => {
-        const next = [...prev, name];
-        setActiveSegment(next.length - 1);
-        return next;
-      });
+    if (namePrompt === "tab" || namePrompt === "segment") {
+      if (createSegmentTab(name, namePrompt === "segment")) {
+        setToast("הפעולה בוצעה בהצלחה");
+      }
     }
     setNamePrompt(null);
   };
 
   const deleteSegment = (index: number) => {
-    setSegments((prev) => {
-      if (prev.length <= 1) return prev; // keep at least one
-      const next = prev.filter((_, i) => i !== index);
-      setActiveSegment((a) => Math.min(a, next.length - 1));
-      return next;
-    });
+    const removedName = segments[index];
+    const nextSegments = segments.filter((_, i) => i !== index);
+    if (nextSegments.length === segments.length) return;
+    let nextActive = activeSegment;
+    if (index < activeSegment) nextActive -= 1;
+    else if (index === activeSegment)
+      nextActive = Math.min(activeSegment, nextSegments.length - 1);
+    const nextSaved = { ...savedSegments };
+    if (removedName) delete nextSaved[removedName];
+    setSegments(nextSegments);
+    setActiveSegment(nextActive);
+    setSavedSegments(nextSaved);
+    persistSegmentsToStorage(nextSegments, nextActive, nextSaved);
+    const seg = nextSaved[nextSegments[nextActive]];
+    applySegmentState(seg);
   };
 
   React.useEffect(() => {
@@ -488,8 +638,69 @@ export function TasksView({
         column: "title",
         op: "מכיל",
         value: "",
+        logic: "AND",
       },
     ]);
+  };
+
+  const [confirmBulkDelete, setConfirmBulkDelete] = React.useState(false);
+
+  const saveCurrentSegment = () => {
+    if (filters.length === 0) {
+      setErrorToast("הוסף לפחות תנאי סינון אחד");
+      return;
+    }
+    let n = segments.length + 1;
+    let suggested = `פילוח ${n}`;
+    while (segments.includes(suggested)) {
+      n += 1;
+      suggested = `פילוח ${n}`;
+    }
+    setNameValue(suggested);
+    setNamePrompt("segment");
+  };
+
+  const segmentViewSyncReady = React.useRef(false);
+  React.useEffect(() => {
+    if (!segmentsHydratedRef.current) return;
+    if (!segmentViewSyncReady.current) {
+      segmentViewSyncReady.current = true;
+      return;
+    }
+    const name = segments[activeSegment];
+    if (!name) return;
+    setSavedSegments((prev) => {
+      const snap = buildSegmentSnapshot(name);
+      const next = { ...prev, [name]: snap };
+      persistSegmentsToStorage(segments, activeSegment, next);
+      return next;
+    });
+  }, [
+    filters,
+    hiddenCols,
+    groupKey,
+    sortKey,
+    sortDir,
+    columnOrder,
+    activeSegment,
+    segments,
+    buildSegmentSnapshot,
+    persistSegmentsToStorage,
+  ]);
+
+  const switchToSegment = (index: number) => {
+    if (index === activeSegment) return;
+    const outgoingName = segments[activeSegment];
+    const incomingName = segments[index];
+    const nextSaved = { ...savedSegments };
+    if (outgoingName) {
+      nextSaved[outgoingName] = buildSegmentSnapshot(outgoingName);
+    }
+    const incomingSeg = incomingName ? nextSaved[incomingName] : undefined;
+    setSavedSegments(nextSaved);
+    setActiveSegment(index);
+    applySegmentState(incomingSeg);
+    persistSegmentsToStorage(segments, index, nextSaved);
   };
 
   const updateFilter = (id: string, patch: Partial<FilterCondition>) => {
@@ -533,8 +744,15 @@ export function TasksView({
     });
   };
 
+  const taskValueOf = (c: Contact, key: string): string => {
+    if (key === "dueDate") return fmtDate(c.dueDate);
+    if (key === "reminderAt") return fmtDateTime(c.reminderAt);
+    if (key === "createdAt") return fmtDate(c.createdAt);
+    return String((c as Record<string, unknown>)[key] ?? "");
+  };
+
   const matchesFilter = (c: Contact, f: FilterCondition) => {
-    const field = String(c[f.column] ?? "");
+    const field = taskValueOf(c, f.column);
     const v = f.value.trim();
     switch (f.op) {
       case "לא ריק":
@@ -548,6 +766,9 @@ export function TasksView({
         return v === "" ? true : field.includes(v);
     }
   };
+
+  const matchesAllFilters = (c: Contact): boolean =>
+    evaluateFilterChain(filters, (f) => matchesFilter(c, f));
 
   const filtered = contacts
     .filter((c) => {
@@ -568,18 +789,8 @@ export function TasksView({
           return false;
         }
       }
-      if (query) {
-        const q = query.trim();
-        if (
-          !c.title.includes(q) &&
-          !c.description.includes(q) &&
-          !c.assignee.includes(q) &&
-          !c.linkedEntity.includes(q)
-        )
-          return false;
-      }
-      // All active filter conditions must pass (AND).
-      return filters.every((f) => matchesFilter(c, f));
+      if (!taskMatchesTextSearch(c, query)) return false;
+      return matchesAllFilters(c);
     })
     .sort((a, b) => {
       // Custom columns have no contact data — field() returns "".
@@ -687,6 +898,7 @@ export function TasksView({
               setSelectionMode((m) => {
                 // Leaving selection mode clears any current selection.
                 if (m) setSelected(new Set());
+                else setOpenContact(null);
                 return !m;
               });
             }}
@@ -722,66 +934,86 @@ export function TasksView({
                 </p>
               )}
               {filters.map((f, idx) => (
-                <div
-                  key={f.id}
-                  className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 p-3"
-                >
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="text-[12px] font-semibold text-[var(--color-fg-muted)]">
-                      תנאי {idx + 1}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeFilter(f.id)}
-                      aria-label="הסר תנאי"
-                      className="grid h-5 w-5 place-items-center rounded-full text-[#FF2056] transition-colors hover:bg-[#FF2056]/10"
-                    >
-                      <svg
-                        width="11"
-                        height="11"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        aria-hidden="true"
+                <React.Fragment key={f.id}>
+                  {idx > 0 && (
+                    <div className="flex justify-center">
+                      <div className="inline-flex rounded-full bg-[var(--color-bg-soft)] p-0.5">
+                        {(["AND", "OR"] as FilterLogic[]).map((l) => (
+                          <button
+                            key={l}
+                            type="button"
+                            onClick={() => updateFilter(f.id, { logic: l })}
+                            className={[
+                              "rounded-full px-3 py-1 text-[11px] font-bold transition-colors",
+                              f.logic === l
+                                ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_2px_rgba(15,17,21,0.08)]"
+                                : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                            ].join(" ")}
+                          >
+                            {l === "AND" ? "וגם" : "או"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 p-3">
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="text-[12px] font-semibold text-[var(--color-fg-muted)]">
+                        תנאי {idx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeFilter(f.id)}
+                        aria-label="הסר תנאי"
+                        className="grid h-5 w-5 place-items-center rounded-full text-[#FF2056] transition-colors hover:bg-[#FF2056]/10"
                       >
-                        <path d="M18 6 6 18M6 6l12 12" />
-                      </svg>
-                    </button>
+                        <svg
+                          width="11"
+                          height="11"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M18 6 6 18M6 6l12 12" />
+                        </svg>
+                      </button>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      <PanelSelect
+                        value={f.column}
+                        onChange={(v) =>
+                          updateFilter(f.id, { column: v as ColKey })
+                        }
+                        options={COLUMNS.map((c) => ({
+                          value: c.key,
+                          label: c.label,
+                        }))}
+                      />
+                      <PanelSelect
+                        value={f.op}
+                        onChange={(v) =>
+                          updateFilter(f.id, { op: v as FilterOp })
+                        }
+                        options={FILTER_OPERATORS.map((o) => ({
+                          value: o,
+                          label: o,
+                        }))}
+                      />
+                      <input
+                        value={f.value}
+                        onChange={(e) =>
+                          updateFilter(f.id, { value: e.target.value })
+                        }
+                        placeholder="ערך לסינון..."
+                        disabled={f.op === "לא ריק"}
+                        className="h-9 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-50"
+                      />
+                    </div>
                   </div>
-                  <div className="flex flex-col gap-2">
-                    <PanelSelect
-                      value={f.column}
-                      onChange={(v) =>
-                        updateFilter(f.id, { column: v as ColKey })
-                      }
-                      options={COLUMNS.map((c) => ({
-                        value: c.key,
-                        label: c.label,
-                      }))}
-                    />
-                    <PanelSelect
-                      value={f.op}
-                      onChange={(v) =>
-                        updateFilter(f.id, { op: v as FilterOp })
-                      }
-                      options={FILTER_OPERATORS.map((o) => ({
-                        value: o,
-                        label: o,
-                      }))}
-                    />
-                    <input
-                      value={f.value}
-                      onChange={(e) =>
-                        updateFilter(f.id, { value: e.target.value })
-                      }
-                      placeholder="ערך לסינון..."
-                      disabled={f.op === "לא ריק"}
-                      className="h-9 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-50"
-                    />
-                  </div>
-                </div>
+                </React.Fragment>
               ))}
               <button
                 type="button"
@@ -801,6 +1033,7 @@ export function TasksView({
             icon={<SortGlyph />}
             label="מיון לפי"
             width={220}
+            scrollable
           >
             <PanelHeader title="בחר עמודה למיון" />
             <div className="py-1.5">
@@ -827,8 +1060,16 @@ export function TasksView({
             icon={<LayersIcon size={16} />}
             label="קיבוץ שורות"
             width={220}
+            scrollable
           >
-            <PanelHeader title="קבץ לפי" />
+            <PanelHeader
+              title="קבץ לפי"
+              action={groupKey ? "נקה קיבוץ" : undefined}
+              onAction={() => {
+                setGroupKey(null);
+                setOpenTool(null);
+              }}
+            />
             <div className="py-1.5">
               {GROUPABLE.map((key) => {
                 const col = COLUMNS.find((c) => c.key === key)!;
@@ -856,6 +1097,7 @@ export function TasksView({
             icon={<HideColumnsGlyph />}
             label="הסתר עמודות"
             width={240}
+            scrollable
           >
             <PanelHeader
               title="עמודות פעילות"
@@ -903,14 +1145,19 @@ export function TasksView({
             סינונים פעילים:
           </span>
           <div className="scrollbar-modern -my-1 flex min-w-0 items-center gap-2.5 overflow-x-auto py-2">
-            {filters.map((f) => (
+            {filters.map((f, idx) => (
+              <React.Fragment key={f.id}>
+                {idx > 0 && (
+                  <span className="shrink-0 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                    {f.logic === "AND" ? "וגם" : "או"}
+                  </span>
+                )}
               <span
-                key={f.id}
                 className="flex shrink-0 items-stretch overflow-hidden rounded-[12px] bg-white text-[13px] shadow-[0px_1px_3px_rgba(0,0,0,0.1),0px_1px_2px_-1px_rgba(0,0,0,0.1)]"
               >
                 {/* Column — gray segment, rightmost (RTL start). */}
                 <span className="flex items-center bg-[#EBEEF3] px-4 py-2 font-bold text-[var(--color-fg-muted)]">
-                  {COLUMN_LABEL[f.column]}
+                  {labelOf(f.column)}
                 </span>
                 {/* Operator + value, on white. */}
                 <span className="flex items-center gap-1 px-3">
@@ -944,11 +1191,13 @@ export function TasksView({
                   </svg>
                 </button>
               </span>
+              </React.Fragment>
             ))}
           </div>
 
           <button
             type="button"
+            onClick={saveCurrentSegment}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-[12px] border border-dashed border-[var(--color-primary)] bg-white px-3.5 py-1.5 text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
           >
             <span>שמור כסגמנט</span>
@@ -1024,52 +1273,93 @@ export function TasksView({
             </tr>
           </thead>
           <tbody>
-            {filtered.map((c, idx) => {
-              const isSelected = selected.has(c.id);
-              return (
-                <tr
-                  key={c.id}
-                  onClick={(e) => {
-                    // Don't open the drawer when clicking an interactive
-                    // control inside the row (status dropdown, action
-                    // buttons, checkbox, etc.).
-                    if (
-                      (e.target as HTMLElement).closest(
-                        "button, a, input, select, [role='menu']",
-                      )
-                    ) {
-                      return;
-                    }
-                    setOpenContact(c);
-                  }}
-                  className={[
-                    "cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60",
-                    isSelected ? "bg-[var(--color-primary-bg)]/40" : "",
-                  ].join(" ")}
-                >
-                  {selectionMode && (
-                    <Td className="text-center">
-                      <ModernCheckbox
-                        checked={isSelected}
-                        onChange={() => toggleOne(c.id)}
-                        ariaLabel={`בחר ${c.title}`}
-                      />
+            {(() => {
+              const colSpan =
+                visibleColumns.length + 1 + (selectionMode ? 1 : 0);
+              const out: React.ReactNode[] = [];
+              const renderRow = (c: Contact, idx: number) => {
+                const isSelected = selected.has(c.id);
+                return (
+                  <tr
+                    key={c.id}
+                    onClick={(e) => {
+                      if (
+                        (e.target as HTMLElement).closest(
+                          "button, a, input, select, label, [role='menu']",
+                        )
+                      ) {
+                        return;
+                      }
+                      if (selectionMode) {
+                        toggleOne(c.id);
+                        return;
+                      }
+                      setOpenContact(c);
+                    }}
+                    className={[
+                      "cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60",
+                      isSelected ? "bg-[var(--color-primary-bg)]/40" : "",
+                    ].join(" ")}
+                  >
+                    {selectionMode && (
+                      <Td className="text-center">
+                        <ModernCheckbox
+                          checked={isSelected}
+                          onChange={() => toggleOne(c.id)}
+                          ariaLabel={`בחר ${c.title}`}
+                        />
+                      </Td>
+                    )}
+                    <Td className="text-center text-[var(--color-fg-subtle)]">
+                      {idx + 1}
                     </Td>
-                  )}
-                  <Td className="text-center text-[var(--color-fg-subtle)]">
-                    {idx + 1}
-                  </Td>
-                  {visibleColumns.map((col) => (
-                    <BodyCell
-                      key={col.key}
-                      colKey={col.key}
-                      contact={c}
-                      onStatusChange={(s) => setContactStatus(c.id, s)}
-                    />
-                  ))}
-                </tr>
-              );
-            })}
+                    {visibleColumns.map((col) => (
+                      <BodyCell
+                        key={col.key}
+                        colKey={col.key}
+                        contact={c}
+                        onStatusChange={(s) => setContactStatus(c.id, s)}
+                      />
+                    ))}
+                  </tr>
+                );
+              };
+              let i = 0;
+              if (groupKey) {
+                const groups = new Map<string, Contact[]>();
+                for (const c of filtered) {
+                  const k =
+                    String((c as Record<string, unknown>)[groupKey] ?? "") || "—";
+                  const arr = groups.get(k) ?? [];
+                  arr.push(c);
+                  groups.set(k, arr);
+                }
+                for (const [name, items] of groups) {
+                  out.push(
+                    <tr
+                      key={`g-${name}`}
+                      className="bg-[var(--color-bg-soft)] text-[13px]"
+                    >
+                      <td
+                        colSpan={colSpan}
+                        className="border border-[var(--color-border)] px-4 py-2 text-right"
+                      >
+                        <span className="font-bold text-[var(--color-fg)]">
+                          {labelOf(groupKey)}: {name}
+                        </span>
+                        <span className="mx-2 text-[var(--color-fg-muted)]">
+                          ({items.length})
+                        </span>
+                      </td>
+                    </tr>,
+                  );
+                  for (const c of items) out.push(renderRow(c, i++));
+                }
+              } else {
+                for (const c of filtered) out.push(renderRow(c, i++));
+              }
+              return out;
+            })()}
 
             {/* "Add new contact" prompt row — opens the new-contact dialog. */}
             <tr
@@ -1117,7 +1407,7 @@ export function TasksView({
           return (
             <div
               key={i}
-              onClick={() => !editing && setActiveSegment(i)}
+              onClick={() => !editing && switchToSegment(i)}
               onDoubleClick={() => startRenameSegment(i)}
               onContextMenu={(e) => {
                 e.preventDefault();
@@ -1224,13 +1514,19 @@ export function TasksView({
       {excelOpen && (
         <ExcelDialog
           contacts={contacts}
-          columns={orderedColumns}
+          columns={DEFAULT_COLUMN_ORDER.map((key) => ({
+            key,
+            label: labelOf(key),
+          }))}
+          getCellValue={taskValueOf}
           onClose={() => setExcelOpen(false)}
         />
       )}
 
       {newContactOpen && (
         <NewContactDialog
+          linkableContacts={linkableContacts}
+          linkableTasks={contacts}
           onClose={() => setNewContactOpen(false)}
           onSave={(c) => {
             addContact(c);
@@ -1242,6 +1538,11 @@ export function TasksView({
       {openContact && (
         <ContactDrawer
           contact={openContact}
+          linkableContacts={linkableContacts}
+          allTasks={contacts}
+          currentUser={currentUser}
+          undoRef={undoRef}
+          onSuccessToast={setToast}
           onClose={() => setOpenContact(null)}
           onDelete={() => {
             deleteContactsById([openContact.id]);
@@ -1249,6 +1550,20 @@ export function TasksView({
             setToast("הפעולה בוצעה בהצלחה");
           }}
           onSave={(patch) => editContact(openContact.id, patch)}
+        />
+      )}
+
+      {confirmBulkDelete && (
+        <ConfirmDeleteDialog
+          title="מחיקת משימות"
+          message={`האם אתה בטוח שברצונך למחוק ${selected.size} ${
+            selected.size === 1 ? "משימה" : "משימות"
+          }? פעולה זו ניתנת לביטול דרך כפתור "ביטל הפעולה".`}
+          onCancel={() => setConfirmBulkDelete(false)}
+          onConfirm={() => {
+            setConfirmBulkDelete(false);
+            deleteSelected();
+          }}
         />
       )}
 
@@ -1398,7 +1713,7 @@ export function TasksView({
 
             <button
               type="button"
-              onClick={deleteSelected}
+              onClick={() => setConfirmBulkDelete(true)}
               className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
             >
               <svg
@@ -1525,10 +1840,12 @@ export function TasksView({
 function ExcelDialog({
   contacts,
   columns,
+  getCellValue,
   onClose,
 }: {
   contacts: Contact[];
   columns: { key: string; label: string }[];
+  getCellValue: (c: Contact, key: string) => string;
   onClose: () => void;
 }) {
   const [tab, setTab] = React.useState<"import" | "export">("export");
@@ -1548,11 +1865,7 @@ function ExcelDialog({
       /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
     const header = columns.map((c) => esc(c.label)).join(",");
     const rows = contacts.map((c) =>
-      columns
-        .map((col) =>
-          esc(String((c as Record<string, unknown>)[col.key] ?? "")),
-        )
-        .join(","),
+      columns.map((col) => esc(getCellValue(c, col.key))).join(","),
     );
     // BOM so Excel reads Hebrew/UTF-8 correctly.
     const csv = "﻿" + [header, ...rows].join("\n");
@@ -1560,7 +1873,7 @@ function ExcelDialog({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "contacts.csv";
+    a.download = "tasks.csv";
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1593,7 +1906,7 @@ function ExcelDialog({
               ניהול נתוני אקסל
             </h2>
             <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
-              ייבוא או ייצוא של רשימת אנשי הקשר
+              ייבוא או ייצוא של רשימת המשימות
             </p>
           </div>
           <button
@@ -1760,10 +2073,14 @@ function NewContactDialog({
   onClose,
   onSave,
   initial,
+  linkableContacts = [],
+  linkableTasks = [],
 }: {
   onClose: () => void;
   onSave: (c: ContactInput) => void;
   initial?: Contact;
+  linkableContacts?: CrmContact[];
+  linkableTasks?: Task[];
 }) {
   const isEdit = !!initial;
   const [title, setTitle] = React.useState(initial?.title ?? "");
@@ -1772,6 +2089,12 @@ function NewContactDialog({
   );
   const [dueDate, setDueDate] = React.useState(initial?.dueDate ?? "");
   const [assignee, setAssignee] = React.useState(initial?.assignee ?? "");
+  const [entityType, setEntityType] = React.useState<LinkedEntityType>(
+    initial?.linkedEntityType ?? "",
+  );
+  const [linkedContactId, setLinkedContactId] = React.useState(
+    initial?.linkedContactId ?? "",
+  );
   const [linkedEntity, setLinkedEntity] = React.useState(
     initial?.linkedEntity ?? "",
   );
@@ -1795,6 +2118,10 @@ function NewContactDialog({
   const valid = title.trim().length > 0;
   const submit = () => {
     if (!valid) return;
+    const linked =
+      entityType === "contact"
+        ? linkableContacts.find((c) => c.id === linkedContactId)
+        : null;
     onSave({
       title: title.trim(),
       description: description.trim(),
@@ -1803,7 +2130,13 @@ function NewContactDialog({
       priority,
       status,
       assignee: assignee.trim(),
-      linkedEntity: linkedEntity.trim(),
+      linkedEntity:
+        entityType === "contact" && linked
+          ? `${linked.fullName} • ${linked.company}`
+          : linkedEntity.trim(),
+      linkedContactId:
+        entityType === "contact" ? linkedContactId || null : null,
+      linkedEntityType: entityType,
     });
   };
 
@@ -1886,12 +2219,11 @@ function NewContactDialog({
                 value={assignee}
                 onChange={setAssignee}
                 placeholder="בחר אחראי"
-                options={[
-                  { value: "עומר אדם", label: "עומר אדם" },
-                  { value: "דנה לוי", label: "דנה לוי" },
-                  { value: "שירה גבאי", label: "שירה גבאי" },
-                  { value: "אדיר כהן", label: "אדיר כהן" },
-                ]}
+                menuWidth={220}
+                options={TASK_ASSIGNEE_OPTIONS.map((name) => ({
+                  value: name,
+                  label: name,
+                }))}
               />
             </NTField>
 
@@ -1986,17 +2318,22 @@ function NewContactDialog({
             </NTField>
 
             <NTField label="קישור ללקוח / ישות">
-              <div className="relative">
-                <span className="pointer-events-none absolute inset-y-0 right-3 grid place-items-center text-[var(--color-fg-muted)]">
-                  <SearchIcon size={15} />
-                </span>
-                <input
-                  className={`${fieldCls} pr-9`}
-                  value={linkedEntity}
-                  onChange={(e) => setLinkedEntity(e.target.value)}
-                  placeholder="חפש לקוח או משימה..."
-                />
-              </div>
+              <TaskEntityLinkField
+                hideLabel
+                contacts={linkableContacts}
+                tasks={linkableTasks}
+                excludeTaskId={initial?.id}
+                value={{
+                  linkedEntityType: entityType,
+                  linkedContactId: linkedContactId || null,
+                  linkedEntity,
+                }}
+                onChange={(v) => {
+                  setEntityType(v.linkedEntityType);
+                  setLinkedContactId(v.linkedContactId ?? "");
+                  setLinkedEntity(v.linkedEntity);
+                }}
+              />
             </NTField>
           </div>
         </div>
@@ -2194,21 +2531,78 @@ function DrawerItemCard({
 
 function ContactDrawer({
   contact: task,
+  linkableContacts = [],
+  allTasks = [],
+  currentUser = "אני",
+  undoRef,
+  onSuccessToast,
   onClose,
   onDelete,
   onSave,
 }: {
   contact: Contact;
+  linkableContacts?: CrmContact[];
+  allTasks?: Task[];
+  currentUser?: string;
+  undoRef: React.MutableRefObject<(() => void) | null>;
+  onSuccessToast: (msg: string) => void;
   onClose: () => void;
   onDelete: () => void;
   onSave: (patch: ContactInput) => void;
 }) {
   const [confirmDelete, setConfirmDelete] = React.useState(false);
-  const [editing, setEditing] = React.useState(false);
   const [acts, setActs] = React.useState<TaskActivity[] | null>(null);
   const [draft, setDraft] = React.useState("");
+  const [actAt, setActAt] = React.useState(() => new Date().toISOString());
+  const [editingActId, setEditingActId] = React.useState<string | null>(null);
+  const [confirmDeleteActId, setConfirmDeleteActId] = React.useState<
+    string | null
+  >(null);
   const [actErr, setActErr] = React.useState<string | null>(null);
-  const composerRef = React.useRef<HTMLTextAreaElement>(null);
+  const pendingActivityDeleteRef = React.useRef<ReturnType<
+    typeof setTimeout
+  > | null>(null);
+  const activityUndoTokenRef = React.useRef(0);
+  const [duePickerOpen, setDuePickerOpen] = React.useState(false);
+  const [dueAnchor, setDueAnchor] = React.useState<DOMRect | null>(null);
+  const dueTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const [assigneeOpen, setAssigneeOpen] = React.useState(false);
+  const assigneeRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!assigneeOpen) return;
+    const onPointer = (e: MouseEvent) => {
+      if (assigneeRef.current && !assigneeRef.current.contains(e.target as Node)) {
+        setAssigneeOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointer);
+    return () => document.removeEventListener("mousedown", onPointer);
+  }, [assigneeOpen]);
+
+  const save = (patch: Partial<ContactInput>) =>
+    onSave({ ...patchOf(task), ...patch });
+
+  const mentionOptions = React.useMemo(
+    () => buildTaskMentionOptions(linkableContacts, allTasks),
+    [linkableContacts, allTasks],
+  );
+
+  const linkedContact = React.useMemo(
+    () =>
+      task.linkedContactId
+        ? linkableContacts.find((c) => c.id === task.linkedContactId)
+        : undefined,
+    [task.linkedContactId, linkableContacts],
+  );
+  const isLinkedContact = task.linkedEntityType === "contact" && !!linkedContact;
+  const cleanPhone = isLinkedContact
+    ? (linkedContact.phone.replace(/[^0-9+]/g, "") ?? "")
+    : "";
+  const waPhone = isLinkedContact
+    ? (linkedContact.phone.replace(/[^0-9]/g, "") ?? "")
+    : "";
+  const linkedEmail = isLinkedContact ? linkedContact.email?.trim() : "";
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2231,23 +2625,102 @@ function ContactDrawer({
   const addActivity = () => {
     const body = draft.trim();
     if (!body) return;
+    if (editingActId) {
+      void updateTaskActivityAction(editingActId, {
+        body,
+        occurredAt: actAt,
+      }).then((r) => {
+        if (r.error || !r.data) {
+          setActErr(r.error ?? "עדכון נכשל");
+          return;
+        }
+        setActs((p) =>
+          p ? p.map((a) => (a.id === editingActId ? r.data! : a)) : p,
+        );
+        setEditingActId(null);
+        setDraft("");
+        setActAt(new Date().toISOString());
+      });
+      return;
+    }
     setDraft("");
-    void createTaskActivityAction(task.id, body, "אני", "צוות").then((r) => {
+    void createTaskActivityAction(
+      task.id,
+      body,
+      currentUser,
+      "צוות",
+      actAt,
+    ).then((r) => {
       if (r.error || !r.data) {
         setActErr(r.error ?? "הוספה נכשלה");
         return;
       }
       setActs((p) => [r.data!, ...(p ?? [])]);
+      setActAt(new Date().toISOString());
     });
   };
-  const removeActivity = (id: string) =>
-    deleteTaskActivityAction(id).then((r) => {
-      if (r.error) setActErr(r.error);
-      else setActs((p) => (p ? p.filter((a) => a.id !== id) : p));
+  const restoreActivity = React.useCallback((activity: TaskActivity) => {
+    setActs((p) => {
+      if (!p || p.some((a) => a.id === activity.id)) return p;
+      return [...p, activity].sort(
+        (a, b) =>
+          new Date(b.occurredAt).getTime() - new Date(a.occurredAt).getTime(),
+      );
     });
+  }, []);
+
+  const removeActivity = React.useCallback(
+    (activity: TaskActivity) => {
+      setActs((p) => (p ? p.filter((a) => a.id !== activity.id) : p));
+      setConfirmDeleteActId(null);
+      onSuccessToast("הפעולה בוצעה בהצלחה");
+
+      if (pendingActivityDeleteRef.current) {
+        clearTimeout(pendingActivityDeleteRef.current);
+      }
+      const token = ++activityUndoTokenRef.current;
+      pendingActivityDeleteRef.current = setTimeout(() => {
+        pendingActivityDeleteRef.current = null;
+        undoRef.current = null;
+        void deleteTaskActivityAction(activity.id).then((r) => {
+          if (r.error) {
+            restoreActivity(activity);
+            setActErr(r.error);
+          }
+        });
+      }, UNDO_MS);
+
+      undoRef.current = () => {
+        if (activityUndoTokenRef.current !== token) return;
+        if (pendingActivityDeleteRef.current) {
+          clearTimeout(pendingActivityDeleteRef.current);
+          pendingActivityDeleteRef.current = null;
+        }
+        restoreActivity(activity);
+        undoRef.current = null;
+      };
+    },
+    [onSuccessToast, restoreActivity, undoRef],
+  );
+
+  React.useEffect(
+    () => () => {
+      activityUndoTokenRef.current += 1;
+      if (pendingActivityDeleteRef.current) {
+        clearTimeout(pendingActivityDeleteRef.current);
+      }
+    },
+    [],
+  );
+
+  const attachFiles = (files: FileList) => {
+    const names = Array.from(files)
+      .map((f) => f.name)
+      .join(", ");
+    setDraft((d) => `${d}${d ? "\n" : ""}📎 ${names}\n`);
+  };
 
   const sc = STATUS_CONFIG[task.status];
-  const pc = PRIORITY_CONFIG[task.priority];
   const shortId = task.id.startsWith("tmp_") ? "—" : task.id.slice(0, 4);
 
   const tomorrowISO = () => {
@@ -2277,39 +2750,54 @@ function ContactDrawer({
                 <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-[var(--color-primary)] text-white">
                   <BriefcaseGlyph />
                 </span>
-                <div className="min-w-0">
-                  <h2 className="truncate text-[19px] font-bold text-[var(--color-fg)]">
-                    {task.title}
-                  </h2>
-                  <div className="mt-1 flex items-center gap-2 text-[12px] text-[var(--color-fg-muted)]">
-                    <span
-                      className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                <div className="min-w-0 flex-1 text-right">
+                  <input
+                    value={task.title}
+                    onChange={(e) => save({ title: e.target.value })}
+                    className="w-full truncate border-0 bg-transparent p-0 text-[19px] font-bold text-[var(--color-fg)] outline-none focus:ring-0"
+                    aria-label="כותרת משימה"
+                  />
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-fg-muted)]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = STATUS_MENU.findIndex(
+                          (s) => s.value === task.status,
+                        );
+                        const next =
+                          STATUS_MENU[(idx + 1) % STATUS_MENU.length].value;
+                        save({ status: next });
+                      }}
+                      className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-opacity hover:opacity-90"
                       style={{ backgroundColor: sc.bg, color: sc.fg }}
+                      aria-label="סטטוס משימה"
                     >
                       {task.status}
+                    </button>
+                    <span className="text-[var(--color-fg-subtle)]">|</span>
+                    <span className="text-[11px]">ID-{shortId}</span>
+                    <span className="text-[var(--color-fg-subtle)]">|</span>
+                    <span className="text-[11px]">
+                      נוצר ב-{fmtDate(task.createdAt)}
                     </span>
-                    <span className="rounded-md bg-[var(--color-bg-soft)] px-2 py-0.5 text-[11px]">
-                      #ID-{shortId}
-                    </span>
-                    <span dir="ltr">נוצרה {fmtDate(task.createdAt)}</span>
                   </div>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {confirmDelete && (
-                  <div className="inline-flex h-9 items-center overflow-hidden whitespace-nowrap rounded-full border border-[var(--color-border)]">
+                  <div className="inline-flex h-9 items-stretch overflow-hidden whitespace-nowrap rounded-full border border-[#FF2056]">
                     <button
                       type="button"
                       onClick={onDelete}
-                      className="inline-flex h-full items-center gap-1.5 bg-[#FF2056] px-3 text-[13px] font-semibold text-white transition-colors hover:bg-[#e01b4c]"
+                      className="inline-flex items-center gap-1.5 bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#e01b4c]"
                     >
-                      <TrashGlyphSmall />
                       אישור מחיקה
+                      <TrashGlyphSmall />
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDelete(false)}
-                      className="h-full bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+                      className="border-s border-[#FF2056] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
                     >
                       ביטול
                     </button>
@@ -2353,7 +2841,6 @@ function ContactDrawer({
               </button>
               <button
                 type="button"
-                onClick={() => composerRef.current?.focus()}
                 className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--color-border-soft)] bg-white py-4 transition-colors hover:bg-[var(--color-bg-soft)]"
               >
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[var(--color-primary)]">
@@ -2370,7 +2857,7 @@ function ContactDrawer({
                 }
                 className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--color-border-soft)] bg-white py-4 transition-colors hover:bg-[var(--color-bg-soft)]"
               >
-                <span className="grid h-9 w-9 place-items-center text-[var(--color-fg-muted)]">
+                <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[var(--color-primary)]">
                   <CalGlyph />
                 </span>
                 <span className="text-[12px] font-medium text-[var(--color-fg)]">
@@ -2382,255 +2869,422 @@ function ContactDrawer({
 
           {/* Body */}
           <div className="scrollbar-modern flex-1 space-y-4 overflow-y-auto p-4">
-            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-              <h3 className="flex items-center gap-2 text-[15px] font-bold text-[var(--color-fg)]">
+            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+              <h3 className="flex items-center justify-start gap-2 text-[15px] font-bold text-[var(--color-fg)]">
                 <TagGlyph />
                 תיאור
               </h3>
-              <p className="mt-3 text-right text-[14px] leading-relaxed text-[var(--color-fg)]">
-                {task.description || "—"}
-              </p>
+              <textarea
+                value={task.description}
+                onChange={(e) => save({ description: e.target.value })}
+                rows={3}
+                placeholder="הוסף תיאור…"
+                className="mt-2.5 w-full resize-none border-0 bg-transparent p-0 text-right text-[14px] leading-[1.65] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-0"
+              />
 
-              <div className="mt-4 grid grid-cols-2 gap-y-4 border-t border-[var(--color-border-soft)] pt-4 text-[13px]">
-                <Meta
+              <div className="mt-5 grid grid-cols-2 gap-x-10 gap-y-7 border-t border-[var(--color-border-soft)] pt-5">
+                <TaskDrawerMeta
                   icon={<ClockGlyph />}
                   label="דדליין"
-                  value={fmtDate(task.dueDate)}
+                  value={
+                    <button
+                      ref={dueTriggerRef}
+                      type="button"
+                      onClick={() => {
+                        setDueAnchor(
+                          dueTriggerRef.current?.getBoundingClientRect() ??
+                            null,
+                        );
+                        setDuePickerOpen(true);
+                      }}
+                      className="font-bold text-[var(--color-fg)] hover:underline"
+                    >
+                      {task.dueDate ? fmtDate(task.dueDate) : "—"}
+                    </button>
+                  }
                 />
-                <Meta
+                <TaskDrawerMeta
                   icon={<PersonGlyph />}
                   label="מוקצה ל"
                   value={
-                    task.assignee ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="grid h-5 w-5 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[10px] font-bold text-[var(--color-primary-strong)]">
-                          {task.assignee.trim().charAt(0)}
-                        </span>
-                        <span className="font-bold">{task.assignee}</span>
-                      </span>
-                    ) : (
-                      "—"
-                    )
+                    <div ref={assigneeRef} className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setAssigneeOpen((o) => !o)}
+                        className="inline-flex items-center gap-1.5 font-bold text-[var(--color-fg)]"
+                      >
+                        {task.assignee ? (
+                          <>
+                            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#E8F0FE] text-[11px] font-bold text-[var(--color-primary-strong)]">
+                              {task.assignee.trim().slice(0, 2)}
+                            </span>
+                            <span className="font-bold">{task.assignee}</span>
+                          </>
+                        ) : (
+                          <span className="text-[var(--color-fg-subtle)]">
+                            בחר אחראי
+                          </span>
+                        )}
+                      </button>
+                      {assigneeOpen && (
+                        <ul className="absolute left-0 top-full z-20 mt-1 w-[220px] overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]">
+                          {TASK_ASSIGNEE_OPTIONS.map((name) => {
+                            const active = task.assignee === name;
+                            return (
+                              <li key={name}>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    save({ assignee: name });
+                                    setAssigneeOpen(false);
+                                  }}
+                                  className={[
+                                    "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-right text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
+                                    active
+                                      ? "font-semibold text-[var(--color-primary-strong)]"
+                                      : "font-medium text-[var(--color-fg)]",
+                                  ].join(" ")}
+                                >
+                                  <span>{name}</span>
+                                  {active && (
+                                    <svg
+                                      width="14"
+                                      height="14"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="2.5"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      aria-hidden="true"
+                                    >
+                                      <path d="M20 6 9 17l-5-5" />
+                                    </svg>
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </div>
                   }
                 />
-                <Meta
+                <TaskDrawerMeta
                   icon={<BellGlyph />}
                   label="תזכורת"
-                  value={fmtDateTime(task.reminderAt)}
-                />
-                <Meta
-                  icon={<InfoGlyph />}
-                  label="דחיפות"
                   value={
                     <span
-                      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold"
-                      style={{ backgroundColor: pc.bg, color: pc.fg }}
+                      className={
+                        task.reminderAt
+                          ? "font-bold text-[var(--color-fg)]"
+                          : "font-medium text-[var(--color-fg-subtle)]"
+                      }
+                      dir="ltr"
                     >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: pc.dot }}
-                      />
-                      {task.priority}
+                      {task.reminderAt ? fmtDateTime(task.reminderAt) : "—"}
                     </span>
                   }
                 />
-              </div>
-
-              <div className="mt-4 flex items-center justify-between border-t border-[var(--color-border-soft)] pt-4">
-                <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[var(--color-fg-muted)]">
-                  <LinkGlyph />
-                  קשור ל
-                </span>
-                {task.linkedEntity ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white px-3 py-1 text-[13px] font-bold text-[var(--color-fg)]">
-                    <LinkGlyph />
-                    {task.linkedEntity}
+                <TaskDrawerMeta
+                  icon={<InfoGlyph />}
+                  label="דחיפות"
+                  value={
                     <button
                       type="button"
-                      onClick={() =>
-                        onSave({ ...patchOf(task), linkedEntity: "" })
-                      }
-                      aria-label="הסר קישור"
-                      className="grid h-5 w-5 place-items-center rounded text-[var(--color-fg-subtle)] hover:text-[#FF2056]"
+                      onClick={() => {
+                        const idx = PRIORITIES.indexOf(task.priority);
+                        save({
+                          priority: PRIORITIES[(idx + 1) % PRIORITIES.length],
+                        });
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
+                      style={{
+                        backgroundColor: PRIORITY_CONFIG[task.priority].bg,
+                        color: PRIORITY_CONFIG[task.priority].fg,
+                      }}
                     >
-                      <TrashGlyphSmall />
+                      <span
+                        className="h-2 w-2 rounded-full"
+                        style={{
+                          backgroundColor: PRIORITY_CONFIG[task.priority].dot,
+                        }}
+                      />
+                      {task.priority}
                     </button>
-                  </span>
-                ) : (
-                  <span className="text-[13px] text-[var(--color-fg-subtle)]">
-                    —
+                  }
+                />
+              </div>
+              {duePickerOpen && (
+                <DatePicker
+                  value={task.dueDate || null}
+                  anchorRect={dueAnchor}
+                  onChange={(d) => {
+                    if (d !== null) save({ dueDate: d });
+                  }}
+                  onClose={() => setDuePickerOpen(false)}
+                />
+              )}
+
+              <div className="mt-7">
+                <TaskDrawerEntityLink
+                  contacts={linkableContacts}
+                  tasks={allTasks}
+                  excludeTaskId={task.id}
+                  value={{
+                    linkedEntityType: task.linkedEntityType,
+                    linkedContactId: task.linkedContactId,
+                    linkedEntity: task.linkedEntity,
+                  }}
+                  onChange={(v) => save(v)}
+                  communicationActions={
+                    <>
+                      <a
+                        href={cleanPhone ? `tel:${cleanPhone}` : "#"}
+                        aria-disabled={!isLinkedContact || !cleanPhone}
+                        onClick={(e) => {
+                          if (!isLinkedContact || !cleanPhone) e.preventDefault();
+                        }}
+                        className={[
+                          DRAWER_COMM_BTN_CLS,
+                          "text-[#6B8CFF]",
+                          (!isLinkedContact || !cleanPhone) &&
+                            "pointer-events-none opacity-40",
+                        ].join(" ")}
+                      >
+                        <PhoneGlyph />
+                      </a>
+                      <a
+                        href={linkedEmail ? `mailto:${linkedEmail}` : "#"}
+                        aria-disabled={!isLinkedContact || !linkedEmail}
+                        onClick={(e) => {
+                          if (!isLinkedContact || !linkedEmail) e.preventDefault();
+                        }}
+                        className={[
+                          DRAWER_COMM_BTN_CLS,
+                          (!isLinkedContact || !linkedEmail) &&
+                            "pointer-events-none opacity-40",
+                        ].join(" ")}
+                      >
+                        <MailGlyph />
+                      </a>
+                      <a
+                        href={waPhone ? `https://wa.me/${waPhone}` : "#"}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-disabled={!isLinkedContact || !waPhone}
+                        onClick={(e) => {
+                          if (!isLinkedContact || !waPhone) e.preventDefault();
+                        }}
+                        className={[
+                          DRAWER_COMM_BTN_CLS,
+                          (!isLinkedContact || !waPhone) &&
+                            "pointer-events-none opacity-40",
+                        ].join(" ")}
+                      >
+                        <WhatsappGlyph />
+                      </a>
+                    </>
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Activity log — timeline per Figma */}
+            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+              <div className="mb-4 flex items-center justify-start gap-2.5">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
+                  <ChatGlyph />
+                </span>
+                <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+                  תיעוד ופעילויות
+                </h3>
+                {(acts?.length ?? 0) > 0 && (
+                  <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[12px] font-bold text-[var(--color-fg-muted)]">
+                    {acts?.length}
                   </span>
                 )}
               </div>
 
-              {/* Contact action chips — whatsapp / mail / phone */}
-              <div className="mt-4 flex items-center justify-start gap-2">
-                <button
-                  type="button"
-                  aria-label="WhatsApp"
-                  className="grid h-9 w-9 place-items-center rounded-full bg-[#25D366] text-white transition-opacity hover:opacity-90"
-                >
-                  <WhatsappGlyph />
-                </button>
-                <button
-                  type="button"
-                  aria-label="מייל"
-                  className="grid h-9 w-9 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
-                >
-                  <MailGlyph />
-                </button>
-                <button
-                  type="button"
-                  aria-label="טלפון"
-                  className="grid h-9 w-9 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
-                >
-                  <PhoneGlyph />
-                </button>
-              </div>
-            </div>
-
-            {/* Activity log */}
-            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-              <div className="flex items-center justify-between">
-                <h3 className="flex items-center gap-2 text-[15px] font-bold text-[var(--color-fg)]">
-                  <HistoryGlyph />
-                  תיעוד ופעילות
-                </h3>
-                <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[12px] font-bold text-[var(--color-fg-muted)]">
-                  {acts?.length ?? 0}
-                </span>
-              </div>
-
               {actErr && (
-                <p className="mt-3 rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
+                <p className="mb-3 rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
                   {actErr}
                 </p>
               )}
 
-              <div className="mt-4 space-y-3">
-                {acts === null && (
-                  <p className="py-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
-                    טוען…
-                  </p>
-                )}
-                {acts?.length === 0 && (
-                  <p className="py-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
-                    אין תיעוד עדיין
-                  </p>
-                )}
-                {acts?.map((a) => (
-                  <div
-                    key={a.id}
-                    className="rounded-xl border border-[var(--color-border-soft)] p-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span
-                        dir="ltr"
-                        className="text-[12px] text-[var(--color-fg-subtle)]"
-                      >
-                        {fmtDateTime(a.occurredAt)}
-                      </span>
-                      <span className="flex items-center gap-2">
-                        {a.role && (
-                          <span className="rounded-md bg-[var(--color-bg-soft)] px-2 py-0.5 text-[11px] text-[var(--color-fg-muted)]">
-                            {a.role}
-                          </span>
-                        )}
-                        <span className="text-[13px] font-bold text-[var(--color-fg)]">
-                          {a.author || "—"}
-                        </span>
-                      </span>
-                    </div>
-                    <p className="mt-2 text-right text-[13px] text-[var(--color-fg)]">
-                      {a.body}
-                    </p>
-                    <div className="mt-2 flex items-center gap-2">
-                      <button
-                        type="button"
-                        aria-label="מחיקה"
-                        onClick={() => removeActivity(a.id)}
-                        className="grid h-6 w-6 place-items-center rounded-md text-[var(--color-fg-subtle)] transition-colors hover:bg-[#FF2056]/10 hover:text-[#FF2056]"
-                      >
-                        <TrashGlyphSmall />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+              {acts === null && (
+                <p className="py-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
+                  טוען…
+                </p>
+              )}
+              {acts?.length === 0 && acts !== null && (
+                <p className="pb-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
+                  אין תיעוד עדיין
+                </p>
+              )}
 
-              <div className="mt-4 rounded-2xl border border-[var(--color-border-soft)] bg-white p-3">
-                <textarea
-                  ref={composerRef}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="הקלד עדכון חדש..."
-                  className="h-16 w-full resize-none bg-transparent text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)]"
-                />
-                <div className="mt-2 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={addActivity}
-                    disabled={!draft.trim()}
-                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <PaperPlaneGlyph />
-                    <span>הוספת תיעוד</span>
-                  </button>
-                  <div className="flex items-center gap-3 text-[var(--color-fg-subtle)]">
-                    <button
-                      type="button"
-                      aria-label="הקלטה"
-                      className="grid place-items-center hover:text-[var(--color-fg)]"
-                    >
-                      <MicGlyph />
-                    </button>
-                    <span
-                      dir="ltr"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-bg-soft)] px-2 py-1 text-[11px]"
-                    >
-                      <CalGlyph />
-                      {fmtDateTime(new Date().toISOString())}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="אימוג'י"
-                      className="grid place-items-center hover:text-[var(--color-fg)]"
-                    >
-                      <SmileGlyph />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="אזכור"
-                      className="grid place-items-center hover:text-[var(--color-fg)]"
-                    >
-                      <AtGlyph />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="צירוף קובץ"
-                      className="grid place-items-center hover:text-[var(--color-fg)]"
-                    >
-                      <PaperclipGlyph />
-                    </button>
-                  </div>
+              {(acts?.length ?? 0) > 0 && (
+                <div className="relative mb-4 space-y-4">
+                  <div
+                    aria-hidden
+                    className="absolute bottom-3 right-[15px] top-3 w-px bg-[var(--color-border-soft)]"
+                  />
+                  {acts?.map((a) => {
+                    const isSystem =
+                      a.author === "מערכת" || a.role === "מערכת";
+                    return (
+                      <div key={a.id} className="relative pr-10">
+                        <span className="absolute right-0 top-4 z-[1] grid h-8 w-8 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-primary-strong)] shadow-[0_2px_6px_rgba(15,17,21,0.08)]">
+                          {isSystem ? (
+                            <GearGlyph />
+                          ) : (
+                            <ChatGlyph small />
+                          )}
+                        </span>
+                        <div className="rounded-xl border border-[var(--color-border-soft)] bg-white px-4 py-3">
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span className="truncate text-[14px] font-bold text-[var(--color-fg)]">
+                                {a.author || "—"}
+                              </span>
+                              {a.role ? (
+                                <span className="shrink-0 rounded-full bg-[#E8F0FF] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--color-primary-strong)]">
+                                  {a.role}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span
+                              dir="ltr"
+                              className="inline-flex shrink-0 items-center gap-1 text-[12px] tabular-nums text-[var(--color-fg-subtle)]"
+                            >
+                              {fmtDateTime(a.occurredAt)}
+                              <ClockGlyph />
+                            </span>
+                          </div>
+                          <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                            {a.body}
+                          </p>
+                          <div
+                            dir="ltr"
+                            className="mt-3 flex items-center justify-start gap-2"
+                          >
+                            <button
+                              type="button"
+                              aria-label="מחיקה"
+                              onClick={() => {
+                                setConfirmDeleteActId(a.id);
+                                setEditingActId(null);
+                              }}
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-[#EEF4FF] text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-fg)]"
+                            >
+                              <TrashTinyGlyph />
+                            </button>
+                            {confirmDeleteActId === a.id && (
+                              <TaskActivityDeleteConfirm
+                                onCancel={() => setConfirmDeleteActId(null)}
+                                onConfirm={() => removeActivity(a)}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              aria-label="עריכה"
+                              onClick={() => {
+                                setConfirmDeleteActId(null);
+                                setEditingActId(a.id);
+                                setDraft(a.body);
+                                setActAt(a.occurredAt);
+                              }}
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-[#EEF4FF] text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-fg)]"
+                            >
+                              <PencilTinyGlyph />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
+              )}
+
+              <ActivityComposer
+                draft={draft}
+                onDraftChange={setDraft}
+                occurredAt={actAt}
+                onOccurredAtChange={setActAt}
+                mentionOptions={mentionOptions}
+                onAttach={attachFiles}
+                onSubmit={addActivity}
+                submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
+              />
             </div>
           </div>
         </div>
       </div>
 
-      {editing && (
-        <NewContactDialog
-          initial={task}
-          onClose={() => setEditing(false)}
-          onSave={(patch) => {
-            onSave(patch);
-            setEditing(false);
-          }}
-        />
-      )}
     </>
+  );
+}
+
+function TaskActivityDeleteConfirm({
+  onCancel,
+  onConfirm,
+}: {
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="inline-flex h-8 shrink-0 items-stretch overflow-hidden whitespace-nowrap rounded-full border border-[#FF2056]/35">
+      <button
+        type="button"
+        onClick={onCancel}
+        className="bg-white px-3.5 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+      >
+        ביטול
+      </button>
+      <button
+        type="button"
+        onClick={onConfirm}
+        className="inline-flex items-center gap-1.5 bg-[#FF2056] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[#e01b4c]"
+      >
+        אישור מחיקה
+      </button>
+    </div>
+  );
+}
+
+function PencilTinyGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+function TrashTinyGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+    </svg>
+  );
+}
+
+function TaskDrawerMeta({
+  icon,
+  label,
+  value,
+}: {
+  icon?: React.ReactNode;
+  label: string;
+  value: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-[#8E9AAF]">
+        <span className="text-[#B8C4D4]">{icon}</span>
+        {label}
+      </span>
+      <span className="min-w-0 text-[13px] text-[var(--color-fg)]">{value}</span>
+    </div>
   );
 }
 
@@ -2664,6 +3318,8 @@ function patchOf(t: Task): ContactInput {
     priority: t.priority,
     assignee: t.assignee,
     linkedEntity: t.linkedEntity,
+    linkedContactId: t.linkedContactId,
+    linkedEntityType: t.linkedEntityType,
   };
 }
 
@@ -2848,11 +3504,30 @@ function PaperclipGlyph() {
   );
 }
 
-function ChatGlyph() {
+function GearGlyph() {
   return (
     <svg
-      width="16"
-      height="16"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+    </svg>
+  );
+}
+
+function ChatGlyph({ small = false }: { small?: boolean }) {
+  const s = small ? 12 : 16;
+  return (
+    <svg
+      width={s}
+      height={s}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -2912,6 +3587,25 @@ function BodyCell({
       return (
         <Td className="text-center">
           <StatusCell status={c.status} onChange={onStatusChange} />
+        </Td>
+      );
+    case "priority": {
+      const pc = PRIORITY_CONFIG[c.priority];
+      return (
+        <Td className="text-center">
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold"
+            style={{ backgroundColor: pc.bg, color: pc.fg }}
+          >
+            {c.priority}
+          </span>
+        </Td>
+      );
+    }
+    case "reminderAt":
+      return (
+        <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
+          {fmtDateTime(c.reminderAt)}
         </Td>
       );
     case "assignee":
@@ -3046,6 +3740,7 @@ function ToolbarPopover({
   icon,
   label,
   width,
+  scrollable = false,
   children,
 }: {
   id: OpenTool;
@@ -3054,6 +3749,7 @@ function ToolbarPopover({
   icon: React.ReactNode;
   label: string;
   width: number;
+  scrollable?: boolean;
   children: React.ReactNode;
 }) {
   const open = openTool === id;
@@ -3106,9 +3802,20 @@ function ToolbarPopover({
         <div
           role="dialog"
           style={{ width }}
-          className="absolute right-0 top-full z-50 mt-2 overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          className={[
+            "absolute right-0 top-full z-50 mt-2 rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]",
+            scrollable
+              ? "flex max-h-[min(70vh,32rem)] flex-col overflow-hidden"
+              : "overflow-hidden",
+          ].join(" ")}
         >
-          {children}
+          {scrollable ? (
+            <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto overscroll-contain">
+              {children}
+            </div>
+          ) : (
+            children
+          )}
         </div>
       )}
     </div>
@@ -3607,5 +4314,81 @@ function WhatsappGlyph({ circle = false }: { circle?: boolean }) {
         />
       </svg>
     </span>
+  );
+}
+
+function ConfirmDeleteDialog({
+  title,
+  message,
+  onCancel,
+  onConfirm,
+}: {
+  title: string;
+  message: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={onCancel}
+      className="dialog-anim-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card w-full max-w-sm rounded-2xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="flex items-start gap-3">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#FFE0E2] text-[#FF2056]">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            </svg>
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
+              {title}
+            </h2>
+            <p className="mt-1 text-[13px] text-[var(--color-fg-muted)]">
+              {message}
+            </p>
+          </div>
+        </div>
+        <div className="mt-5 flex justify-end gap-3">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-10 rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            ביטול
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="h-10 rounded-xl bg-[#FF2056] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            מחק
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
