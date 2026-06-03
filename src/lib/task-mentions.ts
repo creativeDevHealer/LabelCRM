@@ -42,14 +42,32 @@ export function buildTaskMentionOptions(
   return [...team, ...clients, ...pipelines];
 }
 
-/** Task table search — text fields only (not status / priority / dates). */
-export function taskMatchesTextSearch(task: Task, query: string): boolean {
-  const q = query.trim();
+/** Task free-search — scans every field (case-insensitive), incl. custom columns. */
+export function taskMatchesTextSearch(
+  task: Task,
+  query: string,
+  customFields: { id: string; type: string }[] = [],
+  formatDate?: (iso: string | null) => string,
+): boolean {
+  const q = query.trim().toLowerCase();
   if (!q) return true;
-  return (
-    task.title.includes(q) ||
-    task.description.includes(q) ||
-    task.assignee.includes(q) ||
-    task.linkedEntity.includes(q)
-  );
+  const textFields = [
+    task.title,
+    task.description,
+    task.status,
+    task.priority,
+    task.assignee,
+    task.linkedEntity,
+  ];
+  if (textFields.some((f) => f.toLowerCase().includes(q))) return true;
+  const dates = [task.dueDate, task.reminderAt, task.createdAt];
+  for (const d of dates) {
+    const text = formatDate ? formatDate(d) : (d ?? "");
+    if (text.toLowerCase().includes(q)) return true;
+  }
+  for (const cf of customFields) {
+    const v = task.customFields?.[cf.id];
+    if (v != null && String(v).toLowerCase().includes(q)) return true;
+  }
+  return false;
 }

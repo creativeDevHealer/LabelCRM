@@ -70,13 +70,24 @@ export function Dropdown({
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") setOpen(false);
     };
+    // Close the menu only when the user scrolls something OUTSIDE the menu
+    // (e.g. the page underneath). Scrolling inside the menu itself shouldn't
+    // tear it down. Same for resize. Stored refs so the cleanup actually
+    // unregisters them.
+    const onScroll = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      setOpen(false);
+    };
+    const onResize = () => setOpen(false);
     document.addEventListener("mousedown", onPointer);
     document.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", () => setOpen(false), true);
-    window.addEventListener("resize", () => setOpen(false));
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("mousedown", onPointer);
       document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onResize);
     };
   }, [open]);
 
@@ -134,6 +145,10 @@ export function Dropdown({
             ref={menuRef}
             role="listbox"
             dir="rtl"
+            // The menu is portaled to <body>, so a click inside it would look
+            // "outside" to an ancestor popover and close it. Stop the mousedown
+            // from reaching those document-level outside-click handlers.
+            onMouseDown={(e) => e.stopPropagation()}
             style={{
               top: coords.top,
               left: coords.left,

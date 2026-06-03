@@ -8,6 +8,7 @@ const PUBLIC_ROUTES = [
   "/forgot-password",
   "/reset-password",
   "/auth", // /auth/callback, /auth/signout, ...
+  "/sign", // /sign/<token> — recipient-facing signing page
 ];
 
 const isPublic = (pathname: string) =>

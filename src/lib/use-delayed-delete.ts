@@ -1,6 +1,6 @@
 import * as React from "react";
 
-export const UNDO_MS = 5000;
+export const UNDO_MS = 3000;
 
 /**
  * Removes rows from local state immediately, commits server delete after the

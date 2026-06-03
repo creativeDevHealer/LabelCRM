@@ -48,7 +48,7 @@ const PRIMARY_GROUP: NavItem[] = [
 ];
 
 const SECONDARY_GROUP: NavItem[] = [
-  { label: "פייפליין לידים", href: "/dashboard/pipeline", icon: `${ICON_BASE}/chart.svg` },
+  { label: "תהליכים", href: "/dashboard/pipeline", icon: `${ICON_BASE}/chart.svg` },
   { label: "יומן פגישות", href: "/dashboard/calendar", icon: `${ICON_BASE}/calendar.svg` },
   { label: "ניהול משתמשים", href: "/dashboard/users", icon: `${ICON_BASE}/user-setting.svg` },
 ];

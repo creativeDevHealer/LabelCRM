@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type {
+  CustomFieldValue,
   LinkedEntityType,
   Task,
   TaskActivity,
@@ -9,6 +10,7 @@ import type {
 } from "@/lib/db/task-types";
 
 export type {
+  CustomFieldValue,
   LinkedEntityType,
   Task,
   TaskActivity,
@@ -29,11 +31,12 @@ type TaskRow = {
   linked_entity: string;
   linked_contact_id: string | null;
   linked_entity_type: LinkedEntityType;
+  custom_fields: Record<string, CustomFieldValue> | null;
   created_at: string;
 };
 
 const SELECT =
-  "id, title, description, due_date, reminder_at, status, priority, assignee, linked_entity, linked_contact_id, linked_entity_type, created_at";
+  "id, title, description, due_date, reminder_at, status, priority, assignee, linked_entity, linked_contact_id, linked_entity_type, custom_fields, created_at";
 
 function rowToTask(r: TaskRow): Task {
   return {
@@ -48,6 +51,7 @@ function rowToTask(r: TaskRow): Task {
     linkedEntity: r.linked_entity,
     linkedContactId: r.linked_contact_id,
     linkedEntityType: r.linked_entity_type ?? "",
+    customFields: r.custom_fields ?? {},
     createdAt: r.created_at,
   };
 }
@@ -89,6 +93,7 @@ export async function createTask(
       linked_entity: input.linkedEntity ?? "",
       linked_contact_id: input.linkedContactId ?? null,
       linked_entity_type: input.linkedEntityType ?? "",
+      custom_fields: input.customFields ?? {},
     })
     .select(SELECT)
     .single();
@@ -118,6 +123,7 @@ export async function updateTask(
     row.linked_contact_id = patch.linkedContactId;
   if (patch.linkedEntityType !== undefined)
     row.linked_entity_type = patch.linkedEntityType;
+  if (patch.customFields !== undefined) row.custom_fields = patch.customFields;
 
   const supabase = await createClient();
   const { data, error } = await supabase

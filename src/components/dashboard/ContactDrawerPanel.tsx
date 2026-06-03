@@ -6,7 +6,10 @@ import {
   ActivityComposer,
   type MentionOption,
 } from "@/components/dashboard/ActivityComposer";
-import type { Contact } from "@/lib/db/contact-types";
+import type { Contact, ContactInput } from "@/lib/db/contact-types";
+import type { TaskInput } from "@/lib/db/task-types";
+import type { CustomFieldDef } from "@/lib/contacts-view-prefs";
+import { ContactDetailsForm } from "@/components/dashboard/ContactDetailsForm";
 import type {
   ContactActivity,
   ContactChildren,
@@ -15,7 +18,6 @@ import type {
 import { UNDO_MS } from "@/lib/use-delayed-delete";
 import {
   getContactChildrenAction,
-  createContactTaskAction,
   createContactProcessAction,
   createContactMeetingAction,
   createContactActivityAction,
@@ -23,6 +25,8 @@ import {
   deleteContactActivityAction,
   uploadContactDocumentAction,
 } from "@/app/dashboard/contacts/children-actions";
+import { createTaskAction } from "@/app/dashboard/tasks/actions";
+import { TaskFormDialog } from "@/components/dashboard/TasksView";
 
 function fmtDateTime(iso: string): string {
   const d = new Date(iso);
@@ -41,7 +45,7 @@ function DrawerSection({
   children,
 }: {
   title: string;
-  count: number;
+  count?: number;
   icon: React.ReactNode;
   iconBg: string;
   defaultOpen?: boolean;
@@ -71,9 +75,11 @@ function DrawerSection({
             <span className="truncate text-[15px] font-bold text-[var(--color-fg)]">
               {title}
             </span>
-            <span className="shrink-0 text-[15px] font-bold text-[var(--color-fg)]">
-              ({count})
-            </span>
+            {count !== undefined && (
+              <span className="shrink-0 text-[15px] font-bold text-[var(--color-fg)]">
+                ({count})
+              </span>
+            )}
           </div>
         </div>
 
@@ -170,9 +176,11 @@ function LinkedProcessChip({ name }: { name: string }) {
 type Props = {
   contact: Contact;
   onEdit: () => void;
+  customFields?: CustomFieldDef[];
+  onSave: (patch: Partial<ContactInput>) => void;
   mentionOptions?: MentionOption[];
   undoRef: React.MutableRefObject<(() => void) | null>;
-  onSuccessToast: (message: string) => void;
+  onSuccessToast: (message: string, undoable?: boolean) => void;
   onErrorToast: (message: string) => void;
   childrenRefreshKey?: number;
 };
@@ -180,6 +188,8 @@ type Props = {
 export function ContactDrawerPanel({
   contact,
   onEdit,
+  customFields = [],
+  onSave,
   mentionOptions = [],
   undoRef,
   onSuccessToast,
@@ -188,9 +198,12 @@ export function ContactDrawerPanel({
 }: Props) {
   const [data, setData] = React.useState<ContactChildren | null>(null);
   const [loadErr, setLoadErr] = React.useState<string | null>(null);
+  // "task" now opens the full task creation dialog (taskDialogOpen) instead
+  // of the inline prompt, so the create flow matches the Tasks Board.
   const [prompt, setPrompt] = React.useState<
-    "task" | "process" | "meeting" | "linked" | null
+    "process" | "meeting" | "linked" | null
   >(null);
+  const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
   const [promptValue, setPromptValue] = React.useState("");
   const [promptSubtitle, setPromptSubtitle] = React.useState("");
   const [actDraft, setActDraft] = React.useState("");
@@ -229,7 +242,7 @@ export function ContactDrawerPanel({
           : null,
       );
       setConfirmDeleteActId(null);
-      onSuccessToast("הפעולה בוצעה בהצלחה");
+      onSuccessToast("הפעולה בוצעה בהצלחה", true);
 
       if (pendingActivityDeleteRef.current) {
         clearTimeout(pendingActivityDeleteRef.current);
@@ -319,10 +332,7 @@ export function ContactDrawerPanel({
     setPrompt(null);
     setPromptValue("");
     setPromptSubtitle("");
-    if (prompt === "task") {
-      const r = await createContactTaskAction(contact.id, v, promptSubtitle);
-      if (r.error) setLoadErr(r.error);
-    } else if (prompt === "process") {
+    if (prompt === "process") {
       const r = await createContactProcessAction(contact.id, v, promptSubtitle);
       if (r.error) setLoadErr(r.error);
     } else if (prompt === "meeting") {
@@ -330,6 +340,16 @@ export function ContactDrawerPanel({
       if (r.error) setLoadErr(r.error);
     }
     reload();
+  };
+
+  const submitNewTask = async (input: TaskInput) => {
+    setTaskDialogOpen(false);
+    const r = await createTaskAction(input);
+    if (r.error) setLoadErr(r.error);
+    else {
+      onSuccessToast("הפעולה בוצעה בהצלחה");
+      reload();
+    }
   };
 
   const addActivity = async () => {
@@ -385,7 +405,10 @@ export function ContactDrawerPanel({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      {/* Upper sections — scroll within a capped area so the activity feed
+          below always keeps its own room. */}
+      <div className="scrollbar-modern max-h-[42%] shrink-0 space-y-3 overflow-y-auto pe-1">
       {loadErr && (
         <p className="rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px]">{loadErr}</p>
       )}
@@ -396,7 +419,7 @@ export function ContactDrawerPanel({
           {
             label: "משימה חדשה",
             icon: <CheckIcon size={18} />,
-            action: () => setPrompt("task"),
+            action: () => setTaskDialogOpen(true),
           },
           {
             label: "הוסף תהליך",
@@ -430,13 +453,42 @@ export function ContactDrawerPanel({
         ))}
       </div>
 
+      {/* Details — every contact field, editable inline */}
+      <DrawerSection
+        title="פרטים"
+        icon={
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M7 9h6M7 13h10M7 17h4" />
+          </svg>
+        }
+        iconBg="#E8F0FF"
+        defaultOpen
+      >
+        <ContactDetailsForm
+          contact={contact}
+          customFields={customFields}
+          onSave={onSave}
+        />
+      </DrawerSection>
+
       {/* Tasks */}
       <DrawerSection
         title="משימות"
         count={counts.tasks}
         icon={<CheckIcon size={16} />}
         iconBg="#DEF56A"
-        emptyCta={{ label: "משימה ראשונה", onClick: () => setPrompt("task") }}
+        emptyCta={{ label: "משימה ראשונה", onClick: () => setTaskDialogOpen(true) }}
       >
         <div className="space-y-2">
           {data?.tasks.map((t) => (
@@ -445,7 +497,7 @@ export function ContactDrawerPanel({
           {counts.tasks === 0 && (
             <EmptyDashedCta
               label="הוספת משימה ראשונה"
-              onClick={() => setPrompt("task")}
+              onClick={() => setTaskDialogOpen(true)}
             />
           )}
         </div>
@@ -622,10 +674,11 @@ export function ContactDrawerPanel({
           )}
         </div>
       </DrawerSection>
+      </div>
 
-      {/* Activity feed */}
-      <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-        <div className="mb-4 flex w-full items-center justify-start gap-2.5">
+      {/* Activity feed — scrolls internally; the card frame stays fixed. */}
+      <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+        <div className="flex w-full shrink-0 items-center justify-start gap-2.5 px-4 pb-3 pt-4">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
             <ChatGlyph />
           </span>
@@ -634,8 +687,9 @@ export function ContactDrawerPanel({
           </h3>
         </div>
 
+        <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4">
         {(data?.activities.length ?? 0) > 0 && (
-          <div className="relative mb-4 space-y-4">
+          <div className="relative space-y-4 pb-2">
             <div
               aria-hidden
               className="absolute bottom-3 right-[15px] top-3 w-px bg-[var(--color-border-soft)]"
@@ -708,17 +762,20 @@ export function ContactDrawerPanel({
             ))}
           </div>
         )}
+        </div>
 
-        <ActivityComposer
-          draft={actDraft}
-          onDraftChange={setActDraft}
-          occurredAt={actAt}
-          onOccurredAtChange={setActAt}
-          mentionOptions={mentionOptions}
-          onSubmit={() => void addActivity()}
-          submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
-          onAttach={(files) => void uploadFiles(files)}
-        />
+        <div className="shrink-0 border-t border-[var(--color-border-soft)] px-4 py-3">
+          <ActivityComposer
+            draft={actDraft}
+            onDraftChange={setActDraft}
+            occurredAt={actAt}
+            onOccurredAtChange={setActAt}
+            mentionOptions={mentionOptions}
+            onSubmit={() => void addActivity()}
+            submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
+            onAttach={(files) => void uploadFiles(files)}
+          />
+        </div>
       </div>
 
       {prompt && (
@@ -728,13 +785,11 @@ export function ContactDrawerPanel({
             dir="rtl"
           >
             <p className="mb-3 text-[15px] font-bold text-[var(--color-fg)]">
-              {prompt === "task"
-                ? "משימה חדשה"
-                : prompt === "process"
-                  ? "תהליך חדש"
-                  : prompt === "meeting"
-                    ? "פגישה חדשה"
-                    : "תהליך מקושר"}
+              {prompt === "process"
+                ? "תהליך חדש"
+                : prompt === "meeting"
+                  ? "פגישה חדשה"
+                  : "תהליך מקושר"}
             </p>
             <input
               value={promptValue}
@@ -776,6 +831,22 @@ export function ContactDrawerPanel({
             </div>
           </div>
         </div>
+      )}
+
+      {taskDialogOpen && (
+        <TaskFormDialog
+          // Same modal used by the Tasks Board — pre-link to this contact.
+          linkableContacts={[contact]}
+          defaults={{
+            linkedContactId: contact.id,
+            linkedEntity: contact.company
+              ? `${contact.fullName} • ${contact.company}`
+              : contact.fullName,
+            linkedEntityType: "contact",
+          }}
+          onClose={() => setTaskDialogOpen(false)}
+          onSave={submitNewTask}
+        />
       )}
     </div>
   );

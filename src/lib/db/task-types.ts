@@ -4,6 +4,9 @@ export type TaskStatus = "פתוח" | "בתהליך" | "הושלם" | "בוטל"
 export type TaskPriority = "גבוהה" | "בינונית" | "נמוכה";
 export type LinkedEntityType = "" | "contact" | "pipeline";
 
+/** User-defined custom-column value (mirrors the contacts custom fields). */
+export type CustomFieldValue = string | number | null;
+
 export type Task = {
   id: string;
   title: string;
@@ -16,6 +19,7 @@ export type Task = {
   linkedEntity: string;
   linkedContactId: string | null;
   linkedEntityType: LinkedEntityType;
+  customFields: Record<string, CustomFieldValue>;
   createdAt: string;
 };
 
@@ -30,6 +34,7 @@ export type TaskInput = {
   linkedEntity?: string;
   linkedContactId?: string | null;
   linkedEntityType?: LinkedEntityType;
+  customFields?: Record<string, CustomFieldValue>;
 };
 
 export type TaskActivity = {

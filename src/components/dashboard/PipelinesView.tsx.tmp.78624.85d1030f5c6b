@@ -1,0 +1,1495 @@
+"use client";
+
+import * as React from "react";
+import { createPortal } from "react-dom";
+import { SearchIcon } from "@/components/icons";
+import type { Contact } from "@/lib/db/contact-types";
+import {
+  type Pipeline,
+  type PipelineColKey,
+  type PipelineItem,
+  type PipelineItemInput,
+  type PipelineItemPriority,
+  type PipelineStage,
+  DEFAULT_PIPELINE_STAGES,
+  PIPELINE_COLUMNS,
+  PRIORITY_CONFIG,
+  followUpBucket,
+  pipelineItemMatchesTextSearch,
+} from "@/lib/db/pipeline-types";
+import {
+  createPipelineAction,
+  createPipelineItemAction,
+  deletePipelineAction,
+  deletePipelineItemAction,
+  duplicatePipelineAction,
+  moveItemsToStageAction,
+  updatePipelineAction,
+  updatePipelineItemAction,
+} from "@/app/dashboard/pipeline/actions";
+import { PipelineItemDrawer } from "@/components/dashboard/PipelineItemDrawer";
+import { NewPipelineItemDialog } from "@/components/dashboard/NewPipelineItemDialog";
+import { PipelineConfigDialog } from "@/components/dashboard/PipelineConfigDialog";
+
+type FastTab = "all" | "today" | "tomorrow" | "week" | "late";
+const FAST_TABS: { value: FastTab; label: string }[] = [
+  { value: "all", label: "הכל" },
+  { value: "today", label: "היום" },
+  { value: "tomorrow", label: "מחר" },
+  { value: "week", label: "השבוע" },
+  { value: "late", label: "באיחור" },
+];
+
+type ViewMode = "kanban" | "list";
+
+const VIEW_STORAGE_KEY = "labelcrm-pipeline-view";
+const TOOLBAR_STORAGE_KEY = "labelcrm-pipeline-toolbar-collapsed";
+const SEGMENTS_STORAGE_KEY = "labelcrm-pipeline-segments";
+const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-pipeline-segments-collapsed";
+const DEFAULT_PIPELINE_SEGMENTS = [
+  "הזדמנויות פעילות",
+  "הצלחה",
+  "ללא הצלחה",
+  "לא רלוונטי",
+] as const;
+
+function fmtDate(iso: string | null): string {
+  if (!iso) return "—";
+  const [datePart] = iso.split("T");
+  const d = new Date(datePart);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleDateString("he-IL", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+}
+
+function fmtDateWithTime(value: string | null): string {
+  if (!value) return "—";
+  const [datePart, timePart] = value.split("T");
+  const date = fmtDate(datePart);
+  return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
+}
+
+function fmtMoney(n: number | null): string {
+  if (n == null) return "—";
+  return `₪${n.toLocaleString("he-IL")}`;
+}
+
+/** Stable per-name avatar color (same hash Documents uses). */
+const AVATAR_PALETTE = [
+  "bg-[#9DD9B8] text-[#053B22]",
+  "bg-[#F8A4A4] text-[#5E1D1D]",
+  "bg-[#1F2937] text-white",
+  "bg-[#F2C879] text-[#4B330B]",
+  "bg-[#A89BFB] text-white",
+  "bg-[#7AB7E3] text-[#0B2D45]",
+];
+function avatarTheme(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++)
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  return AVATAR_PALETTE[Math.abs(hash) % AVATAR_PALETTE.length];
+}
+function avatarInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return parts[0][0] + parts[1][0];
+  return name.trim().slice(0, 2) || "?";
+}
+
+export function PipelinesView({
+  initialPipelines = [],
+  initialItems = [],
+  linkableContacts = [],
+  currentUser = "אני",
+}: {
+  initialPipelines?: Pipeline[];
+  initialItems?: PipelineItem[];
+  linkableContacts?: Contact[];
+  currentUser?: string;
+}) {
+  const [pipelines, setPipelines] =
+    React.useState<Pipeline[]>(initialPipelines);
+  const [items, setItems] = React.useState<PipelineItem[]>(initialItems);
+  const [activePipelineId, setActivePipelineId] = React.useState<string>(
+    initialPipelines[0]?.id ?? "",
+  );
+  const [activeTab, setActiveTab] = React.useState<FastTab>("all");
+  const [view, setView] = React.useState<ViewMode>("kanban");
+  const [query, setQuery] = React.useState("");
+  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  const [openItem, setOpenItem] = React.useState<PipelineItem | null>(null);
+  const [newItemOpen, setNewItemOpen] = React.useState(false);
+  const [newItemStage, setNewItemStage] = React.useState<string | undefined>();
+  const [pipelinePickerOpen, setPipelinePickerOpen] = React.useState(false);
+  const [pipelineConfigPipeline, setPipelineConfigPipeline] =
+    React.useState<Pipeline | null>(null);
+  const [toast, setToast] = React.useState<string | null>(null);
+
+  // Bottom segment tabs (mirror of Tasks/Contacts/Documents). Each segment is
+  // currently a named visual partition; later we can persist per-segment
+  // filters/sort here just like the other modules.
+  const [segments, setSegments] = React.useState<string[]>([
+    ...DEFAULT_PIPELINE_SEGMENTS,
+  ]);
+  const [activeSegment, setActiveSegment] = React.useState(0);
+  const [editingSegment, setEditingSegment] = React.useState<number | null>(
+    null,
+  );
+  const [draftName, setDraftName] = React.useState("");
+  const [segMenu, setSegMenu] = React.useState<{
+    x: number;
+    y: number;
+    index: number;
+  } | null>(null);
+  const [namePrompt, setNamePrompt] = React.useState(false);
+  const [nameValue, setNameValue] = React.useState("");
+  const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
+
+  const showToast = React.useCallback((m: string) => {
+    setToast(m);
+    window.setTimeout(() => setToast(null), 2400);
+  }, []);
+
+  // Hydrate user prefs after mount.
+  React.useEffect(() => {
+    try {
+      const v = localStorage.getItem(VIEW_STORAGE_KEY);
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      if (v === "list" || v === "kanban") setView(v);
+      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
+      setSegmentsCollapsed(
+        localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
+      );
+      const segRaw = localStorage.getItem(SEGMENTS_STORAGE_KEY);
+      if (segRaw) {
+        const parsed = JSON.parse(segRaw) as {
+          segments?: string[];
+          active?: number;
+        };
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        if (parsed.segments?.length) setSegments(parsed.segments);
+        if (typeof parsed.active === "number")
+          setActiveSegment(parsed.active);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const persistSegments = (
+    nextSegments: string[],
+    nextActive: number,
+  ) => {
+    try {
+      localStorage.setItem(
+        SEGMENTS_STORAGE_KEY,
+        JSON.stringify({ segments: nextSegments, active: nextActive }),
+      );
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const toggleSegments = () =>
+    setSegmentsCollapsed((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(SEGMENTS_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const startRenameSegment = (i: number) => {
+    setEditingSegment(i);
+    setDraftName(segments[i]);
+  };
+
+  const commitRenameSegment = () => {
+    if (editingSegment === null) return;
+    const name = draftName.trim();
+    if (!name) {
+      setEditingSegment(null);
+      return;
+    }
+    const next = segments.map((s, i) => (i === editingSegment ? name : s));
+    setSegments(next);
+    persistSegments(next, activeSegment);
+    setEditingSegment(null);
+  };
+
+  const switchSegment = (i: number) => {
+    if (i === activeSegment) return;
+    setActiveSegment(i);
+    persistSegments(segments, i);
+  };
+
+  const addSegment = () => {
+    setNameValue("");
+    setNamePrompt(true);
+  };
+
+  const confirmAddSegment = () => {
+    const name = nameValue.trim();
+    if (!name) return;
+    if (segments.includes(name)) {
+      showToast("שם הפילוח כבר קיים");
+      return;
+    }
+    const next = [...segments, name];
+    const nextActive = next.length - 1;
+    setSegments(next);
+    setActiveSegment(nextActive);
+    persistSegments(next, nextActive);
+    setNamePrompt(false);
+  };
+
+  const deleteSegment = (i: number) => {
+    if (segments.length <= 1) return;
+    const next = segments.filter((_, idx) => idx !== i);
+    let nextActive = activeSegment;
+    if (i < activeSegment) nextActive -= 1;
+    else if (i === activeSegment)
+      nextActive = Math.min(activeSegment, next.length - 1);
+    setSegments(next);
+    setActiveSegment(nextActive);
+    persistSegments(next, nextActive);
+  };
+
+  // Close segment context menu on scroll / resize / Esc.
+  React.useEffect(() => {
+    if (!segMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSegMenu(null);
+    };
+    const onScroll = () => setSegMenu(null);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [segMenu]);
+
+  const switchView = (next: ViewMode) => {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const toggleToolbar = () =>
+    setToolbarCollapsed((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const activePipeline =
+    pipelines.find((p) => p.id === activePipelineId) ?? pipelines[0] ?? null;
+
+  // Keep drawer fresh against latest item state without an effect.
+  const openItemLive = openItem
+    ? items.find((i) => i.id === openItem.id) ?? openItem
+    : null;
+
+  const filtered = React.useMemo(() => {
+    if (!activePipeline) return [] as PipelineItem[];
+    let rows = items.filter((it) => it.pipelineId === activePipeline.id);
+    if (query.trim()) {
+      rows = rows.filter((it) => pipelineItemMatchesTextSearch(it, query));
+    }
+    if (activeTab !== "all") {
+      rows = rows.filter((it) => followUpBucket(it) === activeTab);
+    }
+    return rows;
+  }, [items, activePipeline, query, activeTab]);
+
+  // CRUD handlers ----------------------------------------------------------
+
+  const handleCreateItem = async (input: PipelineItemInput) => {
+    if (!activePipeline) return;
+    const res = await createPipelineItemAction({
+      ...input,
+      pipelineId: activePipeline.id,
+    });
+    if (res.error || !res.data) {
+      showToast(res.error ?? "יצירה נכשלה");
+      return;
+    }
+    setItems((prev) => [res.data!, ...prev]);
+    setNewItemOpen(false);
+    showToast("הזדמנות חדשה נוצרה");
+  };
+
+  const handleUpdateItem = async (
+    id: string,
+    patch: Partial<PipelineItemInput>,
+  ): Promise<PipelineItem | null> => {
+    const res = await updatePipelineItemAction(id, patch);
+    if (res.error || !res.data) {
+      showToast(res.error ?? "שמירה נכשלה");
+      return null;
+    }
+    setItems((prev) => prev.map((i) => (i.id === id ? res.data! : i)));
+    return res.data;
+  };
+
+  const handleDeleteItem = async (id: string) => {
+    const res = await deletePipelineItemAction(id);
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    setItems((prev) => prev.filter((i) => i.id !== id));
+    if (openItem?.id === id) setOpenItem(null);
+    showToast("ההזדמנות נמחקה");
+  };
+
+  // Drag-and-drop (kanban): bulk-move via server, optimistic local update.
+  const handleMoveItem = async (itemId: string, stageKey: string) => {
+    const before = items.find((i) => i.id === itemId);
+    if (!before || before.stageKey === stageKey) return;
+    setItems((prev) =>
+      prev.map((i) =>
+        i.id === itemId
+          ? {
+              ...i,
+              stageKey,
+              lastStatusChangeAt: new Date().toISOString(),
+            }
+          : i,
+      ),
+    );
+    const res = await moveItemsToStageAction([itemId], stageKey);
+    if (res.error) {
+      // Rollback on failure.
+      setItems((prev) =>
+        prev.map((i) =>
+          i.id === itemId
+            ? {
+                ...i,
+                stageKey: before.stageKey,
+                lastStatusChangeAt: before.lastStatusChangeAt,
+              }
+            : i,
+        ),
+      );
+      showToast(res.error);
+    }
+  };
+
+  // Pipeline management ----------------------------------------------------
+
+  const handleAddPipeline = async () => {
+    const res = await createPipelineAction({
+      name: `פייפליין חדש`,
+      stages: DEFAULT_PIPELINE_STAGES,
+      position: pipelines.length,
+    });
+    if (res.error || !res.data) {
+      showToast(res.error ?? "יצירה נכשלה");
+      return;
+    }
+    setPipelines((prev) => [...prev, res.data!]);
+    setActivePipelineId(res.data.id);
+    setPipelinePickerOpen(false);
+    setPipelineConfigPipeline(res.data);
+  };
+
+  const handleUpdatePipeline = async (
+    id: string,
+    patch: { name?: string; stages?: PipelineStage[] },
+  ) => {
+    const res = await updatePipelineAction(id, patch);
+    if (res.error || !res.data) {
+      showToast(res.error ?? "שמירה נכשלה");
+      return;
+    }
+    setPipelines((prev) => prev.map((p) => (p.id === id ? res.data! : p)));
+    setPipelineConfigPipeline(res.data);
+  };
+
+  const handleDuplicatePipeline = async (id: string) => {
+    const res = await duplicatePipelineAction(id);
+    if (res.error || !res.data) {
+      showToast(res.error ?? "שכפול נכשל");
+      return;
+    }
+    setPipelines((prev) => [...prev, res.data!]);
+    setActivePipelineId(res.data.id);
+    showToast("הפייפליין שוכפל");
+  };
+
+  const handleDeletePipeline = async (id: string) => {
+    if (pipelines.length <= 1) {
+      showToast("חייב להישאר לפחות פייפליין אחד");
+      return;
+    }
+    const res = await deletePipelineAction(id);
+    if (res.error) {
+      showToast(res.error);
+      return;
+    }
+    const remaining = pipelines.filter((p) => p.id !== id);
+    setPipelines(remaining);
+    setItems((prev) => prev.filter((i) => i.pipelineId !== id));
+    if (activePipelineId === id) setActivePipelineId(remaining[0]?.id ?? "");
+    setPipelineConfigPipeline(null);
+    showToast("הפייפליין נמחק");
+  };
+
+  // Render ----------------------------------------------------------------
+
+  return (
+    <div className="flex h-full flex-col">
+      {/* Page header */}
+      <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
+        <div>
+          <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
+            תהליכים
+          </h1>
+          <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
+            ניהול ומעקב אחר ההזדמנויות עסקיות בשלבים שונים
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setNewItemStage(undefined);
+            setNewItemOpen(true);
+          }}
+          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+        >
+          <span>הזדמנות חדשה</span>
+          <span className="text-[16px] leading-none">+</span>
+        </button>
+      </div>
+
+      <div className="border-t border-[var(--color-border-soft)]" />
+
+      {/* Pipeline selector + view toggle + search */}
+      <div className="flex items-center justify-between gap-4 px-8 py-4">
+        <div className="flex items-center gap-4">
+          <PipelinePicker
+            pipelines={pipelines}
+            activeId={activePipelineId}
+            open={pipelinePickerOpen}
+            onToggle={() => setPipelinePickerOpen((o) => !o)}
+            onClose={() => setPipelinePickerOpen(false)}
+            onPick={(id) => {
+              setActivePipelineId(id);
+              setPipelinePickerOpen(false);
+            }}
+            onEdit={(p) => {
+              setPipelinePickerOpen(false);
+              setPipelineConfigPipeline(p);
+            }}
+            onAdd={handleAddPipeline}
+          />
+
+          <div className="flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+            {FAST_TABS.map((tab) => {
+              const active = activeTab === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  onClick={() => setActiveTab(tab.value)}
+                  className={[
+                    "h-9 rounded-lg px-4 text-[14px] font-medium transition-colors",
+                    active
+                      ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                      : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleToolbar}
+            aria-expanded={!toolbarCollapsed}
+            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
+            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className={[
+                "transition-transform",
+                toolbarCollapsed ? "" : "rotate-180",
+              ].join(" ")}
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <label className="flex h-10 w-[260px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+            <SearchIcon
+              size={16}
+              className="shrink-0 text-[var(--color-fg-muted)]"
+            />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="חיפוש חופשי..."
+              className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="border-t border-[var(--color-border-soft)]" />
+
+      {/* Toolbar — collapsible. Houses the view toggle. */}
+      <div
+        className={
+          toolbarCollapsed
+            ? "hidden"
+            : "flex items-center justify-between gap-4 px-8 py-4"
+        }
+      >
+        <div className="flex items-center gap-2 rounded-xl bg-[var(--color-bg-soft)] p-1">
+          <button
+            type="button"
+            onClick={() => switchView("kanban")}
+            aria-pressed={view === "kanban"}
+            className={[
+              "inline-flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] font-medium transition-colors",
+              view === "kanban"
+                ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+            ].join(" ")}
+          >
+            <KanbanGlyph />
+            <span>תצוגה כרטיסיה</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => switchView("list")}
+            aria-pressed={view === "list"}
+            className={[
+              "inline-flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] font-medium transition-colors",
+              view === "list"
+                ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+            ].join(" ")}
+          >
+            <ListGlyph />
+            <span>תצוגת רשימה</span>
+          </button>
+        </div>
+        <span className="text-[13px] font-medium text-[var(--color-fg-muted)]">
+          {filtered.length} הזדמנויות
+        </span>
+      </div>
+
+      {/* Body — kanban or list */}
+      <div className="flex-1 overflow-hidden border-t border-[var(--color-border-soft)]">
+        {!activePipeline ? (
+          <div className="flex h-full items-center justify-center text-[14px] text-[var(--color-fg-muted)]">
+            אין פייפליין פעיל
+          </div>
+        ) : view === "kanban" ? (
+          <KanbanBoard
+            pipeline={activePipeline}
+            items={filtered}
+            onOpen={setOpenItem}
+            onAdd={(stageKey) => {
+              setNewItemStage(stageKey);
+              setNewItemOpen(true);
+            }}
+            onMove={handleMoveItem}
+          />
+        ) : (
+          <ListBoard
+            pipeline={activePipeline}
+            items={filtered}
+            onOpen={setOpenItem}
+            onAdd={() => {
+              setNewItemStage(undefined);
+              setNewItemOpen(true);
+            }}
+          />
+        )}
+      </div>
+
+      {newItemOpen && activePipeline && (
+        <NewPipelineItemDialog
+          pipeline={activePipeline}
+          initialStageKey={newItemStage}
+          linkableContacts={linkableContacts}
+          onClose={() => setNewItemOpen(false)}
+          onSave={handleCreateItem}
+        />
+      )}
+
+      {openItemLive && activePipeline && (
+        <PipelineItemDrawer
+          item={openItemLive}
+          pipeline={activePipeline}
+          linkableContacts={linkableContacts}
+          currentUser={currentUser}
+          onClose={() => setOpenItem(null)}
+          onUpdate={handleUpdateItem}
+          onDelete={() => handleDeleteItem(openItemLive.id)}
+          onToast={showToast}
+        />
+      )}
+
+      {pipelineConfigPipeline && (
+        <PipelineConfigDialog
+          pipeline={pipelineConfigPipeline}
+          onClose={() => setPipelineConfigPipeline(null)}
+          onSave={(patch) =>
+            handleUpdatePipeline(pipelineConfigPipeline.id, patch)
+          }
+          onDuplicate={() => handleDuplicatePipeline(pipelineConfigPipeline.id)}
+          onDelete={() => handleDeletePipeline(pipelineConfigPipeline.id)}
+        />
+      )}
+
+      {toast && (
+        <div className="pointer-events-none fixed inset-x-0 top-20 z-[100] flex justify-center px-4">
+          <div className="pointer-events-auto rounded-xl bg-[var(--color-fg)] px-5 py-3 text-[13px] font-medium text-white shadow-[0_12px_32px_rgba(15,17,21,0.18)]">
+            {toast}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------
+ * Pipeline picker — opens a portaled menu listing pipelines + "add new".
+ * ----------------------------------------------------------------------- */
+
+function PipelinePicker({
+  pipelines,
+  activeId,
+  open,
+  onToggle,
+  onClose,
+  onPick,
+  onEdit,
+  onAdd,
+}: {
+  pipelines: Pipeline[];
+  activeId: string;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onPick: (id: string) => void;
+  onEdit: (p: Pipeline) => void;
+  onAdd: () => void;
+}) {
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const [coords, setCoords] = React.useState<{
+    top: number;
+    right: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setCoords(null);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      setCoords({
+        top: rect.bottom + 6,
+        right: window.innerWidth - rect.right,
+      });
+    }
+    const onPointer = (e: MouseEvent) => {
+      if (triggerRef.current?.contains(e.target as Node)) return;
+      onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
+
+  const active = pipelines.find((p) => p.id === activeId);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={onToggle}
+        className="inline-flex h-9 items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]/80"
+      >
+        <span className="text-[var(--color-fg-muted)]">פייפליין:</span>
+        <span className="font-bold">{active?.name ?? "—"}</span>
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+
+      {open && coords &&
+        createPortal(
+          <div
+            dir="rtl"
+            style={{ top: coords.top, right: coords.right }}
+            className="fixed z-[80] w-[260px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          >
+            {pipelines.map((p) => {
+              const isActive = p.id === activeId;
+              return (
+                <div
+                  key={p.id}
+                  className={[
+                    "flex items-center justify-between gap-2 px-4 py-2 text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
+                    isActive ? "font-bold text-[var(--color-fg)]" : "",
+                  ].join(" ")}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPick(p.id)}
+                    className="min-w-0 flex-1 truncate text-right"
+                  >
+                    {p.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onEdit(p)}
+                    aria-label="ערוך פייפליין"
+                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-white hover:text-[var(--color-fg)]"
+                  >
+                    <PencilTinyGlyph />
+                  </button>
+                </div>
+              );
+            })}
+            <div className="my-1 mx-3 h-px bg-[var(--color-border-soft)]" />
+            <button
+              type="button"
+              onClick={onAdd}
+              className="flex w-full items-center justify-center gap-2 px-4 py-2.5 text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]/40"
+            >
+              <span className="text-[14px] leading-none">+</span>
+              <span>הוסף פייפליין אחר</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/* -------------------------------------------------------------------------
+ * Kanban board — one column per stage. Cards are draggable across columns.
+ * ----------------------------------------------------------------------- */
+
+function KanbanBoard({
+  pipeline,
+  items,
+  onOpen,
+  onAdd,
+  onMove,
+}: {
+  pipeline: Pipeline;
+  items: PipelineItem[];
+  onOpen: (item: PipelineItem) => void;
+  onAdd: (stageKey: string) => void;
+  onMove: (itemId: string, stageKey: string) => void;
+}) {
+  const byStage = React.useMemo(() => {
+    const map = new Map<string, PipelineItem[]>();
+    for (const s of pipeline.stages) map.set(s.key, []);
+    for (const it of items) {
+      const arr = map.get(it.stageKey);
+      if (arr) arr.push(it);
+    }
+    return map;
+  }, [pipeline.stages, items]);
+
+  return (
+    <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
+      <div className="flex h-full gap-4 px-8 py-6">
+        {pipeline.stages.map((stage) => (
+          <KanbanColumn
+            key={stage.key}
+            stage={stage}
+            items={byStage.get(stage.key) ?? []}
+            onOpen={onOpen}
+            onAdd={() => onAdd(stage.key)}
+            onDrop={(itemId) => onMove(itemId, stage.key)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function KanbanColumn({
+  stage,
+  items,
+  onOpen,
+  onAdd,
+  onDrop,
+}: {
+  stage: PipelineStage;
+  items: PipelineItem[];
+  onOpen: (item: PipelineItem) => void;
+  onAdd: () => void;
+  onDrop: (itemId: string) => void;
+}) {
+  const [over, setOver] = React.useState(false);
+  const total = items.reduce((sum, it) => sum + (it.valueAmount ?? 0), 0);
+
+  return (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setOver(false);
+        const id = e.dataTransfer.getData("text/pipeline-item");
+        if (id) onDrop(id);
+      }}
+      className={[
+        "flex w-[300px] shrink-0 flex-col gap-3 rounded-2xl bg-white p-3 ring-1 transition-colors",
+        over
+          ? "ring-2 ring-[var(--color-primary)]"
+          : "ring-[var(--color-border-soft)]",
+      ].join(" ")}
+    >
+      <div className="flex items-center justify-between gap-2 px-1">
+        <button
+          type="button"
+          onClick={onAdd}
+          aria-label="הוסף הזדמנות לעמודה"
+          className="grid h-6 w-6 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            aria-hidden="true"
+          >
+            <path d="M12 5v14M5 12h14" />
+          </svg>
+        </button>
+        <div className="flex items-center gap-2">
+          {total > 0 && (
+            <span className="text-[11px] font-bold text-[var(--color-fg-muted)]">
+              {fmtMoney(total)}
+            </span>
+          )}
+          <span
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
+            style={{
+              backgroundColor: stage.color + "33",
+              color: "#0F1115",
+            }}
+          >
+            {stage.label}
+            <span
+              className="grid h-5 min-w-[1.25rem] place-items-center rounded-full bg-white/70 px-1.5 text-[10px] font-bold"
+              style={{ color: "#0F1115" }}
+            >
+              {items.length}
+            </span>
+          </span>
+        </div>
+      </div>
+
+      <div className="scrollbar-modern flex flex-1 min-h-0 flex-col gap-3 overflow-y-auto px-1 pb-1">
+        {items.map((it) => (
+          <KanbanCard
+            key={it.id}
+            item={it}
+            stage={stage}
+            onOpen={() => onOpen(it)}
+          />
+        ))}
+        {items.length === 0 && (
+          <div className="rounded-xl border border-dashed border-[var(--color-border)] py-6 text-center text-[12px] text-[var(--color-fg-subtle)]">
+            אין הזדמנויות
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function KanbanCard({
+  item,
+  stage,
+  onOpen,
+}: {
+  item: PipelineItem;
+  stage: PipelineStage;
+  onOpen: () => void;
+}) {
+  // Track whether the most recent pointer cycle was a drag — used to suppress
+  // the click that would otherwise fire on mouseup after a drop and re-open
+  // the drawer we just dragged a card out of.
+  const draggedRef = React.useRef(false);
+  const isOverdue =
+    item.followUpAt &&
+    new Date(item.followUpAt.split("T")[0]) <
+      new Date(new Date().toISOString().slice(0, 10));
+  return (
+    <article
+      draggable
+      onDragStart={(e) => {
+        draggedRef.current = true;
+        e.dataTransfer.setData("text/pipeline-item", item.id);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={() => {
+        // Reset on the next tick so the synthesized click that follows mouseup
+        // still sees draggedRef=true and bails.
+        window.setTimeout(() => {
+          draggedRef.current = false;
+        }, 0);
+      }}
+      onClick={() => {
+        if (draggedRef.current) return;
+        onOpen();
+      }}
+      className="cursor-grab rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 shadow-[0_1px_2px_rgba(15,17,21,0.04)] transition-shadow hover:shadow-[0_4px_12px_rgba(15,17,21,0.08)] active:cursor-grabbing"
+    >
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--color-fg-muted)]"
+        >
+          <span
+            className="grid h-4 w-4 place-items-center rounded-full text-[9px] font-bold text-white"
+            style={{ backgroundColor: stage.color }}
+          >
+            {avatarInitials(item.assignee || "·")[0]}
+          </span>
+          #{item.id.slice(0, 4)}
+        </span>
+        <h4 className="line-clamp-2 flex-1 text-right text-[14px] font-bold text-[var(--color-fg)]">
+          {item.title || "—"}
+        </h4>
+      </div>
+
+      <CardRow icon={<PersonGlyph />} label="איש קשר">
+        {item.contactName ? (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-0.5">
+            <span
+              className={[
+                "grid h-5 w-5 place-items-center rounded-full text-[9px] font-bold",
+                avatarTheme(item.contactName),
+              ].join(" ")}
+            >
+              {avatarInitials(item.contactName)}
+            </span>
+            <span className="line-clamp-1">{item.contactName}</span>
+          </span>
+        ) : (
+          "—"
+        )}
+      </CardRow>
+      <CardRow icon={<MoneyGlyph />} label="שווי">
+        {item.valueAmount != null ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-[#D1FADF]/60 px-2.5 py-0.5 text-[12px] font-bold text-[#027A48]">
+            {fmtMoney(item.valueAmount)}
+          </span>
+        ) : (
+          "—"
+        )}
+      </CardRow>
+      <CardRow icon={<PersonGlyph />} label="מטפל">
+        {item.assignee || <span className="text-[var(--color-fg-subtle)]">—</span>}
+      </CardRow>
+      <CardRow icon={<SourceGlyph />} label="מקור">
+        {item.source || <span className="text-[var(--color-fg-subtle)]">—</span>}
+      </CardRow>
+      <CardRow icon={<PhoneTinyGlyph />} label="טלפון">
+        {item.contactPhone ? (
+          <span dir="ltr" className="font-medium">
+            {item.contactPhone}
+          </span>
+        ) : (
+          <span className="text-[var(--color-fg-subtle)]">—</span>
+        )}
+      </CardRow>
+
+      <div className="mt-3 flex items-center justify-between border-t border-[var(--color-border-soft)] pt-2 text-[11px]">
+        <span className="text-[var(--color-fg-muted)]">
+          עודכן {fmtDate(item.lastStatusChangeAt)}
+        </span>
+        {item.followUpAt && (
+          <span
+            className={[
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium",
+              isOverdue
+                ? "bg-[#FFE4EC] text-[#C81E4E]"
+                : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]",
+            ].join(" ")}
+          >
+            <ClockTinyGlyph />
+            פולו-אפ: {fmtDateWithTime(item.followUpAt)}
+          </span>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function CardRow({
+  icon,
+  label,
+  children,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2 py-1 text-[12px]">
+      <span className="flex items-center gap-1.5 text-[var(--color-fg-muted)]">
+        <span className="text-[var(--color-fg-subtle)]">{icon}</span>
+        {label}
+      </span>
+      <span className="text-right text-[var(--color-fg)]">{children}</span>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------
+ * List view — spreadsheet-style table (mirrors Tasks/Contacts).
+ * ----------------------------------------------------------------------- */
+
+function ListBoard({
+  pipeline,
+  items,
+  onOpen,
+  onAdd,
+}: {
+  pipeline: Pipeline;
+  items: PipelineItem[];
+  onOpen: (i: PipelineItem) => void;
+  onAdd: () => void;
+}) {
+  const EMPTY = 14;
+  const stageLabel = (key: string) =>
+    pipeline.stages.find((s) => s.key === key)?.label ?? key;
+  const stageColor = (key: string) =>
+    pipeline.stages.find((s) => s.key === key)?.color ?? "#A6E22D";
+
+  return (
+    <div className="scrollbar-modern h-full overflow-auto">
+      <table
+        className="cv-grid border-collapse text-right"
+        style={{
+          width:
+            48 + PIPELINE_COLUMNS.reduce((sum, c) => sum + colWidth(c.key), 0),
+        }}
+      >
+        <colgroup>
+          <col style={{ width: 48 }} />
+          {PIPELINE_COLUMNS.map((c) => (
+            <col key={c.key} style={{ width: colWidth(c.key) }} />
+          ))}
+        </colgroup>
+        <thead className="sticky top-0 z-10">
+          <tr className="text-[13px] font-semibold text-[var(--color-fg)]">
+            <Th className="w-12 text-center">#</Th>
+            {PIPELINE_COLUMNS.map((col) => (
+              <Th key={col.key}>{col.label}</Th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((it, idx) => (
+            <tr
+              key={it.id}
+              onClick={(e) => {
+                if (
+                  (e.target as HTMLElement).closest(
+                    "button, a, input, select, label, [role='menu']",
+                  )
+                )
+                  return;
+                onOpen(it);
+              }}
+              className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+            >
+              <Td className="text-center text-[var(--color-fg-subtle)]">
+                {idx + 1}
+              </Td>
+              <Td className="font-bold text-[var(--color-fg)]">
+                <span className="line-clamp-1">{it.title || "—"}</span>
+              </Td>
+              <Td>
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
+                  style={{
+                    backgroundColor: stageColor(it.stageKey) + "33",
+                    color: "#0F1115",
+                  }}
+                >
+                  {stageLabel(it.stageKey)}
+                  <svg
+                    width="10"
+                    height="10"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </span>
+              </Td>
+              <Td>
+                {it.contactName ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white py-0.5 pl-3 pr-1 text-[12px] font-medium">
+                    <span
+                      className={[
+                        "grid h-5 w-5 place-items-center rounded-full text-[9px] font-bold",
+                        avatarTheme(it.contactName),
+                      ].join(" ")}
+                    >
+                      {avatarInitials(it.contactName)}
+                    </span>
+                    {it.contactName}
+                  </span>
+                ) : (
+                  <span className="text-[var(--color-fg-subtle)]">—</span>
+                )}
+              </Td>
+              <Td className="text-center">
+                {it.valueAmount != null ? (
+                  <span className="inline-flex items-center rounded-full bg-[#D1FADF]/60 px-2.5 py-0.5 text-[12px] font-bold text-[#027A48]">
+                    {fmtMoney(it.valueAmount)}
+                  </span>
+                ) : (
+                  "—"
+                )}
+              </Td>
+              <Td>{it.assignee || "—"}</Td>
+              <Td className="text-center">
+                <PriorityPill priority={it.priority} />
+              </Td>
+              <Td>{it.source || "—"}</Td>
+              <Td className="text-center" dir="ltr">
+                {fmtDateWithTime(it.followUpAt)}
+              </Td>
+              <Td className="text-center" dir="ltr">
+                {fmtDateWithTime(it.deadline)}
+              </Td>
+              <Td className="text-center" dir="ltr">
+                {fmtDate(it.lastStatusChangeAt)}
+              </Td>
+            </tr>
+          ))}
+          <tr
+            onClick={onAdd}
+            className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+          >
+            <Td className="text-center text-[var(--color-fg-subtle)]">
+              {items.length + 1}
+            </Td>
+            <Td className="text-[var(--color-fg-subtle)]">
+              הוסף הזדמנות חדשה…
+            </Td>
+            {PIPELINE_COLUMNS.slice(1).map((col) => (
+              <Td key={col.key} />
+            ))}
+          </tr>
+          {Array.from({ length: EMPTY }).map((_, i) => (
+            <tr
+              key={`empty-${i}`}
+              className="text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+            >
+              <Td className="text-center text-[var(--color-fg-subtle)]">
+                {items.length + 2 + i}
+              </Td>
+              {PIPELINE_COLUMNS.map((col) => (
+                <Td key={col.key} />
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function colWidth(key: PipelineColKey): number {
+  switch (key) {
+    case "title":
+      return 240;
+    case "stage":
+      return 160;
+    case "contact":
+      return 200;
+    case "value":
+      return 140;
+    case "assignee":
+      return 140;
+    case "priority":
+      return 130;
+    case "source":
+      return 170;
+    case "followUpAt":
+      return 170;
+    case "deadline":
+      return 150;
+    case "lastStatusChangeAt":
+      return 170;
+  }
+}
+
+function PriorityPill({ priority }: { priority: PipelineItemPriority }) {
+  const cfg = PRIORITY_CONFIG[priority];
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
+      style={{ backgroundColor: cfg.bg, color: cfg.fg }}
+    >
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-1.5 rounded-full"
+        style={{ backgroundColor: cfg.dot }}
+      />
+      {priority}
+    </span>
+  );
+}
+
+function Th({
+  children,
+  className = "",
+}: {
+  children?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <th
+      className={[
+        "select-none border border-[var(--color-border)] bg-[var(--color-bg-soft)] px-4 py-2.5 font-semibold",
+        className,
+      ].join(" ")}
+    >
+      {children}
+    </th>
+  );
+}
+
+function Td({
+  children,
+  className = "",
+  dir,
+}: {
+  children?: React.ReactNode;
+  className?: string;
+  dir?: "ltr" | "rtl";
+}) {
+  return (
+    <td
+      dir={dir}
+      className={[
+        "relative h-[44px] border border-[var(--color-border)] px-4 transition-colors",
+        className,
+      ].join(" ")}
+    >
+      {children}
+    </td>
+  );
+}
+
+/* ---------- Glyphs ---------- */
+
+function KanbanGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="6" height="16" rx="1.5" />
+      <rect x="11" y="4" width="6" height="10" rx="1.5" />
+      <rect x="19" y="4" width="2" height="6" rx="0.5" />
+    </svg>
+  );
+}
+function ListGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
+function PersonGlyph() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21a8 8 0 0 1 16 0" />
+    </svg>
+  );
+}
+function MoneyGlyph() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <line x1="12" y1="2" x2="12" y2="22" />
+      <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+    </svg>
+  );
+}
+function SourceGlyph() {
+  return (
+    <svg
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5 12V5h7M5 5l14 14M19 12v7h-7" />
+    </svg>
+  );
+}
+function PhoneTinyGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.37 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.33 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+    </svg>
+  );
+}
+function ClockTinyGlyph() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+function PencilTinyGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+    </svg>
+  );
+}
+

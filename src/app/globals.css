@@ -105,6 +105,62 @@ img {
   animation: drawer-slide-in-left 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* ---- Resizable data grid (contacts/tasks) ----
+ * `table-layout: fixed` so explicit column widths are honored. Cells truncate
+ * with an ellipsis by default; add `.cv-grid--wrap` to let long text wrap. */
+.cv-grid {
+  table-layout: fixed;
+}
+.cv-grid th {
+  white-space: nowrap;
+}
+.cv-grid td {
+  overflow: hidden;
+}
+.cv-grid:not(.cv-grid--wrap) td {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cv-grid--wrap td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
+  min-height: 44px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  vertical-align: top;
+}
+/* Drag handle on a header's inline-end edge (the border with the next
+ * column). Hit area sits both inside and outside the cell edge so the
+ * cursor always finds it; a faint always-visible bar tells users the
+ * column is resizable, which deepens to primary on hover/drag. */
+.cv-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  inset-inline-end: -6px;
+  width: 12px;
+  z-index: 5;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: none;
+}
+.cv-col-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 6px;
+  inset-inline-start: 5px;
+  width: 2px;
+  border-radius: 9999px;
+  background: var(--color-border);
+  transition: background-color 150ms ease;
+}
+.cv-col-resizer:hover::after,
+.cv-col-resizer[data-active="true"]::after {
+  background: var(--color-primary);
+  inset-block: 4px;
+}
+
 /* Floating, modern scrollbar — opt-in via `.scrollbar-modern`.
  *
  * Trick: the rail is 14px wide but the thumb gets a 4px transparent border

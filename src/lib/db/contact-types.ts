@@ -163,21 +163,36 @@ export const CONTACT_TEXT_SEARCH_COLUMN_KEYS = [
   ...CONTACT_UTM_COLUMNS.map((c) => c.key),
 ] as const;
 
+/** Every contact field the free-search box scans (case-insensitive). */
+const CONTACT_SEARCH_COLUMN_KEYS = [
+  "fullName",
+  "company",
+  "phone",
+  "email",
+  "type",
+  "status",
+  "linkedProcesses",
+  "createdAt",
+  "birthday",
+  ...CONTACT_EXTENDED_COLUMNS.map((c) => c.key),
+  ...CONTACT_UTM_COLUMNS.map((c) => c.key),
+] as const;
+
 export function contactMatchesTextSearch(
   contact: Contact,
   query: string,
   customFields: { id: string; type: string }[] = [],
   formatDate?: (iso: string | null) => string,
 ): boolean {
-  const q = query.trim();
+  const q = query.trim().toLowerCase();
   if (!q) return true;
-  for (const key of CONTACT_TEXT_SEARCH_COLUMN_KEYS) {
-    if (contactColumnValue(contact, key, formatDate).includes(q)) return true;
+  for (const key of CONTACT_SEARCH_COLUMN_KEYS) {
+    if (contactColumnValue(contact, key, formatDate).toLowerCase().includes(q))
+      return true;
   }
   for (const cf of customFields) {
-    if (cf.type !== "text") continue;
     const v = contact.customFields?.[cf.id];
-    if (v != null && String(v).includes(q)) return true;
+    if (v != null && String(v).toLowerCase().includes(q)) return true;
   }
   return false;
 }

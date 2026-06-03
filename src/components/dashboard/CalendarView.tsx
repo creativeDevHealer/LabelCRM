@@ -1,0 +1,1012 @@
+"use client";
+
+import * as React from "react";
+import { createPortal } from "react-dom";
+import {
+  type Calendar,
+  type CalendarEvent,
+  type CalendarView as ViewMode,
+  MONTHS_HE,
+  WEEKDAYS_HE,
+  WEEKDAYS_HE_SHORT,
+  addDays,
+  eventTimeLabel,
+  eventsOnDay,
+  isSameDay,
+  monthGridDays,
+  startOfDay,
+  startOfWeek,
+} from "@/lib/db/calendar-types";
+import {
+  createCalendarAction,
+  createCalendarEventAction,
+  deleteCalendarAction,
+  deleteCalendarEventAction,
+  updateCalendarAction,
+} from "@/app/dashboard/calendar/actions";
+import { NewEventDialog } from "@/components/dashboard/NewEventDialog";
+import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
+
+const VIEW_STORAGE_KEY = "labelcrm-calendar-view";
+
+export function CalendarView({
+  initialCalendars = [],
+  initialEvents = [],
+}: {
+  initialCalendars?: Calendar[];
+  initialEvents?: CalendarEvent[];
+}) {
+  const [calendars, setCalendars] =
+    React.useState<Calendar[]>(initialCalendars);
+  const [events, setEvents] = React.useState<CalendarEvent[]>(initialEvents);
+  const [view, setView] = React.useState<ViewMode>("month");
+  const [cursor, setCursor] = React.useState<Date>(() => startOfDay(new Date()));
+  const [openEvent, setOpenEvent] = React.useState<CalendarEvent | null>(null);
+  const [newEventOpen, setNewEventOpen] = React.useState(false);
+  const [newEventSeed, setNewEventSeed] = React.useState<{
+    start: Date;
+    allDay?: boolean;
+  } | null>(null);
+  const [newCalendarOpen, setNewCalendarOpen] = React.useState(false);
+  const [editCalendar, setEditCalendar] = React.useState<Calendar | null>(null);
+  const [calMenu, setCalMenu] = React.useState<{
+    calendar: Calendar;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Hydrate the saved view-mode preference post-mount so SSR markup matches
+  // and we don't fight with hydration if the user previously picked week/day.
+  React.useEffect(() => {
+    try {
+      const v = localStorage.getItem(VIEW_STORAGE_KEY);
+      if (v === "month" || v === "week" || v === "day") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setView(v);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const switchView = (next: ViewMode) => {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  /* ---------------- visibility ---------------- */
+  const visibleCalendarIds = React.useMemo(
+    () => new Set(calendars.filter((c) => c.isVisible).map((c) => c.id)),
+    [calendars],
+  );
+  const visibleEvents = React.useMemo(
+    () => events.filter((e) => visibleCalendarIds.has(e.calendarId)),
+    [events, visibleCalendarIds],
+  );
+
+  /* ---------------- date navigation ---------------- */
+  const goPrev = () => {
+    if (view === "month") {
+      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() - 1, 1));
+    } else if (view === "week") {
+      setCursor(addDays(cursor, -7));
+    } else {
+      setCursor(addDays(cursor, -1));
+    }
+  };
+  const goNext = () => {
+    if (view === "month") {
+      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1));
+    } else if (view === "week") {
+      setCursor(addDays(cursor, 7));
+    } else {
+      setCursor(addDays(cursor, 1));
+    }
+  };
+  const goToday = () => setCursor(startOfDay(new Date()));
+
+  /* ---------------- CRUD ---------------- */
+  const handleCreateCalendar = async (input: {
+    name: string;
+    color: string;
+    teamLabel: string;
+  }) => {
+    const res = await createCalendarAction(input);
+    if (res.data) setCalendars((p) => [...p, res.data!]);
+    setNewCalendarOpen(false);
+  };
+  const handleUpdateCalendar = async (
+    id: string,
+    patch: Partial<Calendar>,
+  ) => {
+    const res = await updateCalendarAction(id, patch);
+    if (res.data)
+      setCalendars((p) => p.map((c) => (c.id === id ? res.data! : c)));
+  };
+  const handleDeleteCalendar = async (id: string) => {
+    const res = await deleteCalendarAction(id);
+    if (!res.error) {
+      setCalendars((p) => p.filter((c) => c.id !== id));
+      setEvents((p) => p.filter((e) => e.calendarId !== id));
+    }
+  };
+  const handleCreateEvent = async (input: {
+    calendarId: string;
+    title: string;
+    description: string;
+    startsAt: string;
+    endsAt: string;
+    allDay: boolean;
+    reminderMinutes: number;
+    linkedEntity: string;
+    location: string;
+  }) => {
+    const res = await createCalendarEventAction(input);
+    if (res.data) setEvents((p) => [...p, res.data!]);
+    setNewEventOpen(false);
+    setNewEventSeed(null);
+  };
+  const handleDeleteEvent = async (id: string) => {
+    const res = await deleteCalendarEventAction(id);
+    if (!res.error) {
+      setEvents((p) => p.filter((e) => e.id !== id));
+      setOpenEvent(null);
+    }
+  };
+
+  /* ---------------- view-area header ---------------- */
+  const headerLabel = (() => {
+    if (view === "month") {
+      return `${MONTHS_HE[cursor.getMonth()]} ${cursor.getFullYear()}`;
+    }
+    if (view === "week") {
+      const ws = startOfWeek(cursor);
+      return `${MONTHS_HE[ws.getMonth()]} ${ws.getFullYear()}`;
+    }
+    return `${MONTHS_HE[cursor.getMonth()]} ${cursor.getFullYear()}`;
+  })();
+
+  return (
+    // `dir="rtl"` + default `flex-row` already places the first child on the
+    // physical-right (RTL start). The aside is declared first so it lands
+    // on the right, with the main grid on its left.
+    <div className="flex h-full min-h-0" dir="rtl">
+      {/* Right rail: mini-calendar + calendar list + Google connect. */}
+      <aside className="w-[340px] shrink-0 border-l border-[var(--color-border-soft)] bg-white p-4">
+        <button
+          type="button"
+          onClick={() => {
+            setNewEventSeed({ start: startOfDay(new Date()) });
+            setNewEventOpen(true);
+          }}
+          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+        >
+          <PlusGlyph />
+          <span>יצירת אירוע</span>
+        </button>
+
+        <MiniCalendar
+          cursor={cursor}
+          onPick={(d) => setCursor(d)}
+          eventsByDay={visibleEvents}
+        />
+
+        <div className="mt-6 flex items-center justify-between border-t border-[var(--color-border-soft)] pt-4">
+          <span className="text-[14px] font-bold text-[var(--color-fg)]">
+            היומנים שלי
+          </span>
+          <button
+            type="button"
+            onClick={() => setNewCalendarOpen(true)}
+            aria-label="הוסף יומן"
+            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <PlusGlyph />
+          </button>
+        </div>
+        <ul className="mt-2 flex flex-col gap-1">
+          {calendars.map((c) => (
+            <li
+              key={c.id}
+              className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-[var(--color-bg-soft)]"
+            >
+              <button
+                type="button"
+                onClick={() =>
+                  handleUpdateCalendar(c.id, { isVisible: !c.isVisible })
+                }
+                aria-pressed={c.isVisible}
+                aria-label={c.isVisible ? "הסתר יומן" : "הצג יומן"}
+                className="grid h-5 w-5 place-items-center rounded-[5px]"
+                style={{
+                  backgroundColor: c.isVisible ? c.color : "transparent",
+                  border: c.isVisible
+                    ? "none"
+                    : `1.5px solid ${c.color}`,
+                }}
+              >
+                {c.isVisible && (
+                  <svg width="11" height="11" viewBox="0 0 12 12" fill="none">
+                    <path
+                      d="M2.5 6.3 4.8 8.6 9.5 3.4"
+                      stroke="white"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                )}
+              </button>
+              <span className="flex-1 truncate text-[14px] text-[var(--color-fg)]">
+                {c.name}
+              </span>
+              <button
+                type="button"
+                onClick={(e) =>
+                  setCalMenu({
+                    calendar: c,
+                    x: e.clientX,
+                    y: e.clientY,
+                  })
+                }
+                aria-label="פעולות"
+                className="grid h-6 w-6 place-items-center rounded-full text-[var(--color-fg-subtle)] opacity-0 transition-opacity hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)] group-hover:opacity-100"
+              >
+                <DotsVerticalGlyph />
+              </button>
+            </li>
+          ))}
+        </ul>
+
+        <div className="mt-6 border-t border-[var(--color-border-soft)] pt-4">
+          <p className="mb-3 text-[12px] font-semibold text-[var(--color-fg-muted)]">
+            יומנים נוספים
+          </p>
+          <button
+            type="button"
+            disabled
+            title="זמין בקרוב"
+            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <span>חבר Google Calendar</span>
+            <GoogleGlyph />
+          </button>
+        </div>
+      </aside>
+
+      {/* Main grid area */}
+      <main className="flex flex-1 flex-col min-w-0">
+        {/* Top bar. RTL order (right → left) matches the design:
+              month label | < | > | "היום" .......... view-toggle pill
+            Source-wise that means the right-cluster comes first (lands on
+            RTL-start = physical right) and the view-toggle comes second
+            (lands on RTL-end = physical left). */}
+        <div className="flex items-center justify-between gap-4 border-b border-[var(--color-border-soft)] bg-white px-6 py-4">
+          <div className="flex items-center gap-3">
+            <span className="text-[16px] font-bold text-[var(--color-fg)]">
+              {headerLabel}
+            </span>
+            {/* RTL conventions:
+                  goPrev  → right-pointing chevron (>) — "back" goes right
+                  goNext  → left-pointing  chevron (<) — "forward" goes left */}
+            <button
+              type="button"
+              onClick={goPrev}
+              aria-label="הקודם"
+              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="m9 18 6-6-6-6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={goNext}
+              aria-label="הבא"
+              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={goToday}
+              className="h-9 rounded-lg border border-[var(--color-border)] bg-white px-4 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              היום
+            </button>
+          </div>
+
+          <div className="inline-flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+            {(
+              [
+                { v: "month", label: "חודש" },
+                { v: "week", label: "שבוע" },
+                { v: "day", label: "יום" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.v}
+                type="button"
+                onClick={() => switchView(tab.v)}
+                aria-pressed={view === tab.v}
+                className={[
+                  "h-9 rounded-lg px-4 text-[14px] font-medium transition-colors",
+                  view === tab.v
+                    ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                    : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                ].join(" ")}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Grid */}
+        <div className="flex-1 min-h-0 overflow-auto bg-white">
+          {view === "month" && (
+            <MonthGrid
+              cursor={cursor}
+              events={visibleEvents}
+              calendars={calendars}
+              onPickDay={(d) => {
+                setNewEventSeed({ start: d });
+                setNewEventOpen(true);
+              }}
+              onPickEvent={setOpenEvent}
+            />
+          )}
+          {view === "week" && (
+            <TimeGrid
+              days={Array.from({ length: 7 }, (_, i) =>
+                addDays(startOfWeek(cursor), i),
+              )}
+              events={visibleEvents}
+              calendars={calendars}
+              onPickSlot={(start) => {
+                setNewEventSeed({ start });
+                setNewEventOpen(true);
+              }}
+              onPickEvent={setOpenEvent}
+            />
+          )}
+          {view === "day" && (
+            <TimeGrid
+              days={[startOfDay(cursor)]}
+              events={visibleEvents}
+              calendars={calendars}
+              onPickSlot={(start) => {
+                setNewEventSeed({ start });
+                setNewEventOpen(true);
+              }}
+              onPickEvent={setOpenEvent}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Dialogs */}
+      {newEventOpen && newEventSeed && calendars.length > 0 && (
+        <NewEventDialog
+          calendars={calendars}
+          initial={{ start: newEventSeed.start }}
+          onClose={() => {
+            setNewEventOpen(false);
+            setNewEventSeed(null);
+          }}
+          onSave={handleCreateEvent}
+        />
+      )}
+
+      {(newCalendarOpen || editCalendar) && (
+        <NewCalendarDialog
+          initial={editCalendar ?? undefined}
+          onClose={() => {
+            setNewCalendarOpen(false);
+            setEditCalendar(null);
+          }}
+          onSave={async (input) => {
+            if (editCalendar) {
+              await handleUpdateCalendar(editCalendar.id, input);
+            } else {
+              await handleCreateCalendar(input);
+            }
+            setEditCalendar(null);
+            setNewCalendarOpen(false);
+          }}
+        />
+      )}
+
+      {openEvent && (
+        <EventQuickView
+          event={openEvent}
+          calendar={calendars.find((c) => c.id === openEvent.calendarId) ?? null}
+          onClose={() => setOpenEvent(null)}
+          onDelete={() => handleDeleteEvent(openEvent.id)}
+        />
+      )}
+
+      {calMenu &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-[60]"
+              onClick={() => setCalMenu(null)}
+            />
+            <div
+              dir="rtl"
+              style={{ left: calMenu.x, top: calMenu.y }}
+              className="fixed z-[70] w-[180px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setCalMenu(null);
+                  setNewEventSeed({ start: startOfDay(new Date()) });
+                  setNewEventOpen(true);
+                }}
+                className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
+              >
+                + יצירת אירוע חדש
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditCalendar(calMenu.calendar);
+                  setCalMenu(null);
+                }}
+                className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
+              >
+                ✏ עריכה/הרשאות
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleUpdateCalendar(calMenu.calendar.id, {
+                    isVisible: !calMenu.calendar.isVisible,
+                  });
+                  setCalMenu(null);
+                }}
+                className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
+              >
+                👁 {calMenu.calendar.isVisible ? "הסתרה" : "הצגה"}
+              </button>
+              <div className="mx-3 my-1 h-px bg-[var(--color-border-soft)]" />
+              <button
+                type="button"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      `למחוק את היומן "${calMenu.calendar.name}"? כל האירועים בו יימחקו.`,
+                    )
+                  ) {
+                    handleDeleteCalendar(calMenu.calendar.id);
+                  }
+                  setCalMenu(null);
+                }}
+                className="block w-full px-4 py-2 text-right text-[13px] font-medium text-[#FF2056] hover:bg-[#FF2056]/8"
+              >
+                🗑 מחיקה
+              </button>
+            </div>
+          </>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Month grid (6 × 7 day cells)
+ * ========================================================================= */
+function MonthGrid({
+  cursor,
+  events,
+  calendars,
+  onPickDay,
+  onPickEvent,
+}: {
+  cursor: Date;
+  events: CalendarEvent[];
+  calendars: Calendar[];
+  onPickDay: (d: Date) => void;
+  onPickEvent: (e: CalendarEvent) => void;
+}) {
+  const cells = monthGridDays(cursor.getFullYear(), cursor.getMonth());
+  const today = new Date();
+  const calColor = (id: string) =>
+    calendars.find((c) => c.id === id)?.color ?? "#7DD3FC";
+
+  return (
+    <div className="grid h-full grid-rows-[auto_1fr]">
+      <div className="grid grid-cols-7 border-b border-[var(--color-border-soft)] bg-white">
+        {WEEKDAYS_HE.map((w) => (
+          <div
+            key={w}
+            className="px-3 py-2 text-center text-[12px] font-medium text-[var(--color-fg-muted)]"
+          >
+            {w}
+          </div>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 grid-rows-6">
+        {cells.map((d, i) => {
+          const isThisMonth = d.getMonth() === cursor.getMonth();
+          const isToday = isSameDay(d, today);
+          const dayEvents = eventsOnDay(events, d).slice(0, 3);
+          const overflow = eventsOnDay(events, d).length - dayEvents.length;
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onPickDay(d)}
+              className={[
+                "flex flex-col items-stretch border border-[var(--color-border-soft)] p-2 text-right transition-colors hover:bg-[var(--color-bg-soft)]/50",
+                isThisMonth ? "bg-white" : "bg-[var(--color-bg-soft)]/30",
+              ].join(" ")}
+            >
+              <span
+                className={[
+                  "self-start text-[13px] font-semibold",
+                  isToday
+                    ? "grid h-7 w-7 place-items-center rounded-full bg-[var(--color-primary)] text-white"
+                    : isThisMonth
+                      ? "text-[var(--color-fg)]"
+                      : "text-[var(--color-fg-subtle)]",
+                ].join(" ")}
+              >
+                {d.getDate()}
+              </span>
+              <span className="mt-1 flex flex-col gap-0.5">
+                {dayEvents.map((e) => (
+                  <span
+                    key={e.id}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onPickEvent(e);
+                    }}
+                    className="line-clamp-1 cursor-pointer rounded-md px-1.5 py-0.5 text-right text-[11px] font-medium"
+                    style={{
+                      backgroundColor: calColor(e.calendarId) + "33",
+                      color: "#0F1115",
+                    }}
+                  >
+                    {eventTimeLabel(e) && (
+                      <span className="me-1 font-bold">
+                        {eventTimeLabel(e)}
+                      </span>
+                    )}
+                    {e.title || "ללא כותרת"}
+                  </span>
+                ))}
+                {overflow > 0 && (
+                  <span className="text-[10px] text-[var(--color-fg-muted)]">
+                    +{overflow} נוספים
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Time grid (week or day) — full 24-hour axis, scrollable. On mount the
+ * scroller jumps to ~7:00 so working hours are immediately visible without
+ * hiding the early-morning / late-night rows.
+ * ========================================================================= */
+const HOURS = Array.from({ length: 24 }, (_, i) => i); // 0..23
+const ROW_HEIGHT = 60; // px per hour
+const DEFAULT_SCROLL_HOUR = 7;
+
+function TimeGrid({
+  days,
+  events,
+  calendars,
+  onPickSlot,
+  onPickEvent,
+}: {
+  days: Date[];
+  events: CalendarEvent[];
+  calendars: Calendar[];
+  onPickSlot: (d: Date) => void;
+  onPickEvent: (e: CalendarEvent) => void;
+}) {
+  const today = new Date();
+  const calColor = (id: string) =>
+    calendars.find((c) => c.id === id)?.color ?? "#7DD3FC";
+  const rootRef = React.useRef<HTMLDivElement | null>(null);
+
+  // Pre-bucket events by day index so each column only iterates its share.
+  const eventsByDay: CalendarEvent[][] = days.map((d) => eventsOnDay(events, d));
+
+  const GRID_HEIGHT = HOURS.length * ROW_HEIGHT;
+
+  // Scroll the nearest scrollable ancestor to the default working-hour
+  // position on mount. The parent <div> (the grid wrapper in CalendarView)
+  // owns the overflow; we just nudge its scrollTop instead of introducing a
+  // nested scroller here.
+  React.useEffect(() => {
+    const node = rootRef.current;
+    if (!node) return;
+    let scroller: HTMLElement | null = node.parentElement;
+    while (scroller) {
+      const overflowY = getComputedStyle(scroller).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") break;
+      scroller = scroller.parentElement;
+    }
+    if (scroller) scroller.scrollTop = DEFAULT_SCROLL_HOUR * ROW_HEIGHT;
+  }, []);
+
+  return (
+    <div ref={rootRef} className="grid grid-cols-[60px_1fr] h-full">
+      {/* Time-axis. Labels are absolutely positioned at the same y
+          coordinates as the hour lines in the day columns, so they read
+          right next to each line instead of floating in cell centers. */}
+      <div className="relative border-l border-[var(--color-border-soft)]">
+        <div className="h-14 border-b border-[var(--color-border-soft)]" />
+        <div className="relative" style={{ height: GRID_HEIGHT }}>
+          {HOURS.map((h, hi) => (
+            <span
+              key={h}
+              className="absolute -translate-y-1/2 pe-2 text-right text-[11px] text-[var(--color-fg-muted)]"
+              style={{
+                top: hi * ROW_HEIGHT,
+                insetInlineEnd: 0,
+              }}
+            >
+              {String(h).padStart(2, "0")}:00
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* Day columns */}
+      <div className="grid" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
+        {/* Day headers */}
+        <div className="contents">
+          {days.map((d, i) => {
+            const isToday = isSameDay(d, today);
+            return (
+              <div
+                key={i}
+                className="flex h-14 flex-col items-center justify-center border-b border-l border-[var(--color-border-soft)] last:border-l-0"
+              >
+                {days.length > 1 && (
+                  <span className="text-[11px] text-[var(--color-fg-muted)]">
+                    {WEEKDAYS_HE_SHORT[d.getDay()]}
+                  </span>
+                )}
+                <span
+                  className={[
+                    "grid h-9 w-9 place-items-center rounded-full text-[15px] font-bold",
+                    isToday
+                      ? "bg-[var(--color-primary)] text-white"
+                      : "text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  {d.getDate()}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Hour rows + events overlay */}
+        <div
+          className="contents"
+        >
+          {days.map((d, idx) => (
+            <div
+              key={idx}
+              className="relative border-l border-[var(--color-border-soft)] last:border-l-0"
+              style={{ height: HOURS.length * ROW_HEIGHT }}
+            >
+              {HOURS.map((h, hi) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => {
+                    const dt = new Date(d);
+                    dt.setHours(h, 0, 0, 0);
+                    onPickSlot(dt);
+                  }}
+                  className="absolute inset-x-0 border-b border-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-bg-soft)]/40"
+                  style={{ top: hi * ROW_HEIGHT, height: ROW_HEIGHT }}
+                  aria-label={`צור אירוע ב-${String(h).padStart(2, "0")}:00`}
+                />
+              ))}
+              {eventsByDay[idx].map((e) => {
+                const start = new Date(e.startsAt);
+                const end = new Date(e.endsAt);
+                const startMin = start.getHours() * 60 + start.getMinutes();
+                const endMin = end.getHours() * 60 + end.getMinutes();
+                const top =
+                  ((startMin - HOURS[0] * 60) / 60) * ROW_HEIGHT;
+                const height = Math.max(
+                  ((endMin - startMin) / 60) * ROW_HEIGHT,
+                  22,
+                );
+                if (top + height < 0 || top > HOURS.length * ROW_HEIGHT)
+                  return null;
+                return (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onPickEvent(e);
+                    }}
+                    className="absolute inset-x-1 z-[2] flex flex-col items-stretch rounded-lg px-2 py-1 text-right shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
+                    style={{
+                      top,
+                      height,
+                      backgroundColor: calColor(e.calendarId) + "55",
+                      color: "#0F1115",
+                    }}
+                  >
+                    <span className="text-[12px] font-bold line-clamp-2">
+                      {e.title || "ללא כותרת"}
+                    </span>
+                    <span className="text-[11px] opacity-80">
+                      {eventTimeLabel(e)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Mini-calendar (right rail)
+ * ========================================================================= */
+function MiniCalendar({
+  cursor,
+  onPick,
+  eventsByDay,
+}: {
+  cursor: Date;
+  onPick: (d: Date) => void;
+  eventsByDay: CalendarEvent[];
+}) {
+  const [view, setView] = React.useState(
+    () => new Date(cursor.getFullYear(), cursor.getMonth(), 1),
+  );
+  React.useEffect(() => {
+    // Re-anchor when the main view jumps to a different month.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setView(new Date(cursor.getFullYear(), cursor.getMonth(), 1));
+  }, [cursor]);
+
+  const cells = monthGridDays(view.getFullYear(), view.getMonth());
+  const today = new Date();
+  const hasEvent = (d: Date) =>
+    eventsByDay.some((e) => isSameDay(new Date(e.startsAt), d));
+
+  return (
+    <div className="mt-6 rounded-2xl bg-[var(--color-bg-soft)]/40 p-3">
+      <div className="mb-2 flex items-center justify-between">
+        <span className="text-[13px] font-bold text-[var(--color-fg)]">
+          {MONTHS_HE[view.getMonth()]} {view.getFullYear()}
+        </span>
+        <div className="flex items-center gap-1">
+          {/* RTL: prev → "right" chevron, next → "left" chevron. */}
+          <button
+            type="button"
+            onClick={() =>
+              setView(new Date(view.getFullYear(), view.getMonth() - 1, 1))
+            }
+            aria-label="חודש קודם"
+            className="grid h-6 w-6 place-items-center rounded text-[var(--color-fg-muted)] hover:bg-white"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              setView(new Date(view.getFullYear(), view.getMonth() + 1, 1))
+            }
+            aria-label="חודש הבא"
+            className="grid h-6 w-6 place-items-center rounded text-[var(--color-fg-muted)] hover:bg-white"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+          </button>
+        </div>
+      </div>
+      <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-bold text-[var(--color-fg-muted)]">
+        {WEEKDAYS_HE_SHORT.map((w) => (
+          <span key={w}>{w}</span>
+        ))}
+      </div>
+      <div className="grid grid-cols-7 gap-y-0.5 text-center text-[12px]">
+        {cells.map((d, i) => {
+          const isThisMonth = d.getMonth() === view.getMonth();
+          const isToday = isSameDay(d, today);
+          const isCursor = isSameDay(d, cursor);
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => onPick(d)}
+              className={[
+                "relative mx-auto grid h-7 w-7 place-items-center rounded-full transition-colors",
+                isCursor || isToday
+                  ? "bg-[var(--color-primary)] text-white"
+                  : isThisMonth
+                    ? "text-[var(--color-fg)] hover:bg-white"
+                    : "text-[var(--color-fg-subtle)] hover:bg-white",
+              ].join(" ")}
+            >
+              {d.getDate()}
+              {hasEvent(d) && !isCursor && !isToday && (
+                <span className="absolute -bottom-0.5 h-1 w-1 rounded-full bg-[var(--color-primary)]" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Event quick view — minimal popover with delete; full editing is a follow-up.
+ * ========================================================================= */
+function EventQuickView({
+  event,
+  calendar,
+  onClose,
+  onDelete,
+}: {
+  event: CalendarEvent;
+  calendar: Calendar | null;
+  onClose: () => void;
+  onDelete: () => void;
+}) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const s = new Date(event.startsAt);
+  const en = new Date(event.endsAt);
+  const fmt = (d: Date) =>
+    `${String(d.getHours()).padStart(2, "0")}:${String(
+      d.getMinutes(),
+    ).padStart(2, "0")}`;
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card w-full max-w-[420px] rounded-2xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="mb-3 flex items-start justify-between gap-3">
+          <div className="min-w-0 flex-1">
+            {calendar && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                style={{
+                  backgroundColor: calendar.color + "33",
+                  color: "#0F1115",
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: calendar.color }}
+                />
+                {calendar.name}
+              </span>
+            )}
+            <h2 className="mt-2 truncate text-[18px] font-bold text-[var(--color-fg)]">
+              {event.title || "ללא כותרת"}
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="סגור"
+            className="grid h-8 w-8 place-items-center rounded-full text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
+        <p className="text-[13px] text-[var(--color-fg-muted)]">
+          {event.allDay
+            ? "כל היום"
+            : `${s.toLocaleDateString("he-IL")} · ${fmt(s)} – ${fmt(en)}`}
+        </p>
+        {event.location && (
+          <p className="mt-2 text-[13px] text-[var(--color-fg)]">
+            <span className="font-semibold">מיקום:</span> {event.location}
+          </p>
+        )}
+        {event.description && (
+          <p className="mt-3 whitespace-pre-wrap rounded-xl bg-[var(--color-bg-soft)]/60 p-3 text-[13px] text-[var(--color-fg)]">
+            {event.description}
+          </p>
+        )}
+        <div className="mt-5 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onDelete}
+            className="h-9 rounded-lg border border-[#FF2056]/40 bg-white px-4 text-[13px] font-medium text-[#FF2056] hover:bg-[#FFE0E2]/40"
+          >
+            מחק אירוע
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Glyphs
+ * ========================================================================= */
+function PlusGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+  );
+}
+function DotsVerticalGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="12" cy="5" r="1.4" />
+      <circle cx="12" cy="12" r="1.4" />
+      <circle cx="12" cy="19" r="1.4" />
+    </svg>
+  );
+}
+function GoogleGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 48 48" aria-hidden="true">
+      <path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3c-1.6 4.7-6.2 8-11.3 8a12 12 0 1 1 0-24c3 0 5.7 1.1 7.8 3l5.7-5.7C34.3 5.5 29.4 3.5 24 3.5 12.7 3.5 3.5 12.7 3.5 24S12.7 44.5 24 44.5c11.3 0 20.5-9.2 20.5-20.5 0-1.2-.1-2.4-.4-3.5z" />
+      <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.6 16 18.9 13 24 13c3 0 5.7 1.1 7.8 3l5.7-5.7C34.3 5.5 29.4 3.5 24 3.5 16.1 3.5 9.3 8 6.3 14.7z" />
+      <path fill="#4CAF50" d="M24 44.5c5.3 0 10.1-2 13.7-5.3l-6.3-5.3a12 12 0 0 1-18.4-5.4l-6.5 5C9 40 16 44.5 24 44.5z" />
+      <path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.1 4.1-3.9 5.4l6.3 5.3C42.9 35 44.5 30 44.5 24c0-1.2-.1-2.4-.9-3.5z" />
+    </svg>
+  );
+}

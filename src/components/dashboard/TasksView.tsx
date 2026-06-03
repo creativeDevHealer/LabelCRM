@@ -17,7 +17,6 @@ import { CSS } from "@dnd-kit/utilities";
 import {
   CheckIcon,
   LayersIcon,
-  MailIcon,
   SearchIcon,
 } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
@@ -30,6 +29,7 @@ import type {
   TaskInput,
   TaskActivity,
   LinkedEntityType,
+  CustomFieldValue,
 } from "@/lib/db/task-types";
 import {
   createTaskAction,
@@ -47,7 +47,42 @@ import {
   DRAWER_COMM_BTN_CLS,
   TaskEntityLinkField,
 } from "@/components/dashboard/TaskEntityLinkField";
+import {
+  InlineEditCell,
+  type EditKind,
+} from "@/components/dashboard/InlineEditCell";
+import { ExcelImportExportDialog } from "@/components/dashboard/ExcelImportExportDialog";
+import {
+  type OpenTool as SharedOpenTool,
+  ToolbarPopover,
+  PanelHeader,
+  PanelItem,
+  FilterGlyph,
+  SortGlyph,
+  HideColumnsGlyph,
+  UploadGlyph,
+} from "@/components/dashboard/Toolbar";
+import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
+import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
+import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
+import { Th, Td } from "@/components/dashboard/DataTableCells";
 import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import {
+  FILTER_OPERATORS,
+  type FilterConditionBase,
+  type FilterLogic,
+  type FilterOp,
+  computeAutofitWidth,
+  fmtDate,
+  fmtDateTime,
+  fmtDateWithTime,
+  highlightMatch,
+  normalizeFilters as normalizeFiltersShared,
+} from "@/lib/dashboard-utils";
+import {
+  type CustomFieldDef,
+  type CustomFieldType,
+} from "@/lib/contacts-view-prefs";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
 import {
   buildTaskMentionOptions,
@@ -127,28 +162,79 @@ const COLUMN_LABEL = Object.fromEntries(
 
 const DEFAULT_COLUMN_ORDER = COLUMNS.map((c) => c.key);
 
-// Columns offered for grouping (subset that makes sense to group by).
-const GROUPABLE: ColKey[] = ["status", "priority", "assignee", "linkedEntity"];
+const COLWIDTHS_STORAGE_KEY = "labelcrm-task-colwidths";
+const WRAP_STORAGE_KEY = "labelcrm-task-wrap";
+const TOOLBAR_STORAGE_KEY = "labelcrm-task-toolbar-collapsed";
+const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-task-segments-collapsed";
+// Custom-column definitions are user-global (not per-segment), cached locally.
+const CUSTOM_FIELDS_STORAGE_KEY = "labelcrm-task-custom-fields";
 
-function fmtDate(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("he-IL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+const CUSTOM_FIELD_TYPES = new Set<CustomFieldType>(["text", "date", "number"]);
+
+function isCustomFieldDef(v: unknown): v is CustomFieldDef {
+  if (!v || typeof v !== "object") return false;
+  const f = v as CustomFieldDef;
+  return (
+    typeof f.id === "string" &&
+    typeof f.label === "string" &&
+    CUSTOM_FIELD_TYPES.has(f.type)
+  );
 }
-function fmtDateTime(iso: string | null): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return `${fmtDate(iso)}, ${d.toLocaleTimeString("he-IL", {
-    hour: "2-digit",
-    minute: "2-digit",
-  })}`;
+
+function loadTaskCustomFields(): CustomFieldDef[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_FIELDS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(isCustomFieldDef) : [];
+  } catch {
+    return [];
+  }
 }
+
+function saveTaskCustomFields(fields: CustomFieldDef[]) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      CUSTOM_FIELDS_STORAGE_KEY,
+      JSON.stringify(fields),
+    );
+  } catch {
+    /* quota / private mode */
+  }
+}
+
+/** Append any custom-field ids not already present, preserving existing order. */
+function mergeColumnOrderWithCustomFields(
+  order: string[],
+  fields: CustomFieldDef[],
+): string[] {
+  const missing = fields
+    .map((f) => f.id)
+    .filter((id) => !order.includes(id));
+  return missing.length ? [...order, ...missing] : order;
+}
+const DEFAULT_COL_WIDTH: Record<string, number> = {
+  title: 240,
+  description: 240,
+  dueDate: 150,
+  reminderAt: 170,
+  createdAt: 150,
+  status: 150,
+  priority: 130,
+  assignee: 170,
+  linkedEntity: 180,
+};
+const FALLBACK_COL_WIDTH = 170;
+const MIN_COL_WIDTH = 64;
+const MAX_COL_WIDTH = 640;
+
+/** Wrap each case-insensitive occurrence of `query` with a highlight mark. */
+// Columns offered for grouping (subset that makes sense to group by).
+// Only logical groupings: status + date fields. Not every field.
+const GROUPABLE: ColKey[] = ["status", "dueDate", "reminderAt", "createdAt"];
+
 function isOverdue(t: Task): boolean {
   if (!t.dueDate || t.status === "הושלם") return false;
   const now = new Date();
@@ -171,17 +257,7 @@ function dueBucket(
   return null;
 }
 
-const FILTER_OPERATORS = ["מכיל", "שווה ל", "מתחיל ב", "לא ריק"] as const;
-type FilterOp = (typeof FILTER_OPERATORS)[number];
-type FilterLogic = "AND" | "OR";
-
-type FilterCondition = {
-  id: string;
-  column: ColKey;
-  op: FilterOp;
-  value: string;
-  logic: FilterLogic;
-};
+type FilterCondition = FilterConditionBase<ColKey>;
 
 type SavedSegment = {
   name: string;
@@ -193,7 +269,10 @@ type SavedSegment = {
   columnOrder: string[];
 };
 
-type OpenTool = "filter" | "sort" | "group" | "columns" | null;
+const normalizeFilters = (raw: unknown): FilterCondition[] =>
+  normalizeFiltersShared<ColKey>(raw, "title");
+
+type OpenTool = SharedOpenTool;
 
 // Spreadsheet feel: start with enough empty rows to fill the viewport;
 // more are appended as the user scrolls toward the bottom (≈ infinite).
@@ -221,6 +300,111 @@ export function TasksView({
   const [contacts, setContacts] = React.useState<Contact[]>(initialContacts);
   const [emptyRows, setEmptyRows] = React.useState(INITIAL_EMPTY_ROWS);
   const scrollRef = React.useRef<HTMLDivElement>(null);
+  const tableRef = React.useRef<HTMLTableElement>(null);
+
+  // Resizable / wrappable columns.
+  const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
+  const [wrapText, setWrapText] = React.useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
+  const widthOf = (key: string) =>
+    colWidths[key] ?? DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH;
+
+  React.useEffect(() => {
+    try {
+      const w = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
+      if (w) setColWidths(JSON.parse(w));
+      setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
+      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
+      setSegmentsCollapsed(
+        localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
+      );
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const toggleToolbar = () =>
+    setToolbarCollapsed((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const toggleSegments = () =>
+    setSegmentsCollapsed((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(SEGMENTS_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const persistWidths = (next: Record<string, number>) => {
+    try {
+      localStorage.setItem(COLWIDTHS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const toggleWrap = () =>
+    setWrapText((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(WRAP_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const startColResize = (key: string, e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = widthOf(key);
+    const rtl =
+      typeof window !== "undefined" &&
+      getComputedStyle(e.currentTarget).direction === "rtl";
+    const onMove = (ev: PointerEvent) => {
+      const delta = rtl ? startX - ev.clientX : ev.clientX - startX;
+      const next = Math.max(
+        MIN_COL_WIDTH,
+        Math.min(MAX_COL_WIDTH, startW + delta),
+      );
+      setColWidths((prev) => ({ ...prev, [key]: next }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setColWidths((prev) => {
+        persistWidths(prev);
+        return prev;
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const autoFitColumn = (key: string) => {
+    const table = tableRef.current;
+    if (!table) return;
+    const measured = computeAutofitWidth(table, key);
+    if (measured == null) return;
+    const next = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, measured));
+    setColWidths((prev) => {
+      const out = { ...prev, [key]: next };
+      persistWidths(out);
+      return out;
+    });
+  };
 
   // Toolbar state.
   const [openTool, setOpenTool] = React.useState<OpenTool>(null);
@@ -244,16 +428,34 @@ export function TasksView({
   const [filters, setFilters] = React.useState<FilterCondition[]>([]);
   const [columnOrder, setColumnOrder] =
     React.useState<string[]>(DEFAULT_COLUMN_ORDER);
-  const labelOf = (key: string) => COLUMN_LABEL[key as ColKey] ?? key;
+  const [customFields, setCustomFields] = React.useState<CustomFieldDef[]>([]);
+  const [addFieldOpen, setAddFieldOpen] = React.useState(false);
+  const [editField, setEditField] = React.useState<CustomFieldDef | null>(null);
+  const labelOf = (key: string) =>
+    COLUMN_LABEL[key as ColKey] ??
+    customFields.find((f) => f.id === key)?.label ??
+    key;
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
   const [openContact, setOpenContact] = React.useState<Contact | null>(null);
+  // Which cell is being edited inline: { id: task id, col: column key }.
+  const [editingCell, setEditingCell] = React.useState<{
+    id: string;
+    col: string;
+  } | null>(null);
 
   const [excelOpen, setExcelOpen] = React.useState(false);
   const [bulkStatusOpen, setBulkStatusOpen] = React.useState(false);
   const [toast, setToast] = React.useState<string | null>(null);
+  // Only permanent deletes offer "undo"; edits never show an undo notification.
+  const [toastUndo, setToastUndo] = React.useState(false);
   const [errorToast, setErrorToast] = React.useState<string | null>(null);
   const undoRef = React.useRef<(() => void) | null>(null);
+
+  const showToast = React.useCallback((message: string, undoable = false) => {
+    setToast(message);
+    setToastUndo(undoable);
+  }, []);
 
   const commitDelete = useDelayedDelete(
     setContacts,
@@ -264,7 +466,9 @@ export function TasksView({
 
   React.useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 5000);
+    // Undo button is only live for UNDO_MS (3s); keep the toast on screen for
+    // exactly that long so it can't outlive the action it's offering to undo.
+    const t = window.setTimeout(() => setToast(null), UNDO_MS);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -290,6 +494,7 @@ export function TasksView({
       linkedEntity: input.linkedEntity ?? "",
       linkedContactId: input.linkedContactId ?? null,
       linkedEntityType: input.linkedEntityType ?? "",
+      customFields: input.customFields ?? {},
       createdAt: new Date().toISOString(),
     };
     setContacts((prev) => [optimistic, ...prev]);
@@ -306,8 +511,13 @@ export function TasksView({
     });
   };
 
-  // Persist an edit made from the contact drawer.
-  const editContact = (id: string, patch: Partial<ContactInput>) => {
+  // Persist an edit. `silent` skips the success toast (used for drawer edits,
+  // which fire field-by-field and shouldn't notify on each change).
+  const editContact = (
+    id: string,
+    patch: Partial<ContactInput>,
+    opts?: { silent?: boolean },
+  ) => {
     const before = contacts.find((c) => c.id === id);
     setContacts((prev) =>
       prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
@@ -331,8 +541,25 @@ export function TasksView({
       const saved = res.data;
       setContacts((prev) => prev.map((c) => (c.id === id ? saved : c)));
       setOpenContact((cur) => (cur && cur.id === id ? saved : cur));
-      setToast("הפעולה בוצעה בהצלחה");
+      if (!opts?.silent) showToast("הפעולה בוצעה בהצלחה");
     });
+  };
+
+  // Inline cell edit: build the patch for the edited column and persist it
+  // (no-ops when the value is unchanged).
+  const commitCellEdit = (c: Contact, col: string, raw: string) => {
+    setEditingCell(null);
+    if (taskColEditValue(c, col, customFields) === raw) return;
+    const patch = buildTaskPatch(c, col, raw, customFields);
+    if (!patch) return;
+    editContact(c.id, patch, { silent: true });
+  };
+
+  const cellEdit = {
+    editingCell,
+    start: (c: Contact, col: string) => setEditingCell({ id: c.id, col }),
+    commit: commitCellEdit,
+    cancel: () => setEditingCell(null),
   };
 
   const clearSelection = () => setSelected(new Set());
@@ -348,7 +575,7 @@ export function TasksView({
     const ids = [...selected];
     deleteContactsById(ids);
     setSelected(new Set());
-    setToast("הפעולה בוצעה בהצלחה");
+    showToast("הפעולה בוצעה בהצלחה", true);
   };
 
   const setStatusForSelected = (status: ContactStatus) => {
@@ -387,7 +614,7 @@ export function TasksView({
       byStatus.forEach((bIds, st) => void setTasksStatusAction(bIds, st));
     };
     setBulkStatusOpen(false);
-    setToast("הפעולה בוצעה בהצלחה");
+    showToast("הפעולה בוצעה בהצלחה", true);
   };
   // Segmentation tabs — static defaults for SSR; restored from localStorage after mount.
   const [savedSegments, setSavedSegments] = React.useState<
@@ -488,6 +715,13 @@ export function TasksView({
     [],
   );
 
+  // Latest custom-field defs, readable from the stable applySegmentState
+  // callback without forcing it to re-create on every change.
+  const customFieldsRef = React.useRef<CustomFieldDef[]>([]);
+  React.useEffect(() => {
+    customFieldsRef.current = customFields;
+  }, [customFields]);
+
   const applySegmentState = React.useCallback((seg: SavedSegment | undefined) => {
     if (!seg) {
       setFilters([]);
@@ -497,12 +731,16 @@ export function TasksView({
       setSortDir("asc");
       return;
     }
-    setFilters(seg.filters ?? []);
+    setFilters(normalizeFilters(seg.filters));
     setHiddenCols(new Set(seg.hiddenCols ?? []));
     setGroupKey(seg.groupKey ?? null);
     setSortKey(seg.sortKey ?? null);
     setSortDir(seg.sortDir ?? "asc");
-    if (seg.columnOrder?.length) setColumnOrder(seg.columnOrder);
+    // Keep user-defined columns even when the saved segment predates them.
+    if (seg.columnOrder?.length)
+      setColumnOrder(
+        mergeColumnOrderWithCustomFields(seg.columnOrder, customFieldsRef.current),
+      );
   }, []);
 
   React.useEffect(() => {
@@ -518,6 +756,15 @@ export function TasksView({
       const activeName = stored.segments[stored.activeSegment];
       const activeSeg = activeName ? saved[activeName] : undefined;
       if (activeSeg) applySegmentState(activeSeg);
+    }
+    // Custom columns are global to the user; make sure every defined field has
+    // a slot in the (possibly segment-restored) column order.
+    const storedFields = loadTaskCustomFields();
+    if (storedFields.length) {
+      setCustomFields(storedFields);
+      setColumnOrder((prev) =>
+        mergeColumnOrderWithCustomFields(prev, storedFields),
+      );
     }
     segmentsHydratedRef.current = true;
   }, [applySegmentState]);
@@ -535,15 +782,11 @@ export function TasksView({
       setErrorToast("שם הפילוח כבר קיים");
       return false;
     }
-    const nextSaved = { ...savedSegments };
-    const outgoingName = segments[activeSegment];
-    if (outgoingName) {
-      nextSaved[outgoingName] = buildSegmentSnapshot(outgoingName);
-    }
+    // Explicit-save model: outgoing segment's saved snapshot is left untouched.
     const snapshot = withCurrentFilters
       ? buildSegmentSnapshot(name)
       : buildEmptySegmentSnapshot(name);
-    nextSaved[name] = snapshot;
+    const nextSaved = { ...savedSegments, [name]: snapshot };
     const nextSegments = [...segments, name];
     const nextActive = nextSegments.length - 1;
     setSegments(nextSegments);
@@ -559,7 +802,7 @@ export function TasksView({
     if (!name) return;
     if (namePrompt === "tab" || namePrompt === "segment") {
       if (createSegmentTab(name, namePrompt === "segment")) {
-        setToast("הפעולה בוצעה בהצלחה");
+        showToast("הפעולה בוצעה בהצלחה");
       }
     }
     setNamePrompt(null);
@@ -607,12 +850,21 @@ export function TasksView({
     (c) => !hiddenCols.has(c.key),
   );
 
+  const isCustomColumn = (key: string) =>
+    customFields.some((cf) => cf.id === key);
+  const coreColumnOrder = columnOrder.filter((k) => !isCustomColumn(k));
+  const customColumnOrder = columnOrder.filter(isCustomColumn);
+
   const handleColumnDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
     if (!over || active.id === over.id) return;
+    const activeId = active.id as string;
+    const overId = over.id as string;
+    // Keep custom columns within their own section (and core within core).
+    if (isCustomColumn(activeId) !== isCustomColumn(overId)) return;
     setColumnOrder((prev) => {
-      const from = prev.indexOf(active.id as string);
-      const to = prev.indexOf(over.id as string);
+      const from = prev.indexOf(activeId);
+      const to = prev.indexOf(overId);
       if (from === -1 || to === -1) return prev;
       return arrayMove(prev, from, to);
     });
@@ -625,6 +877,43 @@ export function TasksView({
       else next.add(key);
       return next;
     });
+  };
+
+  const addCustomField = (label: string, type: CustomFieldType) => {
+    const id = `cf_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const nextFields = [...customFields, { id, label, type }];
+    setCustomFields(nextFields);
+    setColumnOrder((prev) => [...prev, id]);
+    saveTaskCustomFields(nextFields);
+    setAddFieldOpen(false);
+  };
+
+  const updateCustomField = (
+    id: string,
+    label: string,
+    type: CustomFieldType,
+  ) => {
+    const nextFields = customFields.map((f) =>
+      f.id === id ? { ...f, label, type } : f,
+    );
+    setCustomFields(nextFields);
+    saveTaskCustomFields(nextFields);
+    setEditField(null);
+  };
+
+  const removeCustomField = (id: string) => {
+    const nextFields = customFields.filter((f) => f.id !== id);
+    setCustomFields(nextFields);
+    setColumnOrder((prev) => prev.filter((k) => k !== id));
+    setHiddenCols((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setFilters((prev) => prev.filter((f) => f.column !== id));
+    if (groupKey === id) setGroupKey(null);
+    if (sortKey === id) setSortKey(null);
+    saveTaskCustomFields(nextFields);
   };
 
   const addFilter = () => {
@@ -645,11 +934,21 @@ export function TasksView({
 
   const [confirmBulkDelete, setConfirmBulkDelete] = React.useState(false);
 
+  // Explicit-save model: edits stay in-memory until the user clicks
+  // "Save Current Segment" (overwrites the active segment) or "Save as New
+  // Segment" (creates a new tab). Tab switches and reloads discard unsaved
+  // changes — by design, so the saved snapshot is the source of truth.
   const saveCurrentSegment = () => {
-    if (filters.length === 0) {
-      setErrorToast("הוסף לפחות תנאי סינון אחד");
-      return;
-    }
+    const name = segments[activeSegment];
+    if (!name) return;
+    const snap = buildSegmentSnapshot(name);
+    const nextSaved = { ...savedSegments, [name]: snap };
+    setSavedSegments(nextSaved);
+    persistSegmentsToStorage(segments, activeSegment, nextSaved);
+    showToast("הפילוח נשמר");
+  };
+
+  const saveAsNewSegment = () => {
     let n = segments.length + 1;
     let suggested = `פילוח ${n}`;
     while (segments.includes(suggested)) {
@@ -660,47 +959,42 @@ export function TasksView({
     setNamePrompt("segment");
   };
 
-  const segmentViewSyncReady = React.useRef(false);
-  React.useEffect(() => {
-    if (!segmentsHydratedRef.current) return;
-    if (!segmentViewSyncReady.current) {
-      segmentViewSyncReady.current = true;
-      return;
-    }
+  // True when the current view differs from the active segment's saved snapshot.
+  const isDirty = React.useMemo(() => {
     const name = segments[activeSegment];
-    if (!name) return;
-    setSavedSegments((prev) => {
-      const snap = buildSegmentSnapshot(name);
-      const next = { ...prev, [name]: snap };
-      persistSegmentsToStorage(segments, activeSegment, next);
-      return next;
-    });
-  }, [
-    filters,
-    hiddenCols,
-    groupKey,
-    sortKey,
-    sortDir,
-    columnOrder,
-    activeSegment,
-    segments,
-    buildSegmentSnapshot,
-    persistSegmentsToStorage,
-  ]);
+    const saved = name ? savedSegments[name] : undefined;
+    const cur = buildSegmentSnapshot(name ?? "");
+    if (!saved) {
+      // No snapshot yet — dirty if any view state is non-default.
+      return (
+        cur.filters.length > 0 ||
+        cur.hiddenCols.length > 0 ||
+        cur.groupKey !== null ||
+        cur.sortKey !== null ||
+        cur.sortDir !== "asc" ||
+        JSON.stringify(cur.columnOrder) !==
+          JSON.stringify(DEFAULT_COLUMN_ORDER)
+      );
+    }
+    return (
+      JSON.stringify(cur.filters) !== JSON.stringify(saved.filters) ||
+      JSON.stringify(cur.hiddenCols) !== JSON.stringify(saved.hiddenCols) ||
+      cur.groupKey !== saved.groupKey ||
+      cur.sortKey !== saved.sortKey ||
+      cur.sortDir !== saved.sortDir ||
+      JSON.stringify(cur.columnOrder) !== JSON.stringify(saved.columnOrder)
+    );
+  }, [segments, activeSegment, savedSegments, buildSegmentSnapshot]);
 
   const switchToSegment = (index: number) => {
     if (index === activeSegment) return;
-    const outgoingName = segments[activeSegment];
+    // Explicit-save model: unsaved edits on the outgoing segment are discarded
+    // (the user can click "Save Current Segment" first to keep them).
     const incomingName = segments[index];
-    const nextSaved = { ...savedSegments };
-    if (outgoingName) {
-      nextSaved[outgoingName] = buildSegmentSnapshot(outgoingName);
-    }
-    const incomingSeg = incomingName ? nextSaved[incomingName] : undefined;
-    setSavedSegments(nextSaved);
+    const incomingSeg = incomingName ? savedSegments[incomingName] : undefined;
     setActiveSegment(index);
     applySegmentState(incomingSeg);
-    persistSegmentsToStorage(segments, index, nextSaved);
+    persistSegmentsToStorage(segments, index, savedSegments);
   };
 
   const updateFilter = (id: string, patch: Partial<FilterCondition>) => {
@@ -748,15 +1042,22 @@ export function TasksView({
     if (key === "dueDate") return fmtDate(c.dueDate);
     if (key === "reminderAt") return fmtDateTime(c.reminderAt);
     if (key === "createdAt") return fmtDate(c.createdAt);
+    const cf = customFields.find((f) => f.id === key);
+    if (cf) {
+      const v = c.customFields?.[cf.id];
+      if (v === null || v === undefined || v === "") return "";
+      return cf.type === "date" ? fmtDateWithTime(String(v)) : String(v);
+    }
     return String((c as Record<string, unknown>)[key] ?? "");
   };
 
   const matchesFilter = (c: Contact, f: FilterCondition) => {
-    const field = taskValueOf(c, f.column);
-    const v = f.value.trim();
+    const raw = taskValueOf(c, f.column);
+    const field = raw.toLowerCase();
+    const v = f.value.trim().toLowerCase();
     switch (f.op) {
       case "לא ריק":
-        return field.trim().length > 0;
+        return raw.trim().length > 0;
       case "שווה ל":
         return field === v;
       case "מתחיל ב":
@@ -789,13 +1090,11 @@ export function TasksView({
           return false;
         }
       }
-      if (!taskMatchesTextSearch(c, query)) return false;
+      if (!taskMatchesTextSearch(c, query, customFields, fmtDate)) return false;
       return matchesAllFilters(c);
     })
     .sort((a, b) => {
-      // Custom columns have no contact data — field() returns "".
-      const field = (c: Contact, key: string) =>
-        String((c as Record<string, unknown>)[key] ?? "");
+      const field = (c: Contact, key: string) => taskValueOf(c, key);
       if (groupKey) {
         const g = field(a, groupKey).localeCompare(field(b, groupKey), "he");
         if (g !== 0) return g;
@@ -811,7 +1110,7 @@ export function TasksView({
     filtered.length > 0 && filtered.every((c) => selected.has(c.id));
 
   const toggleAll = () => {
-    setSelected((prev) => {
+    setSelected(() => {
       if (allSelected) return new Set();
       return new Set(filtered.map((c) => c.id));
     });
@@ -875,22 +1174,58 @@ export function TasksView({
           })}
         </div>
 
-        <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
-          <SearchIcon size={16} className="shrink-0 text-[var(--color-fg-muted)]" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="חיפוש חופשי..."
-            className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
-          />
-        </label>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleToolbar}
+            aria-expanded={!toolbarCollapsed}
+            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
+            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className={[
+                "transition-transform",
+                toolbarCollapsed ? "" : "rotate-180",
+              ].join(" ")}
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+            <SearchIcon
+              size={16}
+              className="shrink-0 text-[var(--color-fg-muted)]"
+            />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="חיפוש חופשי..."
+              className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
+            />
+          </label>
+        </div>
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — action group on the right (RTL start), Excel I/O on the
-          left (RTL end). */}
-      <div className="flex items-center justify-between gap-4 px-8 py-4">
+      {/* Toolbar — collapses entirely via the toggle next to the search. */}
+      <div
+        className={
+          toolbarCollapsed
+            ? "hidden"
+            : "flex items-center justify-between gap-4 px-8 py-4"
+        }
+      >
         <div className="flex items-center gap-5">
           <button
             type="button"
@@ -913,6 +1248,7 @@ export function TasksView({
             <CheckCircleGlyph />
             <span>מצב בחירה</span>
           </button>
+          <div className="flex items-center gap-5">
           {/* Filter */}
           <ToolbarPopover
             id="filter"
@@ -922,107 +1258,23 @@ export function TasksView({
             label="סינון נתונים"
             width={280}
           >
-            <PanelHeader
-              title="סינון נתונים"
-              action="נקה הכל"
-              onAction={() => setFilters([])}
+            <FilterChainPanel<ColKey>
+              filters={filters}
+              columnOptions={[
+                ...COLUMNS.map((c) => ({
+                  value: c.key as string,
+                  label: c.label,
+                })),
+                ...customFields.map((cf) => ({
+                  value: cf.id,
+                  label: cf.label,
+                })),
+              ]}
+              onAdd={addFilter}
+              onUpdate={updateFilter}
+              onRemove={removeFilter}
+              onClear={() => setFilters([])}
             />
-            <div className="flex flex-col gap-3 p-3">
-              {filters.length === 0 && (
-                <p className="px-1 py-2 text-center text-[13px] text-[var(--color-fg-muted)]">
-                  אין תנאי סינון פעיל
-                </p>
-              )}
-              {filters.map((f, idx) => (
-                <React.Fragment key={f.id}>
-                  {idx > 0 && (
-                    <div className="flex justify-center">
-                      <div className="inline-flex rounded-full bg-[var(--color-bg-soft)] p-0.5">
-                        {(["AND", "OR"] as FilterLogic[]).map((l) => (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() => updateFilter(f.id, { logic: l })}
-                            className={[
-                              "rounded-full px-3 py-1 text-[11px] font-bold transition-colors",
-                              f.logic === l
-                                ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_2px_rgba(15,17,21,0.08)]"
-                                : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-                            ].join(" ")}
-                          >
-                            {l === "AND" ? "וגם" : "או"}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 p-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[12px] font-semibold text-[var(--color-fg-muted)]">
-                        תנאי {idx + 1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removeFilter(f.id)}
-                        aria-label="הסר תנאי"
-                        className="grid h-5 w-5 place-items-center rounded-full text-[#FF2056] transition-colors hover:bg-[#FF2056]/10"
-                      >
-                        <svg
-                          width="11"
-                          height="11"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M18 6 6 18M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <PanelSelect
-                        value={f.column}
-                        onChange={(v) =>
-                          updateFilter(f.id, { column: v as ColKey })
-                        }
-                        options={COLUMNS.map((c) => ({
-                          value: c.key,
-                          label: c.label,
-                        }))}
-                      />
-                      <PanelSelect
-                        value={f.op}
-                        onChange={(v) =>
-                          updateFilter(f.id, { op: v as FilterOp })
-                        }
-                        options={FILTER_OPERATORS.map((o) => ({
-                          value: o,
-                          label: o,
-                        }))}
-                      />
-                      <input
-                        value={f.value}
-                        onChange={(e) =>
-                          updateFilter(f.id, { value: e.target.value })
-                        }
-                        placeholder="ערך לסינון..."
-                        disabled={f.op === "לא ריק"}
-                        className="h-9 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-50"
-                      />
-                    </div>
-                  </div>
-                </React.Fragment>
-              ))}
-              <button
-                type="button"
-                onClick={addFilter}
-                className="h-10 rounded-xl border border-dashed border-[var(--color-border)] text-[13px] font-medium text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
-              >
-                + הוסף תנאי חדש
-              </button>
-            </div>
           </ToolbarPopover>
 
           {/* Sort */}
@@ -1035,21 +1287,15 @@ export function TasksView({
             width={220}
             scrollable
           >
-            <PanelHeader title="בחר עמודה למיון" />
-            <div className="py-1.5">
-              {orderedColumns.map((col) => (
-                <PanelItem
-                  key={col.key}
-                  active={sortKey === col.key}
-                  onClick={() => {
-                    setSortKey((k) => (k === col.key ? null : col.key));
-                    setOpenTool(null);
-                  }}
-                >
-                  {col.label}
-                </PanelItem>
-              ))}
-            </div>
+            <SortPanel
+              columns={orderedColumns.map((c) => ({
+                key: c.key,
+                label: c.label,
+              }))}
+              value={sortKey}
+              onChange={(k) => setSortKey(k as typeof sortKey)}
+              onClose={() => setOpenTool(null)}
+            />
           </ToolbarPopover>
 
           {/* Group */}
@@ -1061,32 +1307,22 @@ export function TasksView({
             label="קיבוץ שורות"
             width={220}
             scrollable
+            active={!!groupKey}
           >
-            <PanelHeader
-              title="קבץ לפי"
-              action={groupKey ? "נקה קיבוץ" : undefined}
-              onAction={() => {
-                setGroupKey(null);
-                setOpenTool(null);
-              }}
+            <GroupPanel
+              options={[
+                ...GROUPABLE.map((key) => {
+                  const col = COLUMNS.find((c) => c.key === key)!;
+                  return { key, label: col.label };
+                }),
+                ...customFields
+                  .filter((cf) => cf.type === "date")
+                  .map((cf) => ({ key: cf.id, label: cf.label })),
+              ]}
+              value={groupKey}
+              onChange={(k) => setGroupKey(k as typeof groupKey)}
+              onClose={() => setOpenTool(null)}
             />
-            <div className="py-1.5">
-              {GROUPABLE.map((key) => {
-                const col = COLUMNS.find((c) => c.key === key)!;
-                return (
-                  <PanelItem
-                    key={key}
-                    active={groupKey === key}
-                    onClick={() => {
-                      setGroupKey((g) => (g === key ? null : key));
-                      setOpenTool(null);
-                    }}
-                  >
-                    {col.label}
-                  </PanelItem>
-                );
-              })}
-            </div>
           </ToolbarPopover>
 
           {/* Hide columns */}
@@ -1096,7 +1332,7 @@ export function TasksView({
             setOpenTool={setOpenTool}
             icon={<HideColumnsGlyph />}
             label="הסתר עמודות"
-            width={240}
+            width={260}
             scrollable
           >
             <PanelHeader
@@ -1104,16 +1340,16 @@ export function TasksView({
               action="הצג הכל"
               onAction={() => setHiddenCols(new Set())}
             />
-            <div className="py-1.5">
-              <DndContext
-                collisionDetection={closestCenter}
-                onDragEnd={handleColumnDragEnd}
-              >
+            <DndContext
+              collisionDetection={closestCenter}
+              onDragEnd={handleColumnDragEnd}
+            >
+              <div className="py-1.5">
                 <SortableContext
-                  items={columnOrder}
+                  items={coreColumnOrder}
                   strategy={verticalListSortingStrategy}
                 >
-                  {columnOrder.map((key) => (
+                  {coreColumnOrder.map((key) => (
                     <SortableColumnRow
                       key={key}
                       colKey={key}
@@ -1123,10 +1359,86 @@ export function TasksView({
                     />
                   ))}
                 </SortableContext>
-              </DndContext>
-            </div>
+              </div>
+
+              <div
+                role="separator"
+                className="border-t border-[var(--color-border-soft)]"
+              />
+
+              <PanelHeader
+                title="שדות מותאמים"
+                action="הוסף עמודה חדשה"
+                actionIcon={<PlusGlyph small />}
+                onAction={() => {
+                  setOpenTool(null);
+                  setAddFieldOpen(true);
+                }}
+              />
+              <div className="py-1.5">
+                {customColumnOrder.length === 0 && (
+                  <p className="px-4 py-2 text-center text-[13px] text-[var(--color-fg-subtle)]">
+                    אין שדות מותאמים
+                  </p>
+                )}
+                <SortableContext
+                  items={customColumnOrder}
+                  strategy={verticalListSortingStrategy}
+                >
+                  {customColumnOrder.map((key) => {
+                    const cf = customFields.find((f) => f.id === key);
+                    if (!cf) return null;
+                    return (
+                      <SortableCustomColumnRow
+                        key={key}
+                        colKey={key}
+                        label={cf.label}
+                        visible={!hiddenCols.has(key)}
+                        onToggle={() => toggleColumn(key)}
+                        onEdit={() => {
+                          setOpenTool(null);
+                          setEditField(cf);
+                        }}
+                        onDelete={() => removeCustomField(key)}
+                      />
+                    );
+                  })}
+                </SortableContext>
+              </div>
+            </DndContext>
           </ToolbarPopover>
+          </div>
         </div>
+        <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={toggleWrap}
+          aria-pressed={wrapText}
+          aria-label="גלישת טקסט"
+          title="גלישת טקסט בעמודות"
+          className={[
+            "grid h-9 w-9 place-items-center rounded-lg transition-colors",
+            wrapText
+              ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+              : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
+          ].join(" ")}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 6h16M4 18h6" />
+            <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
+            <path d="m13 15-2.5 3 2.5 3" />
+          </svg>
+        </button>
         <button
           type="button"
           onClick={() => setExcelOpen(true)}
@@ -1136,95 +1448,22 @@ export function TasksView({
         >
           <UploadGlyph />
         </button>
+        </div>
       </div>
 
       {/* Active filters bar — only when there are filter conditions. */}
-      {filters.length > 0 && (
-        <div className="flex items-center gap-3 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/50 px-8 py-3">
-          <span className="shrink-0 text-[13px] font-medium text-[var(--color-fg-muted)]">
-            סינונים פעילים:
-          </span>
-          <div className="scrollbar-modern -my-1 flex min-w-0 items-center gap-2.5 overflow-x-auto py-2">
-            {filters.map((f, idx) => (
-              <React.Fragment key={f.id}>
-                {idx > 0 && (
-                  <span className="shrink-0 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--color-fg-muted)]">
-                    {f.logic === "AND" ? "וגם" : "או"}
-                  </span>
-                )}
-              <span
-                className="flex shrink-0 items-stretch overflow-hidden rounded-[12px] bg-white text-[13px] shadow-[0px_1px_3px_rgba(0,0,0,0.1),0px_1px_2px_-1px_rgba(0,0,0,0.1)]"
-              >
-                {/* Column — gray segment, rightmost (RTL start). */}
-                <span className="flex items-center bg-[#EBEEF3] px-4 py-2 font-bold text-[var(--color-fg-muted)]">
-                  {labelOf(f.column)}
-                </span>
-                {/* Operator + value, on white. */}
-                <span className="flex items-center gap-1 px-3">
-                  <span className="font-bold text-[var(--color-fg)]">
-                    {f.op}
-                  </span>
-                  {f.op !== "לא ריק" && (
-                    <span className="font-bold text-[var(--color-primary-strong)]">
-                      &quot;{f.value || "..."}&quot;
-                    </span>
-                  )}
-                </span>
-                {/* × close — leftmost (RTL end). */}
-                <button
-                  type="button"
-                  onClick={() => removeFilter(f.id)}
-                  aria-label="הסר סינון"
-                  className="flex items-center pl-3 pr-1 text-[var(--color-fg-subtle)] transition-colors hover:text-[var(--color-fg)]"
-                >
-                  <svg
-                    width="11"
-                    height="11"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M18 6 6 18M6 6l12 12" />
-                  </svg>
-                </button>
-              </span>
-              </React.Fragment>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={saveCurrentSegment}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-[12px] border border-dashed border-[var(--color-primary)] bg-white px-3.5 py-1.5 text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
-          >
-            <span>שמור כסגמנט</span>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 17v5" />
-              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilters([])}
-            className="shrink-0 text-[13px] font-medium text-[var(--color-primary-strong)] hover:underline"
-          >
-            נקה הכל
-          </button>
-        </div>
-      )}
+      <ActiveFiltersBar<ColKey>
+        filters={filters}
+        labelOf={(k) => labelOf(k as string)}
+        onRemove={removeFilter}
+        onClear={() => setFilters([])}
+        onSave={saveCurrentSegment}
+        onSaveAs={saveAsNewSegment}
+        saveDisabled={!isDirty}
+        saveTitle={
+          isDirty ? "שמור שינויים לפילוח הנוכחי" : "אין שינויים לשמור"
+        }
+      />
 
       {/* Table */}
       <div
@@ -1232,7 +1471,26 @@ export function TasksView({
         onScroll={handleScroll}
         className="scrollbar-modern flex-1 overflow-auto border-t border-[var(--color-border-soft)]"
       >
-        <table className="w-full border-collapse text-right">
+        <table
+          ref={tableRef}
+          className={[
+            "cv-grid border-collapse text-right",
+            wrapText ? "cv-grid--wrap" : "",
+          ].join(" ")}
+          style={{
+            width:
+              (selectionMode ? 48 : 0) +
+              48 +
+              visibleColumns.reduce((sum, c) => sum + widthOf(c.key), 0),
+          }}
+        >
+          <colgroup>
+            {selectionMode && <col style={{ width: 48 }} />}
+            <col style={{ width: 48 }} />
+            {visibleColumns.map((col) => (
+              <col key={col.key} style={{ width: widthOf(col.key) }} />
+            ))}
+          </colgroup>
           <thead className="sticky top-0 z-10 bg-[var(--color-bg-soft)]">
             <tr className="text-[13px] font-semibold text-[var(--color-fg)]">
               {selectionMode && (
@@ -1248,13 +1506,13 @@ export function TasksView({
               {visibleColumns.map((col) => {
                 const sorted = sortKey === col.key;
                 return (
-                  <Th key={col.key}>
+                  <Th key={col.key} colKey={col.key} className="relative">
                     <button
                       type="button"
                       onClick={() => cycleSort(col.key)}
                       className="group/th flex w-full items-center justify-between gap-2"
                     >
-                      <span>{col.label}</span>
+                      <span className="min-w-0 truncate">{col.label}</span>
                       <span
                         aria-hidden="true"
                         className={[
@@ -1267,6 +1525,15 @@ export function TasksView({
                         <SortArrowsGlyph dir={sorted ? sortDir : null} />
                       </span>
                     </button>
+                    <span
+                      className="cv-col-resizer"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={`שנה רוחב עמודה ${col.label}`}
+                      title="גרור לשינוי רוחב · לחיצה כפולה להתאמה אוטומטית"
+                      onPointerDown={(e) => startColResize(col.key, e)}
+                      onDoubleClick={() => autoFitColumn(col.key)}
+                    />
                   </Th>
                 );
               })}
@@ -1283,6 +1550,9 @@ export function TasksView({
                   <tr
                     key={c.id}
                     onClick={(e) => {
+                      // Selection mode: clicking the row (outside a control)
+                      // toggles selection. Otherwise the row does nothing — the
+                      // title opens the drawer and other cells edit inline.
                       if (
                         (e.target as HTMLElement).closest(
                           "button, a, input, select, label, [role='menu']",
@@ -1290,14 +1560,11 @@ export function TasksView({
                       ) {
                         return;
                       }
-                      if (selectionMode) {
-                        toggleOne(c.id);
-                        return;
-                      }
-                      setOpenContact(c);
+                      if (selectionMode) toggleOne(c.id);
                     }}
                     className={[
-                      "cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60",
+                      "text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60",
+                      selectionMode ? "cursor-pointer" : "",
                       isSelected ? "bg-[var(--color-primary-bg)]/40" : "",
                     ].join(" ")}
                   >
@@ -1318,7 +1585,21 @@ export function TasksView({
                         key={col.key}
                         colKey={col.key}
                         contact={c}
+                        customFields={customFields}
+                        linkableContacts={linkableContacts}
+                        selectionMode={selectionMode}
+                        editing={
+                          editingCell?.id === c.id && editingCell?.col === col.key
+                        }
                         onStatusChange={(s) => setContactStatus(c.id, s)}
+                        onPriorityChange={(p) =>
+                          editContact(c.id, { priority: p }, { silent: true })
+                        }
+                        onOpenDrawer={() => setOpenContact(c)}
+                        onEditStart={() => cellEdit.start(c, col.key)}
+                        onEditCommit={(raw) => cellEdit.commit(c, col.key, raw)}
+                        onEditCancel={cellEdit.cancel}
+                        query={query}
                       />
                     ))}
                   </tr>
@@ -1328,8 +1609,7 @@ export function TasksView({
               if (groupKey) {
                 const groups = new Map<string, Contact[]>();
                 for (const c of filtered) {
-                  const k =
-                    String((c as Record<string, unknown>)[groupKey] ?? "") || "—";
+                  const k = taskValueOf(c, groupKey) || "—";
                   const arr = groups.get(k) ?? [];
                   arr.push(c);
                   groups.set(k, arr);
@@ -1401,53 +1681,94 @@ export function TasksView({
 
       {/* Bottom segmentation tab strip */}
       <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
-        {segments.map((seg, i) => {
-          const active = i === activeSegment;
-          const editing = editingSegment === i;
-          return (
-            <div
-              key={i}
-              onClick={() => !editing && switchToSegment(i)}
-              onDoubleClick={() => startRenameSegment(i)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setSegMenu({ x: e.clientX, y: e.clientY, index: i });
-              }}
-              className={[
-                "flex cursor-pointer items-center border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
-                active
-                  ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
-                  : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-              ].join(" ")}
-            >
-              {editing ? (
-                <input
-                  autoFocus
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  onBlur={commitRenameSegment}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") commitRenameSegment();
-                    if (e.key === "Escape") setEditingSegment(null);
-                  }}
-                  className="w-[120px] rounded-md bg-transparent text-center outline-none ring-1 ring-[var(--color-primary)]"
-                />
-              ) : (
-                seg
-              )}
-            </div>
-          );
-        })}
-        {/* Add-segment button. */}
+        {/* Collapse/expand the entire segments row. */}
         <button
           type="button"
-          onClick={addSegment}
-          aria-label="הוסף פילוח"
-          className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+          onClick={toggleSegments}
+          aria-label={segmentsCollapsed ? "הצג פילוחים" : "הסתר פילוחים"}
+          aria-expanded={!segmentsCollapsed}
+          title={segmentsCollapsed ? "הצג פילוחים" : "הסתר פילוחים"}
+          className="grid w-10 shrink-0 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
         >
-          <PlusGlyph />
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className={[
+              "transition-transform",
+              segmentsCollapsed ? "-rotate-90" : "",
+            ].join(" ")}
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
         </button>
+        {!segmentsCollapsed && (
+          <>
+            {segments.map((seg, i) => {
+              const active = i === activeSegment;
+              const editing = editingSegment === i;
+              const showDirty = active && isDirty;
+              return (
+                <div
+                  key={i}
+                  onClick={() => !editing && switchToSegment(i)}
+                  onDoubleClick={() => startRenameSegment(i)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSegMenu({ x: e.clientX, y: e.clientY, index: i });
+                  }}
+                  className={[
+                    "flex cursor-pointer items-center gap-2 border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
+                    active
+                      ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
+                      : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  {editing ? (
+                    <input
+                      autoFocus
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      onBlur={commitRenameSegment}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitRenameSegment();
+                        if (e.key === "Escape") setEditingSegment(null);
+                      }}
+                      className="w-[120px] rounded-md bg-transparent text-center outline-none ring-1 ring-[var(--color-primary)]"
+                    />
+                  ) : (
+                    <>
+                      <span>{seg}</span>
+                      {showDirty && (
+                        <span
+                          aria-label="שינויים שלא נשמרו"
+                          title="שינויים שלא נשמרו"
+                          className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--color-primary)]"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            {/* Add-segment button. */}
+            <button
+              type="button"
+              onClick={addSegment}
+              aria-label="הוסף פילוח"
+              className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+            >
+              <PlusGlyph />
+            </button>
+          </>
+        )}
       </div>
 
       {/* Segmentation tab right-click context menu. */}
@@ -1512,26 +1833,44 @@ export function TasksView({
         )}
 
       {excelOpen && (
-        <ExcelDialog
-          contacts={contacts}
-          columns={DEFAULT_COLUMN_ORDER.map((key) => ({
+        <ExcelImportExportDialog
+          items={contacts}
+          columns={columnOrder.map((key) => ({
             key,
             label: labelOf(key),
           }))}
           getCellValue={taskValueOf}
+          fileName="tasks.csv"
+          subtitle="ייבוא או ייצוא של רשימת המשימות"
           onClose={() => setExcelOpen(false)}
         />
       )}
 
       {newContactOpen && (
-        <NewContactDialog
+        <TaskFormDialog
           linkableContacts={linkableContacts}
           linkableTasks={contacts}
+          customFields={customFields}
           onClose={() => setNewContactOpen(false)}
           onSave={(c) => {
             addContact(c);
             setNewContactOpen(false);
           }}
+        />
+      )}
+
+      {(addFieldOpen || editField) && (
+        <AddCustomFieldDialog
+          initial={editField ?? undefined}
+          onClose={() => {
+            setAddFieldOpen(false);
+            setEditField(null);
+          }}
+          onSave={(label, type) =>
+            editField
+              ? updateCustomField(editField.id, label, type)
+              : addCustomField(label, type)
+          }
         />
       )}
 
@@ -1542,14 +1881,14 @@ export function TasksView({
           allTasks={contacts}
           currentUser={currentUser}
           undoRef={undoRef}
-          onSuccessToast={setToast}
+          onSuccessToast={showToast}
           onClose={() => setOpenContact(null)}
           onDelete={() => {
             deleteContactsById([openContact.id]);
             setOpenContact(null);
-            setToast("הפעולה בוצעה בהצלחה");
+            showToast("הפעולה בוצעה בהצלחה", true);
           }}
-          onSave={(patch) => editContact(openContact.id, patch)}
+          onSave={(patch) => editContact(openContact.id, patch, { silent: true })}
         />
       )}
 
@@ -1753,17 +2092,19 @@ export function TasksView({
             {/* Push the undo + close to the left edge. */}
             <div className="flex-1" />
 
-            <button
-              type="button"
-              onClick={() => {
-                undoRef.current?.();
-                undoRef.current = null;
-                setToast(null);
-              }}
-              className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
-            >
-              ביטל הפעולה
-            </button>
+            {toastUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  undoRef.current?.();
+                  undoRef.current = null;
+                  setToast(null);
+                }}
+                className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
+              >
+                ביטל הפעולה
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setToast(null)}
@@ -1837,275 +2178,74 @@ export function TasksView({
   );
 }
 
-function ExcelDialog({
-  contacts,
-  columns,
-  getCellValue,
-  onClose,
-}: {
-  contacts: Contact[];
-  columns: { key: string; label: string }[];
-  getCellValue: (c: Contact, key: string) => string;
-  onClose: () => void;
-}) {
-  const [tab, setTab] = React.useState<"import" | "export">("export");
-  const [fileName, setFileName] = React.useState<string | null>(null);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const exportCsv = () => {
-    const esc = (v: string) =>
-      /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-    const header = columns.map((c) => esc(c.label)).join(",");
-    const rows = contacts.map((c) =>
-      columns.map((col) => esc(getCellValue(c, col.key))).join(","),
-    );
-    // BOM so Excel reads Hebrew/UTF-8 correctly.
-    const csv = "﻿" + [header, ...rows].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "tasks.csv";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const tabClass = (active: boolean) =>
-    [
-      "flex-1 rounded-xl py-2.5 text-[14px] font-semibold transition-colors",
-      active
-        ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
-        : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-    ].join(" ");
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="ניהול נתוני אקסל"
-      onClick={onClose}
-      className="dialog-anim-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
-    >
-      <div
-        dir="rtl"
-        onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
-      >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4 p-6">
-          <div>
-            <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
-              ניהול נתוני אקסל
-            </h2>
-            <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
-              ייבוא או ייצוא של רשימת המשימות
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="סגור"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-
-        <div className="h-px bg-[var(--color-border-soft)]" />
-
-        <div className="p-6">
-          {/* Tabs — import on the right (RTL start), export on the left. */}
-          <div className="flex gap-1 rounded-2xl bg-[var(--color-bg-soft)] p-1">
-            <button
-              type="button"
-              onClick={() => setTab("import")}
-              className={tabClass(tab === "import")}
-            >
-              העלאת קובץ
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("export")}
-              className={tabClass(tab === "export")}
-            >
-              ייצוא נתונים
-            </button>
-          </div>
-
-          {/* Content */}
-          <div className="mt-5 flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--color-border)] px-6 py-10 text-center">
-            <img
-              src={
-                tab === "export"
-                  ? "/assets/export.svg"
-                  : "/assets/import.svg"
-              }
-              alt=""
-              width={120}
-              height={98}
-              className="select-none"
-              draggable={false}
-            />
-            {tab === "export" ? (
-              <>
-                <p className="text-[18px] font-bold text-[var(--color-fg)]">
-                  ייצוא [נתוני הטבלה של העמוד] לקובץ Excel / CSV
-                </p>
-                <p className="text-[14px] text-[var(--color-fg-muted)]">
-                  ייצוא של כל הנתונים הקיימים במערכת לקובץ אקסל מסודר.
-                </p>
-                <button
-                  type="button"
-                  onClick={exportCsv}
-                  className="mt-2 inline-flex h-12 items-center gap-2 rounded-full bg-[var(--color-fg)] px-6 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <path d="M7 10l5 5 5-5" />
-                    <path d="M12 15V3" />
-                  </svg>
-                  <span>הורדת הנתונים לאקסל</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <p className="text-[18px] font-bold text-[var(--color-fg)]">
-                  לחץ להעלאת קובץ Excel / CSV
-                </p>
-                <p className="text-[14px] text-[var(--color-fg-muted)]">
-                  גרור את הקובץ לכאן כדי לייבא את כל הלקוחות והלידים
-                </p>
-                <input
-                  ref={inputRef}
-                  type="file"
-                  accept=".csv,.xlsx,.xls"
-                  className="hidden"
-                  onChange={(e) =>
-                    setFileName(e.target.files?.[0]?.name ?? null)
-                  }
-                />
-                <button
-                  type="button"
-                  onClick={() => inputRef.current?.click()}
-                  className="mt-2 h-11 rounded-full border border-[var(--color-border)] bg-white px-6 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-                >
-                  עיון במחשב
-                </button>
-                {fileName && (
-                  <p className="text-[12px] text-[var(--color-fg-muted)]">
-                    נבחר: {fileName}
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// Hoisted to module scope: defining these inside NewContactDialog made them
-// fresh component identities on every keystroke, so React remounted each
-// <input> and focus was lost after one character.
-const NC_INPUT_CLS =
-  "h-11 w-full rounded-xl bg-[var(--color-bg-soft)] px-4 text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-1 focus:ring-[var(--color-primary)]";
-
-function Field({
-  label,
-  required,
-  children,
-}: {
-  label: string;
-  required?: boolean;
-  children: React.ReactNode;
-}) {
-  return (
-    <div>
-      <label className="mb-2 block text-right text-[13px] font-medium text-[var(--color-fg)]">
-        {label}
-        {required && <span className="text-[#FF2056]"> *</span>}
-      </label>
-      {children}
-    </div>
-  );
-}
-
-function SectionTitle({ children }: { children: React.ReactNode }) {
-  return (
-    <h3 className="mb-4 text-[16px] font-bold text-[var(--color-fg)]">
-      {children}
-    </h3>
-  );
-}
-
-
-function NewContactDialog({
+/**
+ * The full task creation/edit dialog — same modal used by the Tasks Board,
+ * the contact drawer's "New task" quick-action, and (eventually) the Pipeline
+ * page, so the create flow stays consistent everywhere a task can be born.
+ */
+export function TaskFormDialog({
   onClose,
   onSave,
   initial,
+  defaults,
   linkableContacts = [],
   linkableTasks = [],
+  customFields = [],
 }: {
   onClose: () => void;
   onSave: (c: ContactInput) => void;
   initial?: Contact;
+  /**
+   * Field pre-fills for a NEW task (does NOT flip the dialog to edit mode).
+   * Used when a creation entry-point already knows some context — e.g. opening
+   * the dialog from a contact pre-fills the linked-contact fields.
+   */
+  defaults?: Partial<ContactInput>;
   linkableContacts?: CrmContact[];
   linkableTasks?: Task[];
+  customFields?: CustomFieldDef[];
 }) {
   const isEdit = !!initial;
-  const [title, setTitle] = React.useState(initial?.title ?? "");
-  const [description, setDescription] = React.useState(
-    initial?.description ?? "",
+  const [customValues, setCustomValues] = React.useState<
+    Record<string, CustomFieldValue>
+  >(initial?.customFields ?? defaults?.customFields ?? {});
+  const [title, setTitle] = React.useState(
+    initial?.title ?? defaults?.title ?? "",
   );
-  const [dueDate, setDueDate] = React.useState(initial?.dueDate ?? "");
-  const [assignee, setAssignee] = React.useState(initial?.assignee ?? "");
+  const [description, setDescription] = React.useState(
+    initial?.description ?? defaults?.description ?? "",
+  );
+  const [dueDate, setDueDate] = React.useState(
+    initial?.dueDate ?? defaults?.dueDate ?? "",
+  );
+  const [assignee, setAssignee] = React.useState(
+    initial?.assignee ?? defaults?.assignee ?? "",
+  );
   const [entityType, setEntityType] = React.useState<LinkedEntityType>(
-    initial?.linkedEntityType ?? "",
+    initial?.linkedEntityType ?? defaults?.linkedEntityType ?? "",
   );
   const [linkedContactId, setLinkedContactId] = React.useState(
-    initial?.linkedContactId ?? "",
+    initial?.linkedContactId ?? defaults?.linkedContactId ?? "",
   );
   const [linkedEntity, setLinkedEntity] = React.useState(
-    initial?.linkedEntity ?? "",
+    initial?.linkedEntity ?? defaults?.linkedEntity ?? "",
   );
   const [priority, setPriority] = React.useState<TaskPriority>(
     initial?.priority ?? "גבוהה",
   );
   const [status] = React.useState<ContactStatus>(initial?.status ?? "פתוח");
-  const [reminderTime, setReminderTime] = React.useState("09:00");
   const dateTriggerRef = React.useRef<HTMLButtonElement>(null);
   const [datePickerOpen, setDatePickerOpen] = React.useState(false);
   const [dateAnchor, setDateAnchor] = React.useState<DOMRect | null>(null);
+  // Reminder is a date+time; held as a local "yyyy-mm-ddThh:mm" string.
+  const [reminder, setReminder] = React.useState(
+    isoToLocalInput(initial?.reminderAt ?? null),
+  );
+  const reminderTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const [reminderPickerOpen, setReminderPickerOpen] = React.useState(false);
+  const [reminderAnchor, setReminderAnchor] = React.useState<DOMRect | null>(
+    null,
+  );
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2126,7 +2266,7 @@ function NewContactDialog({
       title: title.trim(),
       description: description.trim(),
       dueDate: dueDate || null,
-      reminderAt: initial?.reminderAt ?? null,
+      reminderAt: reminder ? new Date(reminder).toISOString() : null,
       priority,
       status,
       assignee: assignee.trim(),
@@ -2137,6 +2277,7 @@ function NewContactDialog({
       linkedContactId:
         entityType === "contact" ? linkedContactId || null : null,
       linkedEntityType: entityType,
+      customFields: customValues,
     });
   };
 
@@ -2247,7 +2388,7 @@ function NewContactDialog({
                       : "text-[var(--color-fg-subtle)]",
                   ].join(" ")}
                 >
-                  {dueDate ? fmtDate(dueDate) : "שנה / חודש / יום"}
+                  {dueDate ? fmtDateWithTime(dueDate) : "שנה / חודש / יום"}
                 </span>
                 <span
                   aria-hidden="true"
@@ -2270,14 +2411,57 @@ function NewContactDialog({
               </button>
               {datePickerOpen && (
                 <DatePicker
-                  value={dueDate || null}
-                  time={reminderTime}
+                  value={(dueDate ?? "").split("T")[0] || null}
+                  time={((dueDate ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+                  initialWithTime={(dueDate ?? "").includes("T")}
                   anchorRect={dateAnchor}
-                  onChange={(d, t) => {
-                    if (d !== null) setDueDate(d);
-                    if (t) setReminderTime(t);
-                  }}
+                  onChange={(d, t) =>
+                    setDueDate(d ? (t ? `${d}T${t}` : d) : "")
+                  }
                   onClose={() => setDatePickerOpen(false)}
+                />
+              )}
+            </NTField>
+
+            <NTField label="תזכורת">
+              <button
+                ref={reminderTriggerRef}
+                type="button"
+                onClick={() => {
+                  setReminderAnchor(
+                    reminderTriggerRef.current?.getBoundingClientRect() ?? null,
+                  );
+                  setReminderPickerOpen(true);
+                }}
+                className="flex h-11 w-full items-center justify-between rounded-xl bg-[var(--color-bg-soft)] px-2 text-[14px] transition-colors"
+              >
+                <span
+                  className={[
+                    "px-2",
+                    reminder
+                      ? "text-[var(--color-fg)]"
+                      : "text-[var(--color-fg-subtle)]",
+                  ].join(" ")}
+                >
+                  {reminder ? fmtDateWithTime(reminder) : "ללא תזכורת"}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="grid h-8 w-8 place-items-center rounded-lg border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)]"
+                >
+                  <BellGlyph />
+                </span>
+              </button>
+              {reminderPickerOpen && (
+                <DatePicker
+                  value={(reminder ?? "").split("T")[0] || null}
+                  time={((reminder ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+                  initialWithTime={(reminder ?? "").includes("T")}
+                  anchorRect={reminderAnchor}
+                  onChange={(d, t) =>
+                    setReminder(d ? (t ? `${d}T${t}` : d) : "")
+                  }
+                  onClose={() => setReminderPickerOpen(false)}
                 />
               )}
             </NTField>
@@ -2336,6 +2520,28 @@ function NewContactDialog({
               />
             </NTField>
           </div>
+
+          {customFields.length > 0 && (
+            <div className="space-y-4 border-t border-[var(--color-border-soft)] pt-5">
+              <h3 className="text-[13px] font-bold text-[var(--color-fg)]">
+                שדות מותאמים
+              </h3>
+              <div className="grid grid-cols-2 gap-4">
+                {customFields.map((cf) => (
+                  <NTField key={cf.id} label={cf.label}>
+                    <CustomFieldDialogRow
+                      field={cf}
+                      value={customValues[cf.id] ?? null}
+                      fieldCls={fieldCls}
+                      onChange={(v) =>
+                        setCustomValues((prev) => ({ ...prev, [cf.id]: v }))
+                      }
+                    />
+                  </NTField>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer — both buttons grouped on the LEFT (RTL end); within the
@@ -2394,140 +2600,92 @@ function NTField({
   );
 }
 
-
-function DrawerSection({
-  title,
-  count,
-  icon,
-  iconBg,
-  defaultOpen = true,
-  children,
+/** A single custom-column input inside the create/edit task dialog. */
+function CustomFieldDialogRow({
+  field,
+  value,
+  fieldCls,
+  onChange,
 }: {
-  title: string;
-  count?: number;
-  icon: React.ReactNode;
-  iconBg: string;
-  defaultOpen?: boolean;
-  children: React.ReactNode;
+  field: CustomFieldDef;
+  value: CustomFieldValue;
+  fieldCls: string;
+  onChange: (value: CustomFieldValue) => void;
 }) {
-  const [open, setOpen] = React.useState(defaultOpen);
-  return (
-    <div className="overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3.5"
-      >
-        <span className="flex items-center gap-2.5">
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = React.useState(false);
+  const [anchor, setAnchor] = React.useState<DOMRect | null>(null);
+
+  if (field.type === "date") {
+    const str = value == null ? "" : String(value);
+    const [datePart, timePart] = str.split("T");
+    return (
+      <>
+        <button
+          ref={triggerRef}
+          type="button"
+          onClick={() => {
+            setAnchor(triggerRef.current?.getBoundingClientRect() ?? null);
+            setOpen(true);
+          }}
+          className="flex h-11 w-full items-center justify-between rounded-xl bg-[var(--color-bg-soft)] px-2 text-[14px] transition-colors"
+        >
+          <span
+            className={[
+              "px-2",
+              str ? "text-[var(--color-fg)]" : "text-[var(--color-fg-subtle)]",
+            ].join(" ")}
+          >
+            {str ? fmtDateWithTime(str) : "שנה / חודש / יום"}
+          </span>
           <span
             aria-hidden="true"
-            className="grid h-8 w-8 place-items-center rounded-xl"
-            style={{ backgroundColor: iconBg }}
+            className="grid h-8 w-8 place-items-center rounded-lg border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)]"
           >
-            {icon}
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="3" y="5" width="18" height="16" rx="2.5" />
+              <path d="M3 10h18M8 3v4M16 3v4" />
+            </svg>
           </span>
-          <span className="text-[15px] font-bold text-[var(--color-fg)]">
-            {title}
-            {count !== undefined && ` (${count})`}
-          </span>
-        </span>
-        <svg
-          width="16"
-          height="16"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-          className="text-[var(--color-fg-muted)] transition-transform"
-          style={{ transform: open ? "rotate(180deg)" : undefined }}
-        >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-      </button>
-      {open && (
-        <div className="border-t border-[var(--color-border-soft)] p-4">
-          {children}
-        </div>
-      )}
-    </div>
-  );
-}
+        </button>
+        {open && (
+          <DatePicker
+            value={datePart || null}
+            time={(timePart ?? "09:00").slice(0, 5)}
+            initialWithTime={!!timePart}
+            anchorRect={anchor}
+            onChange={(d, t) => onChange(d ? (t ? `${d}T${t}` : d) : "")}
+            onClose={() => setOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
 
-function DrawerItemCard({
-  title,
-  subtitle,
-  action = "expand",
-}: {
-  title: string;
-  subtitle: string;
-  action?: "expand" | "edit";
-}) {
-  const boxCls =
-    "grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-[var(--color-border-soft)] text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)]";
+  const isNumber = field.type === "number";
   return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border-soft)] px-4 py-3">
-      <div className="min-w-0 flex-1 text-right">
-        <p className="truncate text-[14px] font-bold text-[var(--color-primary-strong)]">
-          {title}
-        </p>
-        <p className="mt-0.5 truncate text-[13px] text-[var(--color-fg-muted)]">
-          {subtitle}
-        </p>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <span className={boxCls} aria-hidden="true">
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M21 12a9 9 0 1 1-6.2-8.5" />
-            <path d="M21 3v6h-6" />
-          </svg>
-        </span>
-        <span className={boxCls} aria-hidden="true">
-          {action === "edit" ? (
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M12 20h9" />
-              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
-            </svg>
-          ) : (
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          )}
-        </span>
-      </div>
-    </div>
+    <input
+      className={fieldCls}
+      type={isNumber ? "number" : "text"}
+      inputMode={isNumber ? "decimal" : undefined}
+      value={value == null ? "" : String(value)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        onChange(raw === "" ? null : isNumber ? Number(raw) : raw);
+      }}
+      placeholder={field.label}
+    />
   );
 }
-
 
 function ContactDrawer({
   contact: task,
@@ -2545,7 +2703,7 @@ function ContactDrawer({
   allTasks?: Task[];
   currentUser?: string;
   undoRef: React.MutableRefObject<(() => void) | null>;
-  onSuccessToast: (msg: string) => void;
+  onSuccessToast: (msg: string, undoable?: boolean) => void;
   onClose: () => void;
   onDelete: () => void;
   onSave: (patch: ContactInput) => void;
@@ -2566,6 +2724,12 @@ function ContactDrawer({
   const [duePickerOpen, setDuePickerOpen] = React.useState(false);
   const [dueAnchor, setDueAnchor] = React.useState<DOMRect | null>(null);
   const dueTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const [reminderPickerOpen, setReminderPickerOpen] = React.useState(false);
+  const [reminderAnchor, setReminderAnchor] = React.useState<DOMRect | null>(
+    null,
+  );
+  const reminderTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const [detailsCollapsed, setDetailsCollapsed] = React.useState(false);
   const [assigneeOpen, setAssigneeOpen] = React.useState(false);
   const assigneeRef = React.useRef<HTMLDivElement>(null);
 
@@ -2582,6 +2746,27 @@ function ContactDrawer({
 
   const save = (patch: Partial<ContactInput>) =>
     onSave({ ...patchOf(task), ...patch });
+
+  // Title / description are free-text. We keep a local draft and only commit
+  // on blur (or Enter for the title) so typing doesn't hit the DB per keystroke.
+  const [titleDraft, setTitleDraft] = React.useState(task.title);
+  const [descDraft, setDescDraft] = React.useState(task.description);
+  // Re-seed the draft when a *different* task is opened in the same drawer
+  // instance (id change), so we don't show the previous task's text.
+  const lastTaskIdRef = React.useRef(task.id);
+  if (lastTaskIdRef.current !== task.id) {
+    lastTaskIdRef.current = task.id;
+    setTitleDraft(task.title);
+    setDescDraft(task.description);
+  }
+  const commitTitle = () => {
+    const v = titleDraft.trim();
+    if (v && v !== task.title) save({ title: v });
+    else if (!v) setTitleDraft(task.title); // empty → revert visually
+  };
+  const commitDescription = () => {
+    if (descDraft !== task.description) save({ description: descDraft });
+  };
 
   const mentionOptions = React.useMemo(
     () => buildTaskMentionOptions(linkableContacts, allTasks),
@@ -2673,7 +2858,7 @@ function ContactDrawer({
     (activity: TaskActivity) => {
       setActs((p) => (p ? p.filter((a) => a.id !== activity.id) : p));
       setConfirmDeleteActId(null);
-      onSuccessToast("הפעולה בוצעה בהצלחה");
+      onSuccessToast("הפעולה בוצעה בהצלחה", true);
 
       if (pendingActivityDeleteRef.current) {
         clearTimeout(pendingActivityDeleteRef.current);
@@ -2720,7 +2905,6 @@ function ContactDrawer({
     setDraft((d) => `${d}${d ? "\n" : ""}📎 ${names}\n`);
   };
 
-  const sc = STATUS_CONFIG[task.status];
   const shortId = task.id.startsWith("tmp_") ? "—" : task.id.slice(0, 4);
 
   const tomorrowISO = () => {
@@ -2752,28 +2936,26 @@ function ContactDrawer({
                 </span>
                 <div className="min-w-0 flex-1 text-right">
                   <input
-                    value={task.title}
-                    onChange={(e) => save({ title: e.target.value })}
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={commitTitle}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      } else if (e.key === "Escape") {
+                        setTitleDraft(task.title);
+                        e.currentTarget.blur();
+                      }
+                    }}
                     className="w-full truncate border-0 bg-transparent p-0 text-[19px] font-bold text-[var(--color-fg)] outline-none focus:ring-0"
                     aria-label="כותרת משימה"
                   />
                   <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-fg-muted)]">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const idx = STATUS_MENU.findIndex(
-                          (s) => s.value === task.status,
-                        );
-                        const next =
-                          STATUS_MENU[(idx + 1) % STATUS_MENU.length].value;
-                        save({ status: next });
-                      }}
-                      className="rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-opacity hover:opacity-90"
-                      style={{ backgroundColor: sc.bg, color: sc.fg }}
-                      aria-label="סטטוס משימה"
-                    >
-                      {task.status}
-                    </button>
+                    <StatusCell
+                      status={task.status}
+                      onChange={(s) => save({ status: s })}
+                    />
                     <span className="text-[var(--color-fg-subtle)]">|</span>
                     <span className="text-[11px]">ID-{shortId}</span>
                     <span className="text-[var(--color-fg-subtle)]">|</span>
@@ -2867,19 +3049,56 @@ function ContactDrawer({
             </div>
           </div>
 
-          {/* Body */}
-          <div className="scrollbar-modern flex-1 space-y-4 overflow-y-auto p-4">
+          {/* Body — fixed frame; only the activity feed inside scrolls. */}
+          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4">
+            <div className="shrink-0 space-y-4">
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-              <h3 className="flex items-center justify-start gap-2 text-[15px] font-bold text-[var(--color-fg)]">
-                <TagGlyph />
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-2 text-[15px] font-bold text-[var(--color-fg)]">
+                  <TagGlyph />
+                  פרטים
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setDetailsCollapsed((c) => !c)}
+                  aria-expanded={!detailsCollapsed}
+                  aria-label={detailsCollapsed ? "הרחב פרטים" : "צמצם פרטים"}
+                  className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+                >
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                    className={[
+                      "transition-transform",
+                      detailsCollapsed ? "-rotate-90" : "",
+                    ].join(" ")}
+                  >
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+              </div>
+              {!detailsCollapsed && (
+              <>
+              <span className="mt-3 flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-[#8E9AAF]">
+                <span className="text-[#B8C4D4]">
+                  <TagGlyph />
+                </span>
                 תיאור
-              </h3>
+              </span>
               <textarea
-                value={task.description}
-                onChange={(e) => save({ description: e.target.value })}
+                value={descDraft}
+                onChange={(e) => setDescDraft(e.target.value)}
+                onBlur={commitDescription}
                 rows={3}
                 placeholder="הוסף תיאור…"
-                className="mt-2.5 w-full resize-none border-0 bg-transparent p-0 text-right text-[14px] leading-[1.65] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-0"
+                className="mt-1.5 w-full resize-none border-0 bg-transparent p-0 text-right text-[14px] leading-[1.65] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-0"
               />
 
               <div className="mt-5 grid grid-cols-2 gap-x-10 gap-y-7 border-t border-[var(--color-border-soft)] pt-5">
@@ -2899,7 +3118,7 @@ function ContactDrawer({
                       }}
                       className="font-bold text-[var(--color-fg)] hover:underline"
                     >
-                      {task.dueDate ? fmtDate(task.dueDate) : "—"}
+                      {task.dueDate ? fmtDateWithTime(task.dueDate) : "—"}
                     </button>
                   }
                 />
@@ -2974,57 +3193,72 @@ function ContactDrawer({
                   icon={<BellGlyph />}
                   label="תזכורת"
                   value={
-                    <span
+                    <button
+                      ref={reminderTriggerRef}
+                      type="button"
+                      onClick={() => {
+                        setReminderAnchor(
+                          reminderTriggerRef.current?.getBoundingClientRect() ??
+                            null,
+                        );
+                        setReminderPickerOpen(true);
+                      }}
+                      dir="ltr"
                       className={
                         task.reminderAt
-                          ? "font-bold text-[var(--color-fg)]"
-                          : "font-medium text-[var(--color-fg-subtle)]"
+                          ? "font-bold text-[var(--color-fg)] hover:underline"
+                          : "font-medium text-[var(--color-fg-subtle)] hover:underline"
                       }
-                      dir="ltr"
                     >
                       {task.reminderAt ? fmtDateTime(task.reminderAt) : "—"}
-                    </span>
+                    </button>
                   }
                 />
                 <TaskDrawerMeta
                   icon={<InfoGlyph />}
                   label="דחיפות"
                   value={
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const idx = PRIORITIES.indexOf(task.priority);
-                        save({
-                          priority: PRIORITIES[(idx + 1) % PRIORITIES.length],
-                        });
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
-                      style={{
-                        backgroundColor: PRIORITY_CONFIG[task.priority].bg,
-                        color: PRIORITY_CONFIG[task.priority].fg,
-                      }}
-                    >
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{
-                          backgroundColor: PRIORITY_CONFIG[task.priority].dot,
-                        }}
-                      />
-                      {task.priority}
-                    </button>
+                    <PriorityCell
+                      priority={task.priority}
+                      onChange={(p) => save({ priority: p })}
+                    />
                   }
                 />
               </div>
               {duePickerOpen && (
                 <DatePicker
-                  value={task.dueDate || null}
+                  value={(task.dueDate ?? "").split("T")[0] || null}
+                  time={((task.dueDate ?? "").split("T")[1] ?? "09:00").slice(
+                    0,
+                    5,
+                  )}
+                  initialWithTime={(task.dueDate ?? "").includes("T")}
                   anchorRect={dueAnchor}
-                  onChange={(d) => {
-                    if (d !== null) save({ dueDate: d });
+                  onChange={(d, t) => {
+                    if (d !== null) save({ dueDate: t ? `${d}T${t}` : d });
                   }}
                   onClose={() => setDuePickerOpen(false)}
                 />
               )}
+              {reminderPickerOpen && (() => {
+                // task.reminderAt is a full ISO; convert to local "yyyy-mm-ddThh:mm"
+                // so the picker's expected date/time slots line up.
+                const local = isoToLocalInput(task.reminderAt);
+                return (
+                  <DatePicker
+                    value={local.split("T")[0] || null}
+                    time={(local.split("T")[1] ?? "09:00").slice(0, 5)}
+                    initialWithTime={!!task.reminderAt}
+                    anchorRect={reminderAnchor}
+                    onChange={(d, t) => {
+                      if (d === null) return;
+                      const next = t ? `${d}T${t}` : d;
+                      save({ reminderAt: new Date(next).toISOString() });
+                    }}
+                    onClose={() => setReminderPickerOpen(false)}
+                  />
+                );
+              })()}
 
               <div className="mt-7">
                 <TaskDrawerEntityLink
@@ -3088,11 +3322,15 @@ function ContactDrawer({
                   }
                 />
               </div>
+              </>
+              )}
             </div>
 
-            {/* Activity log — timeline per Figma */}
-            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-              <div className="mb-4 flex items-center justify-start gap-2.5">
+            </div>
+
+            {/* Activity log — scrolls internally; the card frame stays fixed. */}
+            <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+              <div className="flex shrink-0 items-center justify-start gap-2.5 px-4 pb-3 pt-4">
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
                   <ChatGlyph />
                 </span>
@@ -3106,6 +3344,7 @@ function ContactDrawer({
                 )}
               </div>
 
+              <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 pb-2">
               {actErr && (
                 <p className="mb-3 rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
                   {actErr}
@@ -3124,7 +3363,7 @@ function ContactDrawer({
               )}
 
               {(acts?.length ?? 0) > 0 && (
-                <div className="relative mb-4 space-y-4">
+                <div className="relative space-y-4">
                   <div
                     aria-hidden
                     className="absolute bottom-3 right-[15px] top-3 w-px bg-[var(--color-border-soft)]"
@@ -3205,17 +3444,20 @@ function ContactDrawer({
                   })}
                 </div>
               )}
+              </div>
 
-              <ActivityComposer
-                draft={draft}
-                onDraftChange={setDraft}
-                occurredAt={actAt}
-                onOccurredAtChange={setActAt}
-                mentionOptions={mentionOptions}
-                onAttach={attachFiles}
-                onSubmit={addActivity}
-                submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
-              />
+              <div className="shrink-0 border-t border-[var(--color-border-soft)] px-4 py-3">
+                <ActivityComposer
+                  draft={draft}
+                  onDraftChange={setDraft}
+                  occurredAt={actAt}
+                  onOccurredAtChange={setActAt}
+                  mentionOptions={mentionOptions}
+                  onAttach={attachFiles}
+                  onSubmit={addActivity}
+                  submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -3288,26 +3530,6 @@ function TaskDrawerMeta({
   );
 }
 
-function Meta({
-  icon,
-  label,
-  value,
-}: {
-  icon?: React.ReactNode;
-  label: string;
-  value: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-2 pe-3">
-      <span className="flex items-center gap-1.5 text-[var(--color-fg-muted)]">
-        {icon}
-        {label}
-      </span>
-      <span className="font-bold text-[var(--color-fg)]">{value}</span>
-    </div>
-  );
-}
-
 function patchOf(t: Task): ContactInput {
   return {
     title: t.title,
@@ -3361,14 +3583,6 @@ function TrashGlyphSmall() {
     </svg>
   );
 }
-function PencilGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 20h9" />
-      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
-    </svg>
-  );
-}
 
 function TagGlyph() {
   return (
@@ -3409,14 +3623,6 @@ function InfoGlyph() {
     </svg>
   );
 }
-function LinkGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
-      <path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
-    </svg>
-  );
-}
 function MailGlyph() {
   return (
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -3425,85 +3631,6 @@ function MailGlyph() {
     </svg>
   );
 }
-function HistoryGlyph() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="text-[var(--color-primary)]" aria-hidden="true">
-      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-      <path d="M3 3v5h5M12 7v5l3 2" />
-    </svg>
-  );
-}
-function PaperPlaneGlyph() {
-  return (
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M22 2 11 13M22 2l-7 20-4-9-9-4z" />
-    </svg>
-  );
-}
-function MicGlyph() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="9" y="3" width="6" height="12" rx="3" />
-      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-    </svg>
-  );
-}
-function SmileGlyph() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9" />
-      <path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01" />
-    </svg>
-  );
-}
-function AtGlyph() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" />
-    </svg>
-  );
-}
-
-
-function FileTextGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-      <path d="M14 2v6h6M9 13h6M9 17h6" />
-    </svg>
-  );
-}
-
-
-function PaperclipGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-    </svg>
-  );
-}
-
 function GearGlyph() {
   return (
     <svg
@@ -3541,26 +3668,177 @@ function ChatGlyph({ small = false }: { small?: boolean }) {
   );
 }
 
+// ISO timestamp -> value for <input type="datetime-local"> (local time, no tz).
+function isoToLocalInput(iso: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours(),
+  )}:${pad(d.getMinutes())}`;
+}
+
+function taskColKind(colKey: string, customFields: CustomFieldDef[]): EditKind {
+  if (colKey === "dueDate") return "date";
+  if (colKey === "reminderAt") return "datetime";
+  const cf = customFields.find((f) => f.id === colKey);
+  if (cf)
+    return cf.type === "number"
+      ? "number"
+      : cf.type === "date"
+        ? "date"
+        : "text";
+  return "text";
+}
+
+function taskColEditValue(
+  c: Contact,
+  colKey: string,
+  customFields: CustomFieldDef[],
+): string {
+  switch (colKey) {
+    case "description":
+      return c.description;
+    case "dueDate":
+      return c.dueDate ?? "";
+    case "reminderAt":
+      return isoToLocalInput(c.reminderAt);
+    case "priority":
+      return c.priority;
+    case "assignee":
+      return c.assignee;
+    case "linkedEntity":
+      return c.linkedEntity;
+    default: {
+      const cf = customFields.find((f) => f.id === colKey);
+      if (cf) {
+        const v = c.customFields?.[cf.id];
+        return v === null || v === undefined ? "" : String(v);
+      }
+      return "";
+    }
+  }
+}
+
+function buildTaskPatch(
+  c: Contact,
+  colKey: string,
+  raw: string,
+  customFields: CustomFieldDef[],
+): Partial<ContactInput> | null {
+  switch (colKey) {
+    case "description":
+      return { description: raw };
+    case "dueDate":
+      return { dueDate: raw || null };
+    case "reminderAt":
+      return { reminderAt: raw ? new Date(raw).toISOString() : null };
+    case "priority":
+      return { priority: raw as TaskPriority };
+    case "assignee":
+      return { assignee: raw };
+    case "linkedEntity":
+      return { linkedEntity: raw };
+    default: {
+      const cf = customFields.find((f) => f.id === colKey);
+      if (cf) {
+        const val =
+          raw === "" ? null : cf.type === "number" ? Number(raw) : raw;
+        return { customFields: { ...c.customFields, [colKey]: val } };
+      }
+      return null;
+    }
+  }
+}
+
 function BodyCell({
   colKey,
   contact: c,
+  customFields,
+  linkableContacts,
+  selectionMode,
+  editing,
   onStatusChange,
+  onPriorityChange,
+  onOpenDrawer,
+  onEditStart,
+  onEditCommit,
+  onEditCancel,
+  query,
 }: {
   colKey: string;
   contact: Contact;
+  customFields: CustomFieldDef[];
+  linkableContacts: CrmContact[];
+  selectionMode: boolean;
+  editing: boolean;
   onStatusChange: (status: ContactStatus) => void;
+  onPriorityChange: (priority: TaskPriority) => void;
+  onOpenDrawer: () => void;
+  onEditStart: () => void;
+  onEditCommit: (raw: string) => void;
+  onEditCancel: () => void;
+  query: string;
 }) {
+  const hl = (t: string) => highlightMatch(t, query);
+  // Title opens the drawer; created date is read-only; status and priority keep
+  // their own dropdowns. Everything else is editable inline (not while
+  // selecting).
+  const editable =
+    !selectionMode &&
+    colKey !== "title" &&
+    colKey !== "createdAt" &&
+    colKey !== "status" &&
+    colKey !== "priority";
+
+  const wrap = (display: React.ReactNode, dir?: "ltr" | "rtl") => (
+    <InlineEditCell
+      editing={editing}
+      editable={editable}
+      display={display}
+      value={taskColEditValue(c, colKey, customFields)}
+      kind={taskColKind(colKey, customFields)}
+      dir={dir}
+      onStart={onEditStart}
+      onCommit={onEditCommit}
+      onCancel={onEditCancel}
+    />
+  );
+
   switch (colKey) {
     case "title":
+      // Keep the title text in flow (so the column keeps its width), then put a
+      // full-cell transparent button on top so a click anywhere in the cell
+      // opens the drawer. In selection mode the row handles the click instead.
       return (
-        <Td className="font-bold text-[var(--color-fg)]">
-          <span className="line-clamp-1">{c.title}</span>
+        <Td className="group font-bold text-[var(--color-fg)]">
+          <span
+            className={[
+              "line-clamp-1",
+              selectionMode ? "" : "group-hover:underline",
+            ].join(" ")}
+          >
+            {hl(c.title)}
+          </span>
+          {!selectionMode && (
+            <button
+              type="button"
+              aria-label={`פתח ${c.title}`}
+              onClick={onOpenDrawer}
+              className="absolute inset-0 cursor-pointer"
+            />
+          )}
         </Td>
       );
     case "description":
       return (
         <Td className="text-[var(--color-fg-muted)]">
-          <span className="line-clamp-1">{c.description || "—"}</span>
+          {wrap(
+            <span className="line-clamp-1">
+              {c.description ? hl(c.description) : "—"}
+            </span>,
+          )}
         </Td>
       );
     case "dueDate":
@@ -3574,13 +3852,13 @@ function BodyCell({
           ].join(" ")}
           dir="ltr"
         >
-          {fmtDate(c.dueDate)}
+          {wrap(hl(fmtDateWithTime(c.dueDate)), "ltr")}
         </Td>
       );
     case "createdAt":
       return (
         <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
-          {fmtDate(c.createdAt)}
+          {hl(fmtDate(c.createdAt))}
         </Td>
       );
     case "status":
@@ -3589,55 +3867,86 @@ function BodyCell({
           <StatusCell status={c.status} onChange={onStatusChange} />
         </Td>
       );
-    case "priority": {
-      const pc = PRIORITY_CONFIG[c.priority];
+    case "priority":
       return (
         <Td className="text-center">
-          <span
-            className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold"
-            style={{ backgroundColor: pc.bg, color: pc.fg }}
-          >
-            {c.priority}
-          </span>
+          <PriorityCell priority={c.priority} onChange={onPriorityChange} />
         </Td>
       );
-    }
     case "reminderAt":
       return (
         <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
-          {fmtDateTime(c.reminderAt)}
+          {wrap(hl(fmtDateTime(c.reminderAt)), "ltr")}
         </Td>
       );
     case "assignee":
       return (
         <Td className="text-[var(--color-fg)]">
-          {c.assignee ? (
-            <span className="inline-flex items-center gap-2">
-              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--color-fg)] text-[11px] font-bold text-white">
-                {c.assignee.trim().charAt(0)}
+          {wrap(
+            c.assignee ? (
+              <span className="inline-flex items-center gap-2">
+                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--color-fg)] text-[11px] font-bold text-white">
+                  {c.assignee.trim().charAt(0)}
+                </span>
+                <span className="line-clamp-1">{hl(c.assignee)}</span>
               </span>
-              <span className="line-clamp-1">{c.assignee}</span>
-            </span>
-          ) : (
-            <span className="text-[var(--color-fg-subtle)]">—</span>
+            ) : (
+              <span className="text-[var(--color-fg-subtle)]">—</span>
+            ),
           )}
         </Td>
       );
-    case "linkedEntity":
+    case "linkedEntity": {
+      const linked = c.linkedContactId
+        ? linkableContacts.find((lc) => lc.id === c.linkedContactId)
+        : null;
+      const isContactLink = c.linkedEntityType === "contact" && !!linked;
       return (
         <Td className="text-[var(--color-fg-muted)]">
-          {c.linkedEntity ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white px-2.5 py-1 text-[12px]">
-              <LayersIcon size={13} className="shrink-0 text-[#8B9BFF]" />
-              {c.linkedEntity}
-            </span>
-          ) : (
-            <span className="text-[var(--color-fg-subtle)]">—</span>
+          {wrap(
+            isContactLink && linked ? (
+              <LinkedContactChip
+                name={linked.fullName}
+                company={linked.company}
+                phone={linked.phone}
+                email={linked.email}
+              />
+            ) : c.linkedEntity ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white px-2.5 py-1 text-[12px]">
+                <LayersIcon size={13} className="shrink-0 text-[#8B9BFF]" />
+                {hl(c.linkedEntity)}
+              </span>
+            ) : (
+              <span className="text-[var(--color-fg-subtle)]">—</span>
+            ),
           )}
         </Td>
       );
-    default:
+    }
+    default: {
+      const cf = customFields.find((f) => f.id === colKey);
+      if (cf) {
+        const raw = c.customFields?.[cf.id];
+        const empty = raw === null || raw === undefined || raw === "";
+        const text = empty
+          ? "—"
+          : cf.type === "date"
+            ? fmtDateWithTime(String(raw))
+            : String(raw);
+        return (
+          <Td
+            className={
+              empty
+                ? "text-[var(--color-fg-subtle)]"
+                : "text-[var(--color-fg-muted)]"
+            }
+          >
+            {wrap(empty ? "—" : hl(text))}
+          </Td>
+        );
+      }
       return <Td />;
+    }
   }
 }
 
@@ -3733,165 +4042,295 @@ function SortableColumnRow({
   );
 }
 
-function ToolbarPopover({
-  id,
-  openTool,
-  setOpenTool,
-  icon,
-  label,
-  width,
-  scrollable = false,
-  children,
-}: {
-  id: OpenTool;
-  openTool: OpenTool;
-  setOpenTool: (t: OpenTool) => void;
-  icon: React.ReactNode;
-  label: string;
-  width: number;
-  scrollable?: boolean;
-  children: React.ReactNode;
-}) {
-  const open = openTool === id;
-  const ref = React.useRef<HTMLDivElement>(null);
+function PencilGlyphSmall() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+    </svg>
+  );
+}
 
-  React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpenTool(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenTool(null);
-    };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, setOpenTool]);
+/** Custom-column row with edit/delete actions (the user-defined columns). */
+function SortableCustomColumnRow({
+  colKey,
+  label,
+  visible,
+  onToggle,
+  onEdit,
+  onDelete,
+}: {
+  colKey: string;
+  label: string;
+  visible: boolean;
+  onToggle: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: colKey });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.6 : 1,
+  };
 
   return (
-    <div ref={ref} className="relative">
+    <div
+      ref={setNodeRef}
+      style={style}
+      className="flex items-center gap-2.5 bg-white px-4 py-2.5 text-[14px]"
+    >
+      <span
+        {...attributes}
+        {...listeners}
+        aria-label="גרור לסידור עמודות"
+        className="grid shrink-0 cursor-grab touch-none place-items-center text-[var(--color-fg-subtle)] active:cursor-grabbing"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="9" cy="6" r="1.5" />
+          <circle cx="9" cy="12" r="1.5" />
+          <circle cx="9" cy="18" r="1.5" />
+          <circle cx="15" cy="6" r="1.5" />
+          <circle cx="15" cy="12" r="1.5" />
+          <circle cx="15" cy="18" r="1.5" />
+        </svg>
+      </span>
+
       <button
         type="button"
-        onClick={() => setOpenTool(open ? null : id)}
-        aria-expanded={open}
-        className={[
-          "inline-flex items-center gap-2 text-[13px] font-medium transition-colors",
-          open
-            ? "text-[var(--color-primary-strong)]"
-            : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-        ].join(" ")}
+        onClick={onToggle}
+        aria-label={visible ? "הסתר עמודה" : "הצג עמודה"}
+        aria-pressed={visible}
+        className="shrink-0"
       >
         <span
-          className={
-            open
-              ? "text-[var(--color-primary-strong)]"
-              : "text-[var(--color-fg-subtle)]"
-          }
-        >
-          {icon}
-        </span>
-        <span>{label}</span>
-      </button>
-
-      {open && (
-        <div
-          role="dialog"
-          style={{ width }}
+          aria-hidden="true"
           className={[
-            "absolute right-0 top-full z-50 mt-2 rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]",
-            scrollable
-              ? "flex max-h-[min(70vh,32rem)] flex-col overflow-hidden"
-              : "overflow-hidden",
+            "grid h-[18px] w-[18px] place-items-center rounded-full transition-colors",
+            visible
+              ? "bg-[var(--color-primary)] text-white"
+              : "border border-[var(--color-border)] bg-white",
           ].join(" ")}
         >
-          {scrollable ? (
-            <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              {children}
-            </div>
-          ) : (
-            children
+          {visible && (
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+              <path
+                d="M2.5 6.3 4.8 8.6 9.5 3.4"
+                stroke="white"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           )}
-        </div>
-      )}
-    </div>
-  );
-}
+        </span>
+      </button>
 
-function PanelHeader({
-  title,
-  action,
-  onAction,
-}: {
-  title: string;
-  action?: string;
-  onAction?: () => void;
-}) {
-  return (
-    <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
-      <h4 className="text-[14px] font-bold text-[var(--color-fg)]">{title}</h4>
-      {action && (
+      <button
+        type="button"
+        onClick={onToggle}
+        className="min-w-0 flex-1 truncate text-right text-[var(--color-fg)]"
+      >
+        {label}
+      </button>
+
+      <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
-          onClick={onAction}
-          className="text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
+          onClick={onEdit}
+          aria-label="ערוך שדה"
+          className="grid h-7 w-7 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
         >
-          {action}
+          <PencilGlyphSmall />
         </button>
-      )}
+        <button
+          type="button"
+          onClick={onDelete}
+          aria-label="מחק שדה"
+          className="grid h-7 w-7 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+        >
+          <TrashGlyphSmall />
+        </button>
+      </div>
     </div>
   );
 }
 
-function PanelItem({
-  active = false,
-  onClick,
-  children,
+function AddCustomFieldDialog({
+  initial,
+  onClose,
+  onSave,
 }: {
-  active?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
+  initial?: CustomFieldDef;
+  onClose: () => void;
+  onSave: (label: string, type: CustomFieldType) => void;
 }) {
+  const [name, setName] = React.useState(initial?.label ?? "");
+  const [type, setType] = React.useState<CustomFieldType | null>(
+    initial?.type ?? null,
+  );
+  const [typeOpen, setTypeOpen] = React.useState(!initial);
+
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const submit = () => {
+    const trimmed = name.trim();
+    if (!trimmed || !type) return;
+    onSave(trimmed, type);
+  };
+
+  const TYPES: { value: CustomFieldType; label: string }[] = [
+    { value: "text", label: "טקסט" },
+    { value: "date", label: "תאריך" },
+    { value: "number", label: "מספר" },
+  ];
+
+  const selectedTypeLabel = TYPES.find((t) => t.value === type)?.label;
+
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={[
-        "flex w-full items-center justify-between px-4 py-2.5 text-right text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
-        active
-          ? "font-semibold text-[var(--color-primary-strong)]"
-          : "text-[var(--color-fg)]",
-      ].join(" ")}
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={onClose}
+      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
     >
-      <span>{children}</span>
-      {active && <CheckIcon size={15} />}
-    </button>
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card w-full max-w-[340px] rounded-2xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="flex items-center justify-between">
+          <h2 className="text-[16px] font-bold text-[var(--color-fg)]">
+            {initial ? "עריכת עמודה" : "הוספת עמודה חדשה"}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="סגור"
+            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+
+        <input
+          autoFocus
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="שם העמודה"
+          className="mt-5 h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+          onKeyDown={(e) => {
+            if (e.key === "Enter") submit();
+          }}
+        />
+
+        <div className="mt-3 overflow-hidden rounded-xl border border-[var(--color-border)] bg-white">
+          <button
+            type="button"
+            aria-expanded={typeOpen}
+            onClick={() => setTypeOpen((open) => !open)}
+            className="flex h-11 w-full items-center justify-between px-4 text-right"
+          >
+            <span
+              className={
+                selectedTypeLabel
+                  ? "text-[14px] text-[var(--color-fg)]"
+                  : "text-[14px] text-[var(--color-fg-subtle)]"
+              }
+            >
+              {selectedTypeLabel ?? "סוג עמודה"}
+            </span>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className={[
+                "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+                typeOpen ? "rotate-180" : "",
+              ].join(" ")}
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+
+          {typeOpen && (
+            <div className="border-t border-[var(--color-border-soft)] py-1">
+              {TYPES.map((t) => (
+                <button
+                  key={t.value}
+                  type="button"
+                  onClick={() => {
+                    setType(t.value);
+                    setTypeOpen(false);
+                  }}
+                  className={[
+                    "block w-full px-4 py-2.5 text-right text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
+                    type === t.value
+                      ? "font-semibold text-[var(--color-primary-strong)]"
+                      : "text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={submit}
+          disabled={!name.trim() || !type}
+          className="mt-5 h-11 w-full rounded-full border border-[var(--color-primary-soft)] bg-[var(--color-primary-bg)] text-[14px] font-semibold text-[var(--color-primary-strong)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {initial ? "שמירה" : "שמירה והוספה לטבלה"}
+        </button>
+      </div>
+    </div>
   );
 }
 
-function PanelSelect({
-  value,
-  onChange,
-  options,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-}) {
-  return (
-    <Dropdown
-      value={value}
-      onChange={onChange}
-      options={options}
-      size="sm"
-      className="border border-[var(--color-border-soft)] !bg-white"
-    />
-  );
-}
 
 function ModernCheckbox({
   checked,
@@ -3944,50 +4383,6 @@ function ModernCheckbox({
   );
 }
 
-function Th({
-  children,
-  className = "",
-}: {
-  children?: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <th
-      className={[
-        // Spreadsheet header cell: full grid border, gray fill, bold.
-        "select-none border border-[var(--color-border)] bg-[var(--color-bg-soft)] px-4 py-2.5 font-semibold",
-        className,
-      ].join(" ")}
-    >
-      {children}
-    </th>
-  );
-}
-
-function Td({
-  children,
-  className = "",
-  dir,
-}: {
-  children?: React.ReactNode;
-  className?: string;
-  dir?: "ltr" | "rtl";
-}) {
-  return (
-    <td
-      dir={dir}
-      className={[
-        // Spreadsheet grid border on every side. No per-cell selection —
-        // row selection is handled at the <tr> level.
-        "relative h-[44px] border border-[var(--color-border)] px-4 transition-colors",
-        className,
-      ].join(" ")}
-    >
-      {children}
-    </td>
-  );
-}
-
 function StatusBadge({ status }: { status: ContactStatus }) {
   const s = STATUS_CONFIG[status];
   return (
@@ -4010,6 +4405,150 @@ function StatusBadge({ status }: { status: ContactStatus }) {
         <path d="m6 9 6 6 6-6" />
       </svg>
     </span>
+  );
+}
+
+/* -------------------------------------------------------------------------
+ * LinkedContactChip — chip for the linked-contact case of the linkedEntity
+ * column. Hovering opens a portaled card with the contact's full details
+ * (avatar + name + company + phone + email), mirroring the design pattern
+ * used in DocumentsView. The card is anchored to the chip's right edge so
+ * it floats below the cell in RTL layout.
+ * ----------------------------------------------------------------------- */
+function LinkedContactChip({
+  name,
+  company,
+  phone,
+  email,
+}: {
+  name: string;
+  company: string;
+  phone: string;
+  email: string;
+}) {
+  const [hover, setHover] = React.useState(false);
+  const wrapRef = React.useRef<HTMLSpanElement>(null);
+  const [coords, setCoords] = React.useState<{
+    top: number;
+    right: number;
+  } | null>(null);
+
+  const openCard = () => {
+    const rect = wrapRef.current?.getBoundingClientRect();
+    if (rect) {
+      setCoords({
+        top: rect.bottom + 8,
+        right: window.innerWidth - rect.right,
+      });
+    }
+    setHover(true);
+  };
+
+  const initials = name.trim().split(/\s+/);
+  const avatar =
+    initials.length >= 2
+      ? initials[0][0] + initials[1][0]
+      : name.trim().slice(0, 2) || "?";
+
+  return (
+    <>
+      <span
+        ref={wrapRef}
+        onMouseEnter={openCard}
+        onMouseLeave={() => setHover(false)}
+        className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white py-1 pl-2 pr-1 text-[12px] font-medium text-[var(--color-fg)]"
+      >
+        <span className="line-clamp-1">{name}</span>
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#7AB7E3] text-[10px] font-bold text-white">
+          {avatar}
+        </span>
+      </span>
+
+      {hover && coords &&
+        createPortal(
+          <div
+            dir="rtl"
+            onMouseEnter={() => setHover(true)}
+            onMouseLeave={() => setHover(false)}
+            style={{ top: coords.top, right: coords.right }}
+            className="pointer-events-auto fixed z-[80] w-[280px] rounded-2xl bg-white p-4 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
+          >
+            <div className="flex items-center gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#7AB7E3] text-[13px] font-bold text-white">
+                {avatar}
+              </span>
+              <div className="min-w-0 flex-1 text-right">
+                <p className="truncate text-[14px] font-bold text-[var(--color-fg)]">
+                  {name}
+                </p>
+                {company && (
+                  <p className="truncate text-[12px] text-[var(--color-fg-muted)]">
+                    לקוח בחברה: {company}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {(phone || email) && (
+              <div className="mt-3 border-t border-[var(--color-border-soft)] pt-3">
+                {phone && (
+                  <div className="flex items-center justify-between gap-2 py-1 text-[13px]">
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--color-fg-muted)]"
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                      </svg>
+                    </span>
+                    <span dir="ltr" className="font-medium text-[var(--color-fg)]">
+                      {phone}
+                    </span>
+                  </div>
+                )}
+                {email && (
+                  <div className="flex items-center justify-between gap-2 py-1 text-[13px]">
+                    <span
+                      aria-hidden="true"
+                      className="text-[var(--color-fg-muted)]"
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.8"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <rect x="2" y="4" width="20" height="16" rx="2" />
+                        <path d="m2 7 10 6 10-6" />
+                      </svg>
+                    </span>
+                    <span
+                      dir="ltr"
+                      className="truncate font-medium text-[var(--color-fg)]"
+                    >
+                      {email}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
@@ -4106,6 +4645,120 @@ function StatusCell({
   );
 }
 
+function PriorityBadge({ priority }: { priority: TaskPriority }) {
+  const pc = PRIORITY_CONFIG[priority];
+  return (
+    <span
+      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-semibold"
+      style={{ backgroundColor: pc.bg, color: pc.fg }}
+    >
+      {priority}
+      <svg
+        width="10"
+        height="10"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </span>
+  );
+}
+
+// Mirrors StatusCell: the priority pill is the trigger and opens a dotted menu.
+function PriorityCell({
+  priority,
+  onChange,
+}: {
+  priority: TaskPriority;
+  onChange: (priority: TaskPriority) => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = React.useState({ top: 0, left: 0 });
+
+  const openMenu = () => {
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
+    setOpen(true);
+  };
+
+  React.useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onPointer = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => (open ? setOpen(false) : openMenu())}
+        className="cursor-pointer"
+      >
+        <PriorityBadge priority={priority} />
+      </button>
+
+      {open &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            dir="rtl"
+            style={{ top: coords.top, left: coords.left }}
+            className="fixed z-[70] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          >
+            {PRIORITIES.map((value) => (
+              <button
+                key={value}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onChange(value);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-[14px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <span>{value}</span>
+                <span
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: PRIORITY_CONFIG[value].dot }}
+                />
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 /* ---------- Inline glyphs ---------- */
 
 function PlusGlyph({ small = false }: { small?: boolean }) {
@@ -4122,44 +4775,6 @@ function PlusGlyph({ small = false }: { small?: boolean }) {
       aria-hidden="true"
     >
       <path d="M12 5v14M5 12h14" />
-    </svg>
-  );
-}
-
-function UploadGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <path d="M7 9l5-5 5 5" />
-      <path d="M12 4v12" />
-    </svg>
-  );
-}
-
-function FilterGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M22 3H2l8 9.5V19l4 2v-8.5L22 3z" />
     </svg>
   );
 }
@@ -4213,43 +4828,6 @@ function SortArrowsGlyph({ dir }: { dir: "asc" | "desc" | null }) {
       aria-hidden="true"
     >
       <path d="M7 4v16M3 8l4-4 4 4M17 20V4M21 16l-4 4-4-4" />
-    </svg>
-  );
-}
-
-function SortGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M7 4v16M3 8l4-4 4 4M17 20V4M21 16l-4 4-4-4" />
-    </svg>
-  );
-}
-
-function HideColumnsGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
     </svg>
   );
 }

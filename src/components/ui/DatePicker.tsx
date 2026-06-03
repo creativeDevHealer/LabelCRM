@@ -29,8 +29,62 @@ function toIsoDate(d: Date): string {
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
-function fmtDateDisplay(d: Date): string {
-  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
+function pad2(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+function splitTime(t: string): { h: string; m: string } {
+  const [h = "", m = ""] = t.split(":");
+  return { h, m };
+}
+
+type DateParts = { d: string; m: string; y: string };
+
+function toParts(date: Date | null): DateParts {
+  return {
+    d: date ? pad2(date.getDate()) : "",
+    m: date ? pad2(date.getMonth() + 1) : "",
+    y: date ? String(date.getFullYear()) : "",
+  };
+}
+
+/** Number of days in a 1-based month (uses the current year for Feb if none). */
+function daysInMonth(month: number, year?: number): number {
+  if (month === 2) {
+    const y = year ?? new Date().getFullYear();
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    return leap ? 29 : 28;
+  }
+  return [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 31;
+}
+
+/** Pull the day down to the last valid day of the chosen month (31 Apr -> 30). */
+function clampDayToMonth(p: DateParts): DateParts {
+  if (!p.d || !p.m) return p;
+  const month = Number(p.m);
+  if (month < 1 || month > 12) return p;
+  const year = p.y.length === 4 ? Number(p.y) : undefined;
+  const maxDay = daysInMonth(month, year);
+  return Number(p.d) > maxDay ? { ...p, d: pad2(maxDay) } : p;
+}
+
+/** A complete, real calendar date from the segments, or null if invalid. */
+function partsToDate({ d, m, y }: DateParts): Date | null {
+  if (!d || !m || y.length !== 4) return null;
+  const day = Number(d);
+  const month = Number(m);
+  const year = Number(y);
+  if (!day || !month || !year) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(year, month - 1, day);
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day
+  ) {
+    return null; // rejects e.g. 30/02
+  }
+  return date;
 }
 
 const TIME_SLOTS = Array.from({ length: 48 }, (_, i) => {
@@ -52,10 +106,303 @@ function snapTimeToSlot(time: string): string {
 type DatePickerProps = {
   value: string | null;
   time?: string;
+  /** Initial state of the date/time clock toggle (defaults to off). */
+  initialWithTime?: boolean;
   onChange: (isoDate: string | null, time?: string) => void;
   onClose: () => void;
   anchorRect: DOMRect | null;
 };
+
+/**
+ * Segmented DD / MM / YYYY field. Click a segment and type to edit; digits
+ * auto-advance to the next segment, ArrowUp/Down steps the focused segment, and
+ * a complete valid date is committed via onPick (which also moves the calendar).
+ */
+function EditableDateField({
+  selected,
+  onPick,
+}: {
+  selected: Date | null;
+  onPick: (d: Date) => void;
+}) {
+  const [parts, setParts] = React.useState<DateParts>(() => toParts(selected));
+  const focusedRef = React.useRef(false);
+  const dayRef = React.useRef<HTMLInputElement>(null);
+  const monthRef = React.useRef<HTMLInputElement>(null);
+  const yearRef = React.useRef<HTMLInputElement>(null);
+
+  // Sync from an external change (calendar pick / "today") — but never while the
+  // user is mid-edit, so we don't clobber partially typed segments.
+  const selTime = selected ? selected.getTime() : 0;
+  React.useEffect(() => {
+    if (focusedRef.current) return;
+    setParts(toParts(selected));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selTime]);
+
+  const update = (
+    next: DateParts,
+    advanceTo?: React.RefObject<HTMLInputElement | null>,
+  ) => {
+    const normalized = clampDayToMonth(next);
+    setParts(normalized);
+    const date = partsToDate(normalized);
+    if (date) onPick(date);
+    if (advanceTo?.current) {
+      advanceTo.current.focus();
+      advanceTo.current.select();
+    }
+  };
+
+  const onSeg =
+    (
+      key: keyof DateParts,
+      maxLen: number,
+      maxVal?: number,
+      next?: React.RefObject<HTMLInputElement | null>,
+    ) =>
+    (raw: string) => {
+      let v = raw.replace(/\D/g, "").slice(0, maxLen);
+      // Clamp out-of-range values (e.g. month 13 -> 12, day 45 -> 31).
+      if (maxVal !== undefined && v !== "" && Number(v) > maxVal) {
+        v = String(maxVal);
+      }
+      update({ ...parts, [key]: v }, v.length === maxLen ? next : undefined);
+    };
+
+  const step = (
+    key: keyof DateParts,
+    delta: number,
+    min: number,
+    maxV: number,
+    pad: number,
+  ) => {
+    let n = (Number(parts[key]) || 0) + delta;
+    if (n < min) n = maxV;
+    if (n > maxV) n = min;
+    update({ ...parts, [key]: String(n).padStart(pad, "0") });
+  };
+
+  const keyNav =
+    (key: keyof DateParts, min: number, maxV: number, pad: number) =>
+    (e: React.KeyboardEvent) => {
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        step(key, 1, min, maxV, pad);
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        step(key, -1, min, maxV, pad);
+      }
+    };
+
+  const segCls =
+    "rounded bg-transparent text-center tabular-nums outline-none placeholder:text-[var(--color-fg-subtle)] focus:font-semibold focus:text-[var(--color-primary-strong)]";
+
+  return (
+    <div
+      dir="ltr"
+      className="flex h-full flex-1 items-center justify-center gap-0.5 text-[14px] text-[var(--color-fg-muted)]"
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          focusedRef.current = false;
+          // Discard a partial/invalid entry, restoring the committed date.
+          if (!partsToDate(parts)) setParts(toParts(selected));
+        }
+      }}
+    >
+      <input
+        ref={dayRef}
+        inputMode="numeric"
+        aria-label="יום"
+        placeholder="dd"
+        value={parts.d}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => onSeg("d", 2, 31, monthRef)(e.target.value)}
+        onKeyDown={keyNav("d", 1, 31, 2)}
+        className={`${segCls} w-[2.4ch]`}
+      />
+      <span className="text-[var(--color-fg-subtle)]">/</span>
+      <input
+        ref={monthRef}
+        inputMode="numeric"
+        aria-label="חודש"
+        placeholder="mm"
+        value={parts.m}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => onSeg("m", 2, 12, yearRef)(e.target.value)}
+        onKeyDown={keyNav("m", 1, 12, 2)}
+        className={`${segCls} w-[2.4ch]`}
+      />
+      <span className="text-[var(--color-fg-subtle)]">/</span>
+      <input
+        ref={yearRef}
+        inputMode="numeric"
+        aria-label="שנה"
+        placeholder="yyyy"
+        value={parts.y}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => onSeg("y", 4, undefined)(e.target.value)}
+        onKeyDown={keyNav("y", 1, 9999, 4)}
+        className={`${segCls} w-[4.4ch]`}
+      />
+    </div>
+  );
+}
+
+/**
+ * Segmented HH : MM field. Click a segment and type; hours clamp to 23 and
+ * minutes to 59, digits auto-advance, ArrowUp/Down step the focused segment.
+ * The caret opens the 30-minute quick-pick list. Every valid edit is committed
+ * via onChangeTime.
+ */
+function EditableTimeField({
+  value,
+  onChangeTime,
+  onToggleList,
+  listOpen,
+}: {
+  value: string;
+  onChangeTime: (hhmm: string) => void;
+  onToggleList: () => void;
+  listOpen: boolean;
+}) {
+  const [h, setH] = React.useState(() => splitTime(value).h);
+  const [m, setM] = React.useState(() => splitTime(value).m);
+  const focusedRef = React.useRef(false);
+  const hRef = React.useRef<HTMLInputElement>(null);
+  const mRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (focusedRef.current) return;
+    const p = splitTime(value);
+    setH(p.h);
+    setM(p.m);
+  }, [value]);
+
+  const commit = (hh: string, mm: string) => {
+    if (hh === "" || mm === "") return;
+    onChangeTime(`${pad2(Number(hh))}:${pad2(Number(mm))}`);
+  };
+
+  const onH = (raw: string) => {
+    let v = raw.replace(/\D/g, "").slice(0, 2);
+    if (v !== "" && Number(v) > 23) v = "23";
+    setH(v);
+    commit(v, m);
+    if (v.length === 2 && mRef.current) {
+      mRef.current.focus();
+      mRef.current.select();
+    }
+  };
+  const onM = (raw: string) => {
+    let v = raw.replace(/\D/g, "").slice(0, 2);
+    if (v !== "" && Number(v) > 59) v = "59";
+    setM(v);
+    commit(h, v);
+  };
+
+  const step = (isHour: boolean, delta: number) => {
+    const maxV = isHour ? 23 : 59;
+    let n = (Number(isHour ? h : m) || 0) + delta;
+    if (n < 0) n = maxV;
+    if (n > maxV) n = 0;
+    const v = pad2(n);
+    if (isHour) {
+      setH(v);
+      commit(v, m);
+    } else {
+      setM(v);
+      commit(h, v);
+    }
+  };
+
+  const segCls =
+    "rounded bg-transparent text-center tabular-nums outline-none placeholder:text-[var(--color-fg-subtle)] focus:font-semibold focus:text-[var(--color-primary-strong)]";
+
+  return (
+    <div
+      dir="ltr"
+      className="flex h-full w-1/2 items-center justify-center gap-0.5 text-[14px] font-medium text-[var(--color-fg)]"
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          focusedRef.current = false;
+          const p = splitTime(value);
+          setH(p.h);
+          setM(p.m);
+        }
+      }}
+    >
+      <input
+        ref={hRef}
+        inputMode="numeric"
+        aria-label="שעה"
+        placeholder="HH"
+        value={h}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => onH(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            step(true, 1);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            step(true, -1);
+          }
+        }}
+        className={`${segCls} w-[2.2ch]`}
+      />
+      <span className="text-[var(--color-fg-subtle)]">:</span>
+      <input
+        ref={mRef}
+        inputMode="numeric"
+        aria-label="דקות"
+        placeholder="MM"
+        value={m}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => onM(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowUp") {
+            e.preventDefault();
+            step(false, 1);
+          } else if (e.key === "ArrowDown") {
+            e.preventDefault();
+            step(false, -1);
+          }
+        }}
+        className={`${segCls} w-[2.2ch]`}
+      />
+      <button
+        type="button"
+        aria-label="בחר שעה מהרשימה"
+        aria-expanded={listOpen}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onToggleList}
+        className="ms-0.5 grid h-5 w-5 place-items-center rounded text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
+      >
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={listOpen ? "rotate-180" : ""}
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+    </div>
+  );
+}
 
 type PanelMode = "days" | "months" | "years";
 
@@ -108,7 +455,8 @@ function ChevronRight() {
  */
 export function DatePicker({
   value,
-  time = "09:00",
+  time,
+  initialWithTime,
   onChange,
   onClose,
   anchorRect,
@@ -121,7 +469,12 @@ export function DatePicker({
     const base = selected ?? today;
     return new Date(base.getFullYear(), base.getMonth(), 1);
   });
-  const [draftTime, setDraftTime] = React.useState(() => snapTimeToSlot(time));
+  // Clock toggle: on = date+time, off = date only. Defaults to off; the user
+  // opts into a time explicitly (callers can seed it via initialWithTime).
+  const [withTime, setWithTime] = React.useState(initialWithTime ?? false);
+  const [draftTime, setDraftTime] = React.useState(() =>
+    snapTimeToSlot(time ?? "09:00"),
+  );
   const [timeOpen, setTimeOpen] = React.useState(false);
   const [panelMode, setPanelMode] = React.useState<PanelMode>("days");
   const [decadeStart, setDecadeStart] = React.useState(() => {
@@ -134,7 +487,7 @@ export function DatePicker({
   const selectedTimeRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
-    setDraftTime(snapTimeToSlot(time));
+    setDraftTime(snapTimeToSlot(time ?? "09:00"));
   }, [time]);
 
   React.useEffect(() => {
@@ -239,11 +592,19 @@ export function DatePicker({
     setView(new Date(today.getFullYear(), today.getMonth(), 1));
     setPanelMode("days");
     setTimeOpen(false);
-    onChange(toIsoDate(today), draftTime);
+    onChange(toIsoDate(today), withTime ? draftTime : undefined);
   };
   const pickDay = (d: Date) => {
     setTimeOpen(false);
-    onChange(toIsoDate(d), draftTime);
+    onChange(toIsoDate(d), withTime ? draftTime : undefined);
+  };
+  // Clock toggles whether a time is part of the value. Re-emit so the parent
+  // picks up (or drops) the time immediately when a date is already selected.
+  const toggleWithTime = () => {
+    const next = !withTime;
+    setWithTime(next);
+    setTimeOpen(false);
+    if (value) onChange(value, next ? draftTime : undefined);
   };
   const pickMonth = (monthIndex: number) => {
     setView(new Date(year, monthIndex, 1));
@@ -321,15 +682,16 @@ export function DatePicker({
         </button>
         <button
           type="button"
-          aria-label="שעון"
+          aria-label="כלול שעה"
+          aria-pressed={withTime}
           onMouseDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            setTimeOpen((o) => !o);
+            toggleWithTime();
           }}
           className={[
             "grid h-9 w-9 place-items-center rounded-xl transition-colors",
-            timeOpen
+            withTime
               ? "bg-[var(--color-primary)] text-white"
               : "bg-[var(--color-primary-bg)] text-[var(--color-primary)]",
           ].join(" ")}
@@ -350,38 +712,31 @@ export function DatePicker({
         </button>
       </div>
 
-      {/* Date (right) + time slot trigger (left) */}
+      {/* Date (right) + time slot trigger (left, only in date+time mode) */}
       <div className="relative mb-3">
         <div className="flex h-11 items-center rounded-xl border border-[var(--color-primary-soft)] bg-white">
-          <button
-            type="button"
-            className="h-full flex-1 text-center text-[14px] text-[var(--color-fg-muted)]"
-          >
-            {selected ? fmtDateDisplay(selected) : "—"}
-          </button>
-          <span className="h-5 w-px bg-[var(--color-border-soft)]" />
-          <button
-            type="button"
-            dir="ltr"
-            aria-expanded={timeOpen}
-            aria-haspopup="listbox"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              setTimeOpen((o) => !o);
+          <EditableDateField
+            selected={selected}
+            onPick={(d) => {
+              setView(new Date(d.getFullYear(), d.getMonth(), 1));
+              setTimeOpen(false);
+              onChange(toIsoDate(d), withTime ? draftTime : undefined);
             }}
-            className={[
-              "h-full w-1/2 px-3 text-center text-[14px] tabular-nums transition-colors",
-              timeOpen
-                ? "font-semibold text-[var(--color-primary-strong)]"
-                : "font-medium text-[var(--color-fg)]",
-            ].join(" ")}
-          >
-            {draftTime}
-          </button>
+          />
+          {withTime && (
+            <>
+              <span className="h-5 w-px bg-[var(--color-border-soft)]" />
+              <EditableTimeField
+                value={draftTime}
+                listOpen={timeOpen}
+                onToggleList={() => setTimeOpen((o) => !o)}
+                onChangeTime={applyTime}
+              />
+            </>
+          )}
         </div>
 
-        {timeOpen && (
+        {withTime && timeOpen && (
           <ul
             ref={timeListRef}
             role="listbox"

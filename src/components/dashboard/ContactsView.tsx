@@ -33,6 +33,8 @@ import type {
 import {
   CONTACT_TYPES,
   CONTACT_CORE_COLUMNS,
+  CONTACT_EXTENDED_COLUMNS,
+  CONTACT_UTM_COLUMNS,
   CONTACT_FORM_FIELD_COLUMNS,
   CONTACT_FORM_FIELD_KEYS,
   CONTACT_DEFAULT_COLUMN_ORDER,
@@ -43,6 +45,7 @@ import {
   contactTypeLabel,
   contactColumnValue,
   contactMatchesTextSearch,
+  isContactType,
 } from "@/lib/db/contact-types";
 import {
   createContactAction,
@@ -52,7 +55,37 @@ import {
 } from "@/app/dashboard/contacts/actions";
 import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
 import { ContactDrawerPanel } from "@/components/dashboard/ContactDrawerPanel";
-import { useDelayedDelete } from "@/lib/use-delayed-delete";
+import {
+  InlineEditCell,
+  type EditKind,
+  type EditOption,
+} from "@/components/dashboard/InlineEditCell";
+import { ExcelImportExportDialog } from "@/components/dashboard/ExcelImportExportDialog";
+import {
+  type OpenTool as SharedOpenTool,
+  ToolbarPopover,
+  PanelHeader,
+  PanelItem,
+  FilterGlyph,
+  SortGlyph,
+  HideColumnsGlyph,
+  UploadGlyph,
+} from "@/components/dashboard/Toolbar";
+import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
+import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
+import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
+import { Th, Td } from "@/components/dashboard/DataTableCells";
+import {
+  FILTER_OPERATORS,
+  type FilterConditionBase,
+  type FilterLogic,
+  type FilterOp,
+  computeAutofitWidth,
+  highlightMatch,
+  normalizeFilters as normalizeFiltersShared,
+} from "@/lib/dashboard-utils";
+import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
 import {
   fetchContactsViewPreferences,
@@ -115,24 +148,33 @@ const DEFAULT_HIDDEN_COLUMNS = new Set([
 ]);
 
 const SEGMENTS_STORAGE_KEY = "labelcrm-contact-segments";
+const COLWIDTHS_STORAGE_KEY = "labelcrm-contact-colwidths";
+const WRAP_STORAGE_KEY = "labelcrm-contact-wrap";
+const TOOLBAR_STORAGE_KEY = "labelcrm-contact-toolbar-collapsed";
+const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-contact-segments-collapsed";
+
+// Per-column default widths (px) for the resizable grid; others fall back.
+const DEFAULT_COL_WIDTH: Record<string, number> = {
+  fullName: 210,
+  company: 180,
+  phone: 170,
+  email: 220,
+  type: 130,
+  status: 150,
+  linkedProcesses: 180,
+  createdAt: 140,
+  birthday: 150,
+};
+const FALLBACK_COL_WIDTH = 170;
+const MIN_COL_WIDTH = 64;
+const MAX_COL_WIDTH = 640;
 
 // Columns offered for grouping (subset that makes sense to group by).
-const GROUPABLE = ["status", "type", "company", "city"] as const;
+// Only logical groupings: status + date fields (created/birthday). Date custom
+// fields are added dynamically in the picker.
+const GROUPABLE = ["status", "createdAt", "birthday"] as const;
 
-const FILTER_OPERATORS = ["מכיל", "שווה ל", "מתחיל ב", "לא ריק"] as const;
-type FilterOp = (typeof FILTER_OPERATORS)[number];
-type FilterLogic = "AND" | "OR";
-
-type FilterCondition = {
-  id: string;
-  column: string;
-  op: FilterOp;
-  value: string;
-  // Connector to the PREVIOUS condition. The first condition's value is
-  // ignored; the chain is evaluated left-to-right with AND binding tighter
-  // than OR (no parens — keeps the UI simple).
-  logic: FilterLogic;
-};
+type FilterCondition = FilterConditionBase<string>;
 
 type SavedSegment = {
   name: string;
@@ -145,19 +187,8 @@ type SavedSegment = {
   customFields: CustomFieldDef[];
 };
 
-function evaluateFilterChain(
-  conditions: FilterCondition[],
-  matchOne: (f: FilterCondition) => boolean,
-): boolean {
-  if (conditions.length === 0) return true;
-  const groups: FilterCondition[][] = [[conditions[0]]];
-  for (let i = 1; i < conditions.length; i++) {
-    const f = conditions[i];
-    if (f.logic === "OR") groups.push([f]);
-    else groups[groups.length - 1].push(f);
-  }
-  return groups.some((group) => group.every((f) => matchOne(f)));
-}
+const normalizeFilters = (raw: unknown): FilterCondition[] =>
+  normalizeFiltersShared<string>(raw, "fullName");
 
 function segmentPrefsFromStorage(
   stored: ReturnType<typeof loadSegments>,
@@ -196,6 +227,14 @@ function fmtIsoDate(iso: string | null): string {
   return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}`;
 }
 
+/** Like fmtIsoDate, but appends the time when the value carries one (…T HH:MM). */
+function fmtTriggerDate(value: string | null): string {
+  if (!value) return "";
+  const [datePart, timePart] = value.split("T");
+  const date = fmtIsoDate(datePart);
+  return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
+}
+
 function isEmail(v: string): boolean {
   if (!v) return false;
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
@@ -207,7 +246,7 @@ function isPhone(v: string): boolean {
   return /^\d{7,15}$/.test(digits);
 }
 
-type OpenTool = "filter" | "sort" | "group" | "columns" | null;
+type OpenTool = SharedOpenTool;
 
 // Spreadsheet feel: start with enough empty rows to fill the viewport;
 // more are appended as the user scrolls toward the bottom (≈ infinite).
@@ -230,6 +269,116 @@ export function ContactsView({
   const [contacts, setContacts] = React.useState<Contact[]>(initialContacts);
   const [emptyRows, setEmptyRows] = React.useState(INITIAL_EMPTY_ROWS);
   const scrollRef = React.useRef<HTMLDivElement>(null);
+  const tableRef = React.useRef<HTMLTableElement>(null);
+
+  // Resizable / wrappable columns.
+  const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
+  const [wrapText, setWrapText] = React.useState(false);
+  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
+  const widthOf = (key: string) =>
+    colWidths[key] ?? DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH;
+
+  // Restore persisted widths / wrap / toolbar state after mount.
+  React.useEffect(() => {
+    try {
+      const w = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
+      if (w) setColWidths(JSON.parse(w));
+      setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
+      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
+      setSegmentsCollapsed(
+        localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
+      );
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const toggleToolbar = () =>
+    setToolbarCollapsed((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const toggleSegments = () =>
+    setSegmentsCollapsed((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(SEGMENTS_COLLAPSED_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  const persistWidths = (next: Record<string, number>) => {
+    try {
+      localStorage.setItem(COLWIDTHS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const toggleWrap = () =>
+    setWrapText((on) => {
+      const next = !on;
+      try {
+        localStorage.setItem(WRAP_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+
+  // Drag-to-resize a column from its header's inline-end edge.
+  const startColResize = (key: string, e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = widthOf(key);
+    const rtl =
+      typeof window !== "undefined" &&
+      getComputedStyle(e.currentTarget).direction === "rtl";
+    const onMove = (ev: PointerEvent) => {
+      const delta = rtl ? startX - ev.clientX : ev.clientX - startX;
+      const next = Math.max(
+        MIN_COL_WIDTH,
+        Math.min(MAX_COL_WIDTH, startW + delta),
+      );
+      setColWidths((prev) => ({ ...prev, [key]: next }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setColWidths((prev) => {
+        persistWidths(prev);
+        return prev;
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  /** Double-click the resizer → snap the column to its widest content
+   *  using the shared natural-width helper (which can correctly SHRINK a
+   *  column when content is narrower than its current width). */
+  const autoFitColumn = (key: string) => {
+    const table = tableRef.current;
+    if (!table) return;
+    const measured = computeAutofitWidth(table, key);
+    if (measured == null) return;
+    const next = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, measured));
+    setColWidths((prev) => {
+      const out = { ...prev, [key]: next };
+      persistWidths(out);
+      return out;
+    });
+  };
 
   // Toolbar state.
   const [openTool, setOpenTool] = React.useState<OpenTool>(null);
@@ -276,12 +425,25 @@ export function ContactsView({
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
   const [openContact, setOpenContact] = React.useState<Contact | null>(null);
+  // Which cell is being edited inline: { id: contact id, col: column key }.
+  const [editingCell, setEditingCell] = React.useState<{
+    id: string;
+    col: string;
+  } | null>(null);
 
   const [excelOpen, setExcelOpen] = React.useState(false);
   const [bulkStatusOpen, setBulkStatusOpen] = React.useState(false);
   const [toast, setToast] = React.useState<string | null>(null);
+  // Whether the current toast offers "undo". Only true for permanent deletes —
+  // edits never show an undo notification.
+  const [toastUndo, setToastUndo] = React.useState(false);
   const [errorToast, setErrorToast] = React.useState<string | null>(null);
   const undoRef = React.useRef<(() => void) | null>(null);
+
+  const showToast = React.useCallback((message: string, undoable = false) => {
+    setToast(message);
+    setToastUndo(undoable);
+  }, []);
 
   const commitDelete = useDelayedDelete(
     setContacts,
@@ -292,7 +454,9 @@ export function ContactsView({
 
   React.useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 5000);
+    // Undo button is only live for UNDO_MS (3s); keep the toast on screen for
+    // exactly that long so it can't outlive the action it's offering to undo.
+    const t = window.setTimeout(() => setToast(null), UNDO_MS);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -363,7 +527,7 @@ export function ContactsView({
         setSortDir("asc");
         return;
       }
-      setFilters(seg.filters ?? []);
+      setFilters(normalizeFilters(seg.filters));
       setHiddenCols(new Set(seg.hiddenCols ?? []));
       setGroupKey(seg.groupKey ?? null);
       setSortKey(seg.sortKey ?? null);
@@ -395,7 +559,7 @@ export function ContactsView({
       const activeName = stored.segments[stored.activeSegment];
       const activeSeg = activeName ? saved[activeName] : undefined;
       if (activeSeg) {
-        setFilters(activeSeg.filters ?? []);
+        setFilters(normalizeFilters(activeSeg.filters));
         setHiddenCols(new Set(activeSeg.hiddenCols ?? []));
         setGroupKey(activeSeg.groupKey ?? null);
         setSortKey(activeSeg.sortKey ?? null);
@@ -503,8 +667,13 @@ export function ContactsView({
     });
   };
 
-  // Persist an edit made from the contact drawer.
-  const editContact = (id: string, patch: Partial<ContactInput>) => {
+  // Persist an edit. `silent` skips the success toast (used for drawer detail
+  // edits, which fire field-by-field and shouldn't notify on each change).
+  const editContact = (
+    id: string,
+    patch: Partial<ContactInput>,
+    opts?: { silent?: boolean },
+  ) => {
     const before = contacts.find((c) => c.id === id);
     setContacts((prev) =>
       prev.map((c) => (c.id === id ? { ...c, ...patch } : c)),
@@ -528,8 +697,25 @@ export function ContactsView({
       const saved = res.data;
       setContacts((prev) => prev.map((c) => (c.id === id ? saved : c)));
       setOpenContact((cur) => (cur && cur.id === id ? saved : cur));
-      setToast("הפעולה בוצעה בהצלחה");
+      if (!opts?.silent) showToast("הפעולה בוצעה בהצלחה");
     });
+  };
+
+  // Inline cell edit: build the patch for the edited column and persist it
+  // (no-ops when the value is unchanged).
+  const commitCellEdit = (c: Contact, col: string, raw: string) => {
+    setEditingCell(null);
+    const patch = buildContactPatch(c, col, raw, customFields);
+    if (!patch) return;
+    if (contactColEditValue(c, col) === raw) return;
+    editContact(c.id, patch, { silent: true });
+  };
+
+  const cellEdit = {
+    editingCell,
+    start: (c: Contact, col: string) => setEditingCell({ id: c.id, col }),
+    commit: commitCellEdit,
+    cancel: () => setEditingCell(null),
   };
 
   const clearSelection = () => setSelected(new Set());
@@ -545,7 +731,7 @@ export function ContactsView({
     const ids = [...selected];
     deleteContactsById(ids);
     setSelected(new Set());
-    setToast("הפעולה בוצעה בהצלחה");
+    showToast("הפעולה בוצעה בהצלחה", true);
   };
 
   const setStatusForSelected = (status: ContactStatus) => {
@@ -584,7 +770,7 @@ export function ContactsView({
       byStatus.forEach((bIds, st) => void setContactsStatusAction(bIds, st));
     };
     setBulkStatusOpen(false);
-    setToast("הפעולה בוצעה בהצלחה");
+    showToast("הפעולה בוצעה בהצלחה", true);
   };
   // Index of the tab being renamed inline (double-click), or null.
   const [editingSegment, setEditingSegment] = React.useState<number | null>(
@@ -619,20 +805,15 @@ export function ContactsView({
     [resolvedUserId, segments, activeSegment],
   );
 
-  // Switch tab: persist outgoing segment view, then load the target's filters.
+  // Switch tab: load the target's saved snapshot. Explicit-save model — any
+  // unsaved edits on the outgoing tab are discarded.
   const switchToSegment = (index: number) => {
     if (index === activeSegment) return;
-    const outgoingName = segments[activeSegment];
     const incomingName = segments[index];
-    const nextSaved = { ...savedSegments };
-    if (outgoingName) {
-      nextSaved[outgoingName] = buildSegmentSnapshot(outgoingName);
-    }
-    const incomingSeg = incomingName ? nextSaved[incomingName] : undefined;
-    setSavedSegments(nextSaved);
+    const incomingSeg = incomingName ? savedSegments[incomingName] : undefined;
     setActiveSegment(index);
     applySegmentState(incomingSeg);
-    persistSegmentsToStorage(segments, index, nextSaved);
+    persistSegmentsToStorage(segments, index, savedSegments);
   };
 
   const startRenameSegment = (index: number) => {
@@ -691,15 +872,11 @@ export function ContactsView({
       setErrorToast("שם הפילוח כבר קיים");
       return false;
     }
-    const nextSaved = { ...savedSegments };
-    const outgoingName = segments[activeSegment];
-    if (outgoingName) {
-      nextSaved[outgoingName] = buildSegmentSnapshot(outgoingName);
-    }
+    // Explicit-save model: outgoing segment's saved snapshot is left untouched.
     const snapshot = withCurrentFilters
       ? buildSegmentSnapshot(name)
       : buildEmptySegmentSnapshot(name);
-    nextSaved[name] = snapshot;
+    const nextSaved = { ...savedSegments, [name]: snapshot };
     const nextSegments = [...segments, name];
     const nextActive = nextSegments.length - 1;
     setSegments(nextSegments);
@@ -715,7 +892,7 @@ export function ContactsView({
     if (!name) return;
     if (namePrompt === "tab" || namePrompt === "segment") {
       if (createSegmentTab(name, namePrompt === "segment")) {
-        setToast("הפעולה בוצעה בהצלחה");
+        showToast("הפעולה בוצעה בהצלחה");
       }
     }
     setNamePrompt(null);
@@ -768,6 +945,16 @@ export function ContactsView({
   const coreColumnOrder = columnOrder.filter(isCoreColumn);
   const formColumnOrder = columnOrder.filter(isFormFieldColumn);
   const customColumnOrder = columnOrder.filter(isCustomSectionColumn);
+  // Split the form fields into themed groups for the column picker.
+  const marketingColumnOrder = formColumnOrder.filter((k) =>
+    k.startsWith("utm_"),
+  );
+  const financeColumnOrder = formColumnOrder.filter((k) =>
+    k.startsWith("bank"),
+  );
+  const addressColumnOrder = formColumnOrder.filter(
+    (k) => !k.startsWith("utm_") && !k.startsWith("bank"),
+  );
 
   const columnSection = (key: string) => {
     if (isCoreColumn(key)) return "core";
@@ -871,41 +1058,21 @@ export function ContactsView({
     persistCustomView(nextFields, nextOrder);
   };
 
-  // Keep the active tab's saved snapshot in sync while editing filters/columns.
-  const segmentViewSyncReady = React.useRef(false);
-  React.useEffect(() => {
-    if (!segmentViewSyncReady.current) {
-      segmentViewSyncReady.current = true;
-      return;
-    }
+  // Explicit-save model: edits stay in-memory until the user clicks
+  // "Save Current Segment" (overwrites the active segment) or "Save as New
+  // Segment" (creates a new tab). Tab switches and reloads discard unsaved
+  // changes — by design, so the saved snapshot is the source of truth.
+  const saveCurrentSegment = () => {
     const name = segments[activeSegment];
     if (!name) return;
-    setSavedSegments((prev) => {
-      const snap = buildSegmentSnapshot(name);
-      const next = { ...prev, [name]: snap };
-      persistSegmentsToStorage(segments, activeSegment, next);
-      return next;
-    });
-  }, [
-    filters,
-    hiddenCols,
-    groupKey,
-    sortKey,
-    sortDir,
-    columnOrder,
-    customFields,
-    activeSegment,
-    segments,
-    buildSegmentSnapshot,
-    persistSegmentsToStorage,
-  ]);
+    const snap = buildSegmentSnapshot(name);
+    const nextSaved = { ...savedSegments, [name]: snap };
+    setSavedSegments(nextSaved);
+    persistSegmentsToStorage(segments, activeSegment, nextSaved);
+    showToast("הפילוח נשמר");
+  };
 
-  // Save active filters as a new segmentation tab (does not overwrite current tab).
-  const saveCurrentSegment = () => {
-    if (filters.length === 0) {
-      setErrorToast("הוסף לפחות תנאי סינון אחד");
-      return;
-    }
+  const saveAsNewSegment = () => {
     let n = segments.length + 1;
     let suggested = `פילוח ${n}`;
     while (segments.includes(suggested)) {
@@ -915,6 +1082,30 @@ export function ContactsView({
     setNameValue(suggested);
     setNamePrompt("segment");
   };
+
+  // True when the current view differs from the active segment's saved snapshot.
+  const isDirty = React.useMemo(() => {
+    const name = segments[activeSegment];
+    const saved = name ? savedSegments[name] : undefined;
+    const cur = buildSegmentSnapshot(name ?? "");
+    if (!saved) {
+      return (
+        cur.filters.length > 0 ||
+        cur.hiddenCols.length > 0 ||
+        cur.groupKey !== null ||
+        cur.sortKey !== null ||
+        cur.sortDir !== "asc"
+      );
+    }
+    return (
+      JSON.stringify(cur.filters) !== JSON.stringify(saved.filters) ||
+      JSON.stringify(cur.hiddenCols) !== JSON.stringify(saved.hiddenCols) ||
+      cur.groupKey !== saved.groupKey ||
+      cur.sortKey !== saved.sortKey ||
+      cur.sortDir !== saved.sortDir ||
+      JSON.stringify(cur.columnOrder) !== JSON.stringify(saved.columnOrder)
+    );
+  }, [segments, activeSegment, savedSegments, buildSegmentSnapshot]);
 
   const handleScroll = React.useCallback(() => {
     const el = scrollRef.current;
@@ -954,11 +1145,12 @@ export function ContactsView({
     contactColumnValue(c, key, fmtIsoDate);
 
   const matchesFilter = (c: Contact, f: FilterCondition) => {
-    const field = valueOf(c, f.column);
-    const v = f.value.trim();
+    const raw = valueOf(c, f.column);
+    const field = raw.toLowerCase();
+    const v = f.value.trim().toLowerCase();
     switch (f.op) {
       case "לא ריק":
-        return field.trim().length > 0;
+        return raw.trim().length > 0;
       case "שווה ל":
         return field === v;
       case "מתחיל ב":
@@ -998,7 +1190,7 @@ export function ContactsView({
     filtered.length > 0 && filtered.every((c) => selected.has(c.id));
 
   const toggleAll = () => {
-    setSelected((prev) => {
+    setSelected(() => {
       if (allSelected) return new Set();
       return new Set(filtered.map((c) => c.id));
     });
@@ -1062,22 +1254,58 @@ export function ContactsView({
           })}
         </div>
 
-        <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
-          <SearchIcon size={16} className="shrink-0 text-[var(--color-fg-muted)]" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="חיפוש חופשי..."
-            className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
-          />
-        </label>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleToolbar}
+            aria-expanded={!toolbarCollapsed}
+            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
+            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
+            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <svg
+              width="17"
+              height="17"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className={[
+                "transition-transform",
+                toolbarCollapsed ? "" : "rotate-180",
+              ].join(" ")}
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+          <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+            <SearchIcon
+              size={16}
+              className="shrink-0 text-[var(--color-fg-muted)]"
+            />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="חיפוש חופשי..."
+              className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
+            />
+          </label>
+        </div>
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — action group on the right (RTL start), Excel I/O on the
-          left (RTL end). */}
-      <div className="flex items-center justify-between gap-4 px-8 py-4">
+      {/* Toolbar — collapses entirely via the toggle next to the search. */}
+      <div
+        className={
+          toolbarCollapsed
+            ? "hidden"
+            : "flex items-center justify-between gap-4 px-8 py-4"
+        }
+      >
         <div className="flex items-center gap-5">
           <button
             type="button"
@@ -1100,6 +1328,7 @@ export function ContactsView({
             <CheckCircleGlyph />
             <span>מצב בחירה</span>
           </button>
+          <div className="flex items-center gap-5">
           {/* Filter */}
           <ToolbarPopover
             id="filter"
@@ -1109,119 +1338,31 @@ export function ContactsView({
             label="סינון נתונים"
             width={280}
           >
-            <PanelHeader
-              title="סינון נתונים"
-              action="נקה הכל"
-              onAction={() => setFilters([])}
+            <FilterChainPanel<string>
+              filters={filters}
+              columnOptions={[
+                ...CONTACT_CORE_COLUMNS.map((c) => ({
+                  value: c.key,
+                  label: c.label,
+                })),
+                ...CONTACT_FORM_FIELD_COLUMNS.map((c) => ({
+                  value: c.key,
+                  label: c.label,
+                })),
+                {
+                  value: BIRTHDAY_COLUMN_KEY,
+                  label: CONTACT_BIRTHDAY_COLUMN.label,
+                },
+                ...customFields.map((cf) => ({
+                  value: cf.id,
+                  label: cf.label,
+                })),
+              ]}
+              onAdd={addFilter}
+              onUpdate={updateFilter}
+              onRemove={removeFilter}
+              onClear={() => setFilters([])}
             />
-            <div className="flex flex-col gap-3 p-3">
-              {filters.length === 0 && (
-                <p className="px-1 py-2 text-center text-[13px] text-[var(--color-fg-muted)]">
-                  אין תנאי סינון פעיל
-                </p>
-              )}
-              {filters.map((f, idx) => (
-                <React.Fragment key={f.id}>
-                  {idx > 0 && (
-                    <div className="flex justify-center">
-                      <div className="inline-flex rounded-full bg-[var(--color-bg-soft)] p-0.5">
-                        {(["AND", "OR"] as FilterLogic[]).map((l) => (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() => updateFilter(f.id, { logic: l })}
-                            className={[
-                              "rounded-full px-3 py-1 text-[11px] font-bold transition-colors",
-                              f.logic === l
-                                ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_2px_rgba(15,17,21,0.08)]"
-                                : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-                            ].join(" ")}
-                          >
-                            {l === "AND" ? "וגם" : "או"}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 p-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[12px] font-semibold text-[var(--color-fg-muted)]">
-                        תנאי {idx + 1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => removeFilter(f.id)}
-                        aria-label="הסר תנאי"
-                        className="grid h-5 w-5 place-items-center rounded-full text-[#FF2056] transition-colors hover:bg-[#FF2056]/10"
-                      >
-                        <svg
-                          width="11"
-                          height="11"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M18 6 6 18M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <PanelSelect
-                        value={f.column}
-                        onChange={(v) => updateFilter(f.id, { column: v })}
-                        options={[
-                          ...CONTACT_CORE_COLUMNS.map((c) => ({
-                            value: c.key,
-                            label: c.label,
-                          })),
-                          ...CONTACT_FORM_FIELD_COLUMNS.map((c) => ({
-                            value: c.key,
-                            label: c.label,
-                          })),
-                          {
-                            value: BIRTHDAY_COLUMN_KEY,
-                            label: CONTACT_BIRTHDAY_COLUMN.label,
-                          },
-                          ...customFields.map((cf) => ({
-                            value: cf.id,
-                            label: cf.label,
-                          })),
-                        ]}
-                      />
-                      <PanelSelect
-                        value={f.op}
-                        onChange={(v) =>
-                          updateFilter(f.id, { op: v as FilterOp })
-                        }
-                        options={FILTER_OPERATORS.map((o) => ({
-                          value: o,
-                          label: o,
-                        }))}
-                      />
-                      <input
-                        value={f.value}
-                        onChange={(e) =>
-                          updateFilter(f.id, { value: e.target.value })
-                        }
-                        placeholder="ערך לסינון..."
-                        disabled={f.op === "לא ריק"}
-                        className="h-9 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-50"
-                      />
-                    </div>
-                  </div>
-                </React.Fragment>
-              ))}
-              <button
-                type="button"
-                onClick={addFilter}
-                className="h-10 rounded-xl border border-dashed border-[var(--color-border)] text-[13px] font-medium text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
-              >
-                + הוסף תנאי חדש
-              </button>
-            </div>
           </ToolbarPopover>
 
           {/* Sort */}
@@ -1234,21 +1375,15 @@ export function ContactsView({
             width={220}
             scrollable
           >
-            <PanelHeader title="בחר עמודה למיון" />
-            <div className="py-1.5">
-              {orderedColumns.map((col) => (
-                <PanelItem
-                  key={col.key}
-                  active={sortKey === col.key}
-                  onClick={() => {
-                    setSortKey((k) => (k === col.key ? null : col.key));
-                    setOpenTool(null);
-                  }}
-                >
-                  {col.label}
-                </PanelItem>
-              ))}
-            </div>
+            <SortPanel
+              columns={orderedColumns.map((c) => ({
+                key: c.key,
+                label: c.label,
+              }))}
+              value={sortKey}
+              onChange={setSortKey}
+              onClose={() => setOpenTool(null)}
+            />
           </ToolbarPopover>
 
           {/* Group */}
@@ -1260,41 +1395,19 @@ export function ContactsView({
             label="קיבוץ שורות"
             width={220}
             scrollable
+            active={!!groupKey}
           >
-            <PanelHeader
-              title="קבץ לפי"
-              action={groupKey ? "נקה קיבוץ" : undefined}
-              onAction={() => {
-                setGroupKey(null);
-                setOpenTool(null);
-              }}
+            <GroupPanel
+              options={[
+                ...GROUPABLE.map((key) => ({ key, label: labelOf(key) })),
+                ...customFields
+                  .filter((cf) => cf.type === "date")
+                  .map((cf) => ({ key: cf.id, label: cf.label })),
+              ]}
+              value={groupKey}
+              onChange={setGroupKey}
+              onClose={() => setOpenTool(null)}
             />
-            <div className="py-1.5">
-              {GROUPABLE.map((key) => (
-                <PanelItem
-                  key={key}
-                  active={groupKey === key}
-                  onClick={() => {
-                    setGroupKey((g) => (g === key ? null : key));
-                    setOpenTool(null);
-                  }}
-                >
-                  {labelOf(key)}
-                </PanelItem>
-              ))}
-              {customFields.map((cf) => (
-                <PanelItem
-                  key={cf.id}
-                  active={groupKey === cf.id}
-                  onClick={() => {
-                    setGroupKey((g) => (g === cf.id ? null : cf.id));
-                    setOpenTool(null);
-                  }}
-                >
-                  {cf.label}
-                </PanelItem>
-              ))}
-            </div>
           </ToolbarPopover>
 
           {/* Hide columns */}
@@ -1338,28 +1451,38 @@ export function ContactsView({
                 className="border-t border-[var(--color-border-soft)]"
               />
 
-              <PanelHeader title="שדות מהטופס" bordered={false} />
-              <div className="py-1.5">
-                <SortableContext
-                  items={formColumnOrder}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {formColumnOrder.map((key) => (
-                    <SortableColumnRow
-                      key={key}
-                      colKey={key}
-                      label={labelOf(key)}
-                      visible={!hiddenCols.has(key)}
-                      onToggle={() => toggleColumn(key)}
-                    />
-                  ))}
-                </SortableContext>
-              </div>
-
-              <div
-                role="separator"
-                className="border-t border-[var(--color-border-soft)]"
-              />
+              {[
+                { title: "שיווק", keys: marketingColumnOrder },
+                { title: "כספים", keys: financeColumnOrder },
+                { title: "כתובת", keys: addressColumnOrder },
+              ].map(
+                (group) =>
+                  group.keys.length > 0 && (
+                    <React.Fragment key={group.title}>
+                      <PanelHeader title={group.title} bordered={false} />
+                      <div className="py-1.5">
+                        <SortableContext
+                          items={group.keys}
+                          strategy={verticalListSortingStrategy}
+                        >
+                          {group.keys.map((key) => (
+                            <SortableColumnRow
+                              key={key}
+                              colKey={key}
+                              label={labelOf(key)}
+                              visible={!hiddenCols.has(key)}
+                              onToggle={() => toggleColumn(key)}
+                            />
+                          ))}
+                        </SortableContext>
+                      </div>
+                      <div
+                        role="separator"
+                        className="border-t border-[var(--color-border-soft)]"
+                      />
+                    </React.Fragment>
+                  ),
+              )}
 
               <PanelHeader
                 title="שדות מותאמים"
@@ -1409,7 +1532,38 @@ export function ContactsView({
               </div>
             </DndContext>
           </ToolbarPopover>
+          </div>
         </div>
+        <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={toggleWrap}
+          aria-pressed={wrapText}
+          aria-label="גלישת טקסט"
+          title="גלישת טקסט בעמודות"
+          className={[
+            "grid h-9 w-9 place-items-center rounded-lg transition-colors",
+            wrapText
+              ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+              : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
+          ].join(" ")}
+        >
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M4 6h16M4 18h6" />
+            <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
+            <path d="m13 15-2.5 3 2.5 3" />
+          </svg>
+        </button>
         <button
           type="button"
           onClick={() => setExcelOpen(true)}
@@ -1419,95 +1573,22 @@ export function ContactsView({
         >
           <UploadGlyph />
         </button>
+        </div>
       </div>
 
       {/* Active filters bar — only when there are filter conditions. */}
-      {filters.length > 0 && (
-        <div className="flex items-center gap-3 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/50 px-8 py-3">
-          <span className="shrink-0 text-[13px] font-medium text-[var(--color-fg-muted)]">
-            סינונים פעילים:
-          </span>
-          <div className="scrollbar-modern -my-1 flex min-w-0 items-center gap-2.5 overflow-x-auto py-2">
-            {filters.map((f, idx) => (
-              <React.Fragment key={f.id}>
-                {idx > 0 && (
-                  <span className="shrink-0 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--color-fg-muted)]">
-                    {f.logic === "AND" ? "וגם" : "או"}
-                  </span>
-                )}
-              <span
-                className="flex shrink-0 items-stretch overflow-hidden rounded-[12px] bg-white text-[13px] shadow-[0px_1px_3px_rgba(0,0,0,0.1),0px_1px_2px_-1px_rgba(0,0,0,0.1)]"
-              >
-                {/* Column — gray segment, rightmost (RTL start). */}
-                <span className="flex items-center bg-[#EBEEF3] px-4 py-2 font-bold text-[var(--color-fg-muted)]">
-                  {labelOf(f.column)}
-                </span>
-                {/* Operator + value, on white. */}
-                <span className="flex items-center gap-1 px-3">
-                  <span className="font-bold text-[var(--color-fg)]">
-                    {f.op}
-                  </span>
-                  {f.op !== "לא ריק" && (
-                    <span className="font-bold text-[var(--color-primary-strong)]">
-                      &quot;{f.value || "..."}&quot;
-                    </span>
-                  )}
-                </span>
-                {/* × close — leftmost (RTL end). */}
-                <button
-                  type="button"
-                  onClick={() => removeFilter(f.id)}
-                  aria-label="הסר סינון"
-                  className="flex items-center pl-3 pr-1 text-[var(--color-fg-subtle)] transition-colors hover:text-[var(--color-fg)]"
-                >
-                  <svg
-                    width="11"
-                    height="11"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M18 6 6 18M6 6l12 12" />
-                  </svg>
-                </button>
-              </span>
-              </React.Fragment>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={saveCurrentSegment}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-[12px] border border-dashed border-[var(--color-primary)] bg-white px-3.5 py-1.5 text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
-          >
-            <span>שמור כסגמנט</span>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 17v5" />
-              <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilters([])}
-            className="shrink-0 text-[13px] font-medium text-[var(--color-primary-strong)] hover:underline"
-          >
-            נקה הכל
-          </button>
-        </div>
-      )}
+      <ActiveFiltersBar<string>
+        filters={filters}
+        labelOf={(k) => labelOf(k)}
+        onRemove={removeFilter}
+        onClear={() => setFilters([])}
+        onSave={saveCurrentSegment}
+        onSaveAs={saveAsNewSegment}
+        saveDisabled={!isDirty}
+        saveTitle={
+          isDirty ? "שמור שינויים לפילוח הנוכחי" : "אין שינויים לשמור"
+        }
+      />
 
       {/* Table */}
       <div
@@ -1515,7 +1596,26 @@ export function ContactsView({
         onScroll={handleScroll}
         className="scrollbar-modern flex-1 overflow-auto border-t border-[var(--color-border-soft)]"
       >
-        <table className="w-full border-collapse text-right">
+        <table
+          ref={tableRef}
+          className={[
+            "cv-grid border-collapse text-right",
+            wrapText ? "cv-grid--wrap" : "",
+          ].join(" ")}
+          style={{
+            width:
+              (selectionMode ? 48 : 0) +
+              48 +
+              visibleColumns.reduce((sum, c) => sum + widthOf(c.key), 0),
+          }}
+        >
+          <colgroup>
+            {selectionMode && <col style={{ width: 48 }} />}
+            <col style={{ width: 48 }} />
+            {visibleColumns.map((col) => (
+              <col key={col.key} style={{ width: widthOf(col.key) }} />
+            ))}
+          </colgroup>
           <thead className="sticky top-0 z-10 bg-[var(--color-bg-soft)]">
             <tr className="text-[13px] font-semibold text-[var(--color-fg)]">
               {selectionMode && (
@@ -1531,13 +1631,13 @@ export function ContactsView({
               {visibleColumns.map((col) => {
                 const sorted = sortKey === col.key;
                 return (
-                  <Th key={col.key}>
+                  <Th key={col.key} colKey={col.key} className="relative">
                     <button
                       type="button"
                       onClick={() => cycleSort(col.key)}
                       className="group/th flex w-full items-center justify-between gap-2"
                     >
-                      <span>{col.label}</span>
+                      <span className="min-w-0 truncate">{col.label}</span>
                       <span
                         aria-hidden="true"
                         className={[
@@ -1550,6 +1650,15 @@ export function ContactsView({
                         <SortArrowsGlyph dir={sorted ? sortDir : null} />
                       </span>
                     </button>
+                    <span
+                      className="cv-col-resizer"
+                      role="separator"
+                      aria-orientation="vertical"
+                      aria-label={`שנה רוחב עמודה ${col.label}`}
+                      title="גרור לשינוי רוחב · לחיצה כפולה להתאמה אוטומטית"
+                      onPointerDown={(e) => startColResize(col.key, e)}
+                      onDoubleClick={() => autoFitColumn(col.key)}
+                    />
                   </Th>
                 );
               })}
@@ -1603,6 +1712,8 @@ export function ContactsView({
                         toggleOne,
                         setOpenContact,
                         setContactStatus,
+                        cellEdit,
+                        query,
                       ),
                     );
                   }
@@ -1620,6 +1731,8 @@ export function ContactsView({
                       toggleOne,
                       setOpenContact,
                       setContactStatus,
+                      cellEdit,
+                      query,
                     ),
                   );
                 }
@@ -1667,53 +1780,94 @@ export function ContactsView({
 
       {/* Bottom segmentation tab strip */}
       <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
-        {segments.map((seg, i) => {
-          const active = i === activeSegment;
-          const editing = editingSegment === i;
-          return (
-            <div
-              key={i}
-              onClick={() => !editing && switchToSegment(i)}
-              onDoubleClick={() => startRenameSegment(i)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setSegMenu({ x: e.clientX, y: e.clientY, index: i });
-              }}
-              className={[
-                "flex cursor-pointer items-center border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
-                active
-                  ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
-                  : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-              ].join(" ")}
-            >
-              {editing ? (
-                <input
-                  autoFocus
-                  value={draftName}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  onBlur={commitRenameSegment}
-                  onClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") commitRenameSegment();
-                    if (e.key === "Escape") setEditingSegment(null);
-                  }}
-                  className="w-[120px] rounded-md bg-transparent text-center outline-none ring-1 ring-[var(--color-primary)]"
-                />
-              ) : (
-                seg
-              )}
-            </div>
-          );
-        })}
-        {/* Add-segment button. */}
+        {/* Collapse/expand the entire segments row. */}
         <button
           type="button"
-          onClick={addSegment}
-          aria-label="הוסף פילוח"
-          className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+          onClick={toggleSegments}
+          aria-label={segmentsCollapsed ? "הצג פילוחים" : "הסתר פילוחים"}
+          aria-expanded={!segmentsCollapsed}
+          title={segmentsCollapsed ? "הצג פילוחים" : "הסתר פילוחים"}
+          className="grid w-10 shrink-0 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
         >
-          <PlusGlyph />
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className={[
+              "transition-transform",
+              segmentsCollapsed ? "-rotate-90" : "",
+            ].join(" ")}
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
         </button>
+        {!segmentsCollapsed && (
+          <>
+            {segments.map((seg, i) => {
+              const active = i === activeSegment;
+              const editing = editingSegment === i;
+              const showDirty = active && isDirty;
+              return (
+                <div
+                  key={i}
+                  onClick={() => !editing && switchToSegment(i)}
+                  onDoubleClick={() => startRenameSegment(i)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSegMenu({ x: e.clientX, y: e.clientY, index: i });
+                  }}
+                  className={[
+                    "flex cursor-pointer items-center gap-2 border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
+                    active
+                      ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
+                      : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  {editing ? (
+                    <input
+                      autoFocus
+                      value={draftName}
+                      onChange={(e) => setDraftName(e.target.value)}
+                      onBlur={commitRenameSegment}
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") commitRenameSegment();
+                        if (e.key === "Escape") setEditingSegment(null);
+                      }}
+                      className="w-[120px] rounded-md bg-transparent text-center outline-none ring-1 ring-[var(--color-primary)]"
+                    />
+                  ) : (
+                    <>
+                      <span>{seg}</span>
+                      {showDirty && (
+                        <span
+                          aria-label="שינויים שלא נשמרו"
+                          title="שינויים שלא נשמרו"
+                          className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--color-primary)]"
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+            {/* Add-segment button. */}
+            <button
+              type="button"
+              onClick={addSegment}
+              aria-label="הוסף פילוח"
+              className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+            >
+              <PlusGlyph />
+            </button>
+          </>
+        )}
       </div>
 
       {/* Segmentation tab right-click context menu. */}
@@ -1778,13 +1932,15 @@ export function ContactsView({
         )}
 
       {excelOpen && (
-        <ExcelDialog
-          contacts={contacts}
+        <ExcelImportExportDialog
+          items={contacts}
           columns={mergeColumnOrderWithCustomFields(
             DEFAULT_COLUMN_ORDER,
             customFields,
           ).map((key) => ({ key, label: labelOf(key) }))}
           getCellValue={valueOf}
+          fileName="contacts.csv"
+          subtitle="ייבוא או ייצוא של רשימת אנשי הקשר"
           onClose={() => setExcelOpen(false)}
         />
       )}
@@ -1808,19 +1964,19 @@ export function ContactsView({
       {openContact && (
         <ContactDrawer
           contact={openContact}
-          customFields={customFields}
           allContacts={contacts}
+          customFields={customFields}
           undoRef={undoRef}
-          onSuccessToast={setToast}
+          onSuccessToast={showToast}
           onErrorToast={setErrorToast}
           childrenRefreshKey={drawerChildrenRefresh}
           onClose={() => setOpenContact(null)}
           onDelete={() => {
             deleteContactsById([openContact.id]);
             setOpenContact(null);
-            setToast("הפעולה בוצעה בהצלחה");
+            showToast("הפעולה בוצעה בהצלחה", true);
           }}
-          onSave={(patch) => editContact(openContact.id, patch)}
+          onSave={(patch) => editContact(openContact.id, patch, { silent: true })}
           onUploadFiles={async (contactId, files) => {
             const uploadErrors = await uploadContactFiles(contactId, files);
             if (uploadErrors.length) {
@@ -2056,17 +2212,19 @@ export function ContactsView({
             {/* Push the undo + close to the left edge. */}
             <div className="flex-1" />
 
-            <button
-              type="button"
-              onClick={() => {
-                undoRef.current?.();
-                undoRef.current = null;
-                setToast(null);
-              }}
-              className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
-            >
-              ביטל הפעולה
-            </button>
+            {toastUndo && (
+              <button
+                type="button"
+                onClick={() => {
+                  undoRef.current?.();
+                  undoRef.current = null;
+                  setToast(null);
+                }}
+                className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
+              >
+                ביטל הפעולה
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setToast(null)}
@@ -2140,202 +2298,6 @@ export function ContactsView({
   );
 }
 
-function ExcelDialog({
-  contacts,
-  columns,
-  getCellValue,
-  onClose,
-}: {
-  contacts: Contact[];
-  columns: { key: string; label: string }[];
-  getCellValue: (c: Contact, key: string) => string;
-  onClose: () => void;
-}) {
-  const [tab, setTab] = React.useState<"import" | "export">("export");
-  const [fileName, setFileName] = React.useState<string | null>(null);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const exportCsv = () => {
-    const esc = (v: string) =>
-      /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-    const header = columns.map((c) => esc(c.label)).join(",");
-    const rows = contacts.map((c) =>
-      columns.map((col) => esc(getCellValue(c, col.key))).join(","),
-    );
-    // BOM so Excel reads Hebrew/UTF-8 correctly.
-    const csv = "﻿" + [header, ...rows].join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "contacts.csv";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const tabClass = (active: boolean) =>
-    [
-      "flex-1 rounded-xl py-2.5 text-[14px] font-semibold transition-colors",
-      active
-        ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
-        : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-    ].join(" ");
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="ניהול נתוני אקסל"
-      onClick={onClose}
-      className="dialog-anim-backdrop fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
-    >
-      <div
-        dir="rtl"
-        onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card w-full max-w-xl overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
-      >
-        {/* Header */}
-        <div className="flex items-start justify-between gap-4 p-6">
-          <div>
-            <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
-              ניהול נתוני אקסל
-            </h2>
-            <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
-              ייבוא או ייצוא של רשימת אנשי הקשר
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="סגור"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-
-        <div className="h-px bg-[var(--color-border-soft)]" />
-
-        <div className="p-6">
-          {/* Tabs — import on the right (RTL start), export on the left. */}
-          <div className="flex gap-1 rounded-2xl bg-[var(--color-bg-soft)] p-1">
-            <button
-              type="button"
-              onClick={() => setTab("import")}
-              className={tabClass(tab === "import")}
-            >
-              העלאת קובץ
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("export")}
-              className={tabClass(tab === "export")}
-            >
-              ייצוא נתונים
-            </button>
-          </div>
-
-          {/* Content */}
-          <div className="mt-5 flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--color-border)] px-6 py-10 text-center">
-            <img
-              src={
-                tab === "export"
-                  ? "/assets/export.svg"
-                  : "/assets/import.svg"
-              }
-              alt=""
-              width={120}
-              height={98}
-              className="select-none"
-              draggable={false}
-            />
-            {tab === "export" ? (
-              <>
-                <p className="text-[18px] font-bold text-[var(--color-fg)]">
-                  ייצוא כל העמודות והנתונים לקובץ Excel / CSV
-                </p>
-                <p className="text-[14px] text-[var(--color-fg-muted)]">
-                  ייצוא של כל הנתונים הקיימים במערכת לקובץ אקסל מסודר.
-                </p>
-                <button
-                  type="button"
-                  onClick={exportCsv}
-                  className="mt-2 inline-flex h-12 items-center gap-2 rounded-full bg-[var(--color-fg)] px-6 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
-                >
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <path d="M7 10l5 5 5-5" />
-                    <path d="M12 15V3" />
-                  </svg>
-                  <span>הורדת הנתונים לאקסל</span>
-                </button>
-              </>
-            ) : (
-              <>
-                <p className="text-[18px] font-bold text-[var(--color-fg)]">
-                  לחץ להעלאת קובץ Excel / CSV
-                </p>
-                <p className="text-[14px] text-[var(--color-fg-muted)]">
-                  גרור את הקובץ לכאן כדי לייבא את כל הלקוחות והלידים
-                </p>
-                <input
-                  ref={inputRef}
-                  type="file"
-                  accept=".csv,.xlsx,.xls"
-                  className="hidden"
-                  onChange={(e) =>
-                    setFileName(e.target.files?.[0]?.name ?? null)
-                  }
-                />
-                <button
-                  type="button"
-                  onClick={() => inputRef.current?.click()}
-                  className="mt-2 h-11 rounded-full border border-[var(--color-border)] bg-white px-6 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-                >
-                  עיון במחשב
-                </button>
-                {fileName && (
-                  <p className="text-[12px] text-[var(--color-fg-muted)]">
-                    נבחר: {fileName}
-                  </p>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 // Hoisted to module scope: defining these inside NewContactDialog made them
 // fresh component identities on every keystroke, so React remounted each
@@ -2799,9 +2761,16 @@ function NewContactDialog({
                 />
                 {birthdayPickerOpen && (
                   <DatePicker
-                    value={birthday}
+                    value={(birthday ?? "").split("T")[0] || null}
+                    time={((birthday ?? "").split("T")[1] ?? "09:00").slice(
+                      0,
+                      5,
+                    )}
+                    initialWithTime={(birthday ?? "").includes("T")}
                     anchorRect={birthdayAnchor}
-                    onChange={(d) => setBirthday(d)}
+                    onChange={(d, t) =>
+                      setBirthday(d ? (t ? `${d}T${t}` : d) : null)
+                    }
                     onClose={() => setBirthdayPickerOpen(false)}
                   />
                 )}
@@ -3183,7 +3152,7 @@ function DatePickerTrigger({
             : "text-[var(--color-fg-subtle)]"
         }
       >
-        {value ? fmtIsoDate(value) : "בחר תאריך"}
+        {value ? fmtTriggerDate(value) : "בחר תאריך"}
       </span>
       <span
         aria-hidden="true"
@@ -3211,11 +3180,12 @@ function CustomFieldInput({
   const [numericError, setNumericError] = React.useState("");
 
   if (field.type === "date") {
-    const v = value ? String(value) : null;
+    const raw = value ? String(value) : "";
+    const [datePart, timePart] = raw.split("T");
     return (
       <>
         <DatePickerTrigger
-          value={v}
+          value={raw || null}
           triggerRef={triggerRef}
           onOpen={() => {
             setAnchor(triggerRef.current?.getBoundingClientRect() ?? null);
@@ -3224,9 +3194,13 @@ function CustomFieldInput({
         />
         {pickerOpen && (
           <DatePicker
-            value={v}
+            value={datePart || null}
+            time={timePart || "09:00"}
+            initialWithTime={!!timePart}
             anchorRect={anchor}
-            onChange={(d) => onChange(d)}
+            onChange={(d, t) =>
+              onChange(d ? (t ? `${d}T${t}` : d) : null)
+            }
             onClose={() => setPickerOpen(false)}
           />
         )}
@@ -3278,98 +3252,10 @@ function CustomFieldInput({
   );
 }
 
-function EmptySectionCta({ label }: { label: string }) {
-  return (
-    <button
-      type="button"
-      className="flex w-full flex-col items-center gap-2 rounded-xl border-2 border-dashed border-[var(--color-border)] py-6 text-center transition-colors hover:border-[var(--color-primary)]"
-    >
-      <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-primary-strong)]">
-        <PlusGlyph />
-      </span>
-      <span className="text-[13px] font-medium text-[var(--color-primary-strong)]">
-        {label}
-      </span>
-    </button>
-  );
-}
-
-function DrawerItemCard({
-  title,
-  subtitle,
-  action = "expand",
-}: {
-  title: string;
-  subtitle: string;
-  action?: "expand" | "edit";
-}) {
-  const boxCls =
-    "grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-[var(--color-border-soft)] text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)]";
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border-soft)] px-4 py-3">
-      <div className="min-w-0 flex-1 text-right">
-        <p className="truncate text-[14px] font-bold text-[var(--color-primary-strong)]">
-          {title}
-        </p>
-        <p className="mt-0.5 truncate text-[13px] text-[var(--color-fg-muted)]">
-          {subtitle}
-        </p>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        <span className={boxCls} aria-hidden="true">
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M21 12a9 9 0 1 1-6.2-8.5" />
-            <path d="M21 3v6h-6" />
-          </svg>
-        </span>
-        <span className={boxCls} aria-hidden="true">
-          {action === "edit" ? (
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M12 20h9" />
-              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
-            </svg>
-          ) : (
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          )}
-        </span>
-      </div>
-    </div>
-  );
-}
-
 function ContactDrawer({
   contact,
-  customFields = [],
   allContacts = [],
+  customFields = [],
   onClose,
   onDelete,
   onSave,
@@ -3380,14 +3266,14 @@ function ContactDrawer({
   childrenRefreshKey,
 }: {
   contact: Contact;
-  customFields?: CustomFieldDef[];
   allContacts?: Contact[];
+  customFields?: CustomFieldDef[];
   onClose: () => void;
   onDelete: () => void;
-  onSave: (patch: ContactInput) => void;
+  onSave: (patch: Partial<ContactInput>) => void;
   onUploadFiles: (contactId: string, files: File[]) => Promise<boolean>;
   undoRef: React.MutableRefObject<(() => void) | null>;
-  onSuccessToast: (message: string) => void;
+  onSuccessToast: (message: string, undoable?: boolean) => void;
   onErrorToast: (message: string) => void;
   childrenRefreshKey: number;
 }) {
@@ -3566,11 +3452,13 @@ function ContactDrawer({
           </div>
         </div>
 
-        {/* Scrollable body */}
-        <div className="scrollbar-modern flex-1 space-y-4 overflow-y-auto p-4">
+        {/* Body — fixed frame; the activity feed inside scrolls on its own. */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden p-4">
           <ContactDrawerPanel
             key={contact.id}
             contact={contact}
+            customFields={customFields}
+            onSave={onSave}
             onEdit={() => setEditing(true)}
             mentionOptions={allContacts.map((c) => ({
               id: c.id,
@@ -3605,60 +3493,12 @@ function ContactDrawer({
   );
 }
 
-function CalGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="3" y="5" width="18" height="16" rx="2" />
-      <path d="M3 10h18M8 3v4M16 3v4" />
-    </svg>
-  );
-}
-
-function PaperclipGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
-    </svg>
-  );
-}
-
-function ChatGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 11.5a8.38 8.38 0 0 1-8.5 8.5 8.5 8.5 0 0 1-3.8-.9L3 21l1.9-5.7a8.5 8.5 0 0 1-.9-3.8 8.38 8.38 0 0 1 8.5-8.5 8.5 8.5 0 0 1 8.5 8.5z" />
-    </svg>
-  );
-}
+type CellEdit = {
+  editingCell: { id: string; col: string } | null;
+  start: (c: Contact, col: string) => void;
+  commit: (c: Contact, col: string, raw: string) => void;
+  cancel: () => void;
+};
 
 function renderContactRow(
   c: Contact,
@@ -3670,13 +3510,16 @@ function renderContactRow(
   toggleOne: (id: string) => void,
   setOpenContact: (c: Contact) => void,
   setContactStatus: (id: string, s: ContactStatus) => void,
+  cellEdit: CellEdit,
+  query: string,
 ): React.ReactNode {
   return (
     <tr
       key={c.id}
       onClick={(e) => {
-        // Don't open the drawer when clicking an interactive control inside
-        // the row (status dropdown, action buttons, checkbox, links).
+        // Selection mode: clicking anywhere on the row (outside an interactive
+        // control) toggles selection. Otherwise the row itself does nothing —
+        // the name cell opens the drawer and other cells edit inline.
         if (
           (e.target as HTMLElement).closest(
             "button, a, input, select, label, [role='menu']",
@@ -3684,14 +3527,11 @@ function renderContactRow(
         ) {
           return;
         }
-        if (selectionMode) {
-          toggleOne(c.id);
-          return;
-        }
-        setOpenContact(c);
+        if (selectionMode) toggleOne(c.id);
       }}
       className={[
-        "cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60",
+        "text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60",
+        selectionMode ? "cursor-pointer" : "",
         isSelected ? "bg-[var(--color-primary-bg)]/40" : "",
       ].join(" ")}
     >
@@ -3711,49 +3551,151 @@ function renderContactRow(
           colKey={col.key}
           contact={c}
           customFields={customFields}
+          selectionMode={selectionMode}
+          editing={
+            cellEdit.editingCell?.id === c.id &&
+            cellEdit.editingCell?.col === col.key
+          }
           onStatusChange={(s) => setContactStatus(c.id, s)}
+          onOpenDrawer={() => setOpenContact(c)}
+          onEditStart={() => cellEdit.start(c, col.key)}
+          onEditCommit={(raw) => cellEdit.commit(c, col.key, raw)}
+          onEditCancel={cellEdit.cancel}
+          query={query}
         />
       ))}
     </tr>
   );
 }
 
+const CONTACT_TYPE_OPTIONS: EditOption[] = CONTACT_TYPES.map((t) => ({
+  value: t.value,
+  label: t.label,
+}));
+
+function contactColKind(
+  colKey: string,
+  customFields: CustomFieldDef[],
+): EditKind {
+  if (colKey === "type") return "select";
+  if (colKey === "phone") return "tel";
+  if (colKey === "birthday") return "date";
+  const cf = customFields.find((f) => f.id === colKey);
+  if (cf) return cf.type === "number" ? "number" : cf.type === "date" ? "date" : "text";
+  return "text";
+}
+
+function contactColEditValue(c: Contact, colKey: string): string {
+  if (colKey === "type") return c.type;
+  if (colKey === "birthday") return c.birthday ?? "";
+  return contactColumnValue(c, colKey);
+}
+
+function buildContactPatch(
+  c: Contact,
+  colKey: string,
+  raw: string,
+  customFields: CustomFieldDef[],
+): Partial<ContactInput> | null {
+  switch (colKey) {
+    case "company":
+    case "email":
+    case "phone":
+    case "linkedProcesses":
+      return { [colKey]: raw } as Partial<ContactInput>;
+    case "type":
+      return isContactType(raw) ? { type: raw } : null;
+    case "birthday":
+      return { birthday: raw || null };
+    case "fullName":
+    case "createdAt":
+    case "status":
+      return null;
+    default: {
+      const ext = CONTACT_EXTENDED_COLUMNS.find((x) => x.key === colKey);
+      if (ext) return { extendedInfo: { ...c.extendedInfo, [ext.field]: raw } };
+      const utm = CONTACT_UTM_COLUMNS.find((x) => x.key === colKey);
+      if (utm) return { utm: { ...c.utm, [utm.field]: raw } };
+      const cf = customFields.find((f) => f.id === colKey);
+      if (cf) {
+        const val: CustomFieldValue =
+          raw === "" ? null : cf.type === "number" ? Number(raw) : raw;
+        return { customFields: { ...c.customFields, [colKey]: val } };
+      }
+      return null;
+    }
+  }
+}
+
 function BodyCell({
   colKey,
   contact: c,
   customFields,
+  selectionMode,
+  editing,
   onStatusChange,
+  onOpenDrawer,
+  onEditStart,
+  onEditCommit,
+  onEditCancel,
+  query,
 }: {
   colKey: string;
   contact: Contact;
   customFields: CustomFieldDef[];
+  selectionMode: boolean;
+  editing: boolean;
   onStatusChange: (status: ContactStatus) => void;
+  onOpenDrawer: () => void;
+  onEditStart: () => void;
+  onEditCommit: (raw: string) => void;
+  onEditCancel: () => void;
+  query: string;
 }) {
+  const hl = (t: string) => highlightMatch(t, query);
+  // Name opens the drawer; created date is read-only; status keeps its own
+  // dropdown. Everything else is editable inline (but not while selecting).
+  const editable =
+    !selectionMode &&
+    colKey !== "fullName" &&
+    colKey !== "createdAt" &&
+    colKey !== "status";
+
+  const wrap = (display: React.ReactNode, dir?: "ltr" | "rtl") => (
+    <InlineEditCell
+      editing={editing}
+      editable={editable}
+      display={display}
+      value={contactColEditValue(c, colKey)}
+      kind={contactColKind(colKey, customFields)}
+      options={colKey === "type" ? CONTACT_TYPE_OPTIONS : undefined}
+      dir={dir}
+      onStart={onEditStart}
+      onCommit={onEditCommit}
+      onCancel={onEditCancel}
+    />
+  );
+
   switch (colKey) {
     case "fullName":
       return (
-        <Td className="group/cell font-bold text-[var(--color-fg)]">
-          <span className="flex items-center justify-between gap-2">
-            <span>{c.fullName}</span>
-            {c.phone && (
-              <a
-                href={`https://wa.me/${c.phone.replace(/[^0-9]/g, "")}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label="פתח WhatsApp"
-                className="shrink-0 opacity-0 transition-opacity group-hover/cell:opacity-100"
-              >
-                <WhatsappGlyph circle />
-              </a>
-            )}
-          </span>
+        <Td className="font-bold text-[var(--color-fg)]">
+          <button
+            type="button"
+            onClick={onOpenDrawer}
+            className="text-right hover:underline"
+          >
+            {hl(c.fullName)}
+          </button>
         </Td>
       );
     case "company":
-      return <Td className="text-[var(--color-fg)]">{c.company}</Td>;
+      return <Td className="text-[var(--color-fg)]">{wrap(hl(c.company))}</Td>;
     case "type":
       return (
-        <Td className="text-[var(--color-fg-muted)]">{contactTypeLabel(c.type)}</Td>
+        <Td className="text-[var(--color-fg-muted)]">
+          {wrap(hl(contactTypeLabel(c.type)))}
+        </Td>
       );
     case "email":
       return (
@@ -3761,18 +3703,21 @@ function BodyCell({
           className="group/cell text-left text-[var(--color-fg-muted)]"
           dir="ltr"
         >
-          <span className="flex items-center justify-between gap-2">
-            <span>{c.email}</span>
-            {c.email && (
-              <a
-                href={`mailto:${c.email}`}
-                aria-label="שלח אימייל"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded-[8px] bg-[#F1F5F9] text-[var(--color-fg-muted)] opacity-0 transition-opacity group-hover/cell:opacity-100"
-              >
-                <MailIcon size={12} />
-              </a>
-            )}
-          </span>
+          {wrap(
+            <span className="flex items-center justify-between gap-2">
+              <span>{hl(c.email)}</span>
+              {c.email && (
+                <a
+                  href={`mailto:${c.email}`}
+                  aria-label="שלח אימייל"
+                  className="grid h-5 w-5 shrink-0 place-items-center rounded-[8px] bg-[#F1F5F9] text-[var(--color-fg-muted)] opacity-0 transition-opacity group-hover/cell:opacity-100"
+                >
+                  <MailIcon size={12} />
+                </a>
+              )}
+            </span>,
+            "ltr",
+          )}
         </Td>
       );
     case "phone":
@@ -3781,18 +3726,32 @@ function BodyCell({
           className="group/cell text-left text-[var(--color-fg-muted)]"
           dir="ltr"
         >
-          <span className="flex items-center justify-between gap-2">
-            <span>{c.phone}</span>
-            {c.phone && (
-              <a
-                href={`tel:${c.phone.replace(/[^0-9+]/g, "")}`}
-                aria-label="התקשר"
-                className="grid h-5 w-5 shrink-0 place-items-center rounded-[8px] bg-[#F1F5F9] text-[var(--color-fg-muted)] opacity-0 transition-opacity group-hover/cell:opacity-100"
-              >
-                <PhoneGlyph />
-              </a>
-            )}
-          </span>
+          {wrap(
+            <span className="flex items-center justify-between gap-2">
+              <span>{hl(c.phone)}</span>
+              {c.phone && (
+                <span className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity group-hover/cell:opacity-100">
+                  <a
+                    href={`https://wa.me/${c.phone.replace(/[^0-9]/g, "")}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="פתח WhatsApp"
+                    className="grid h-5 w-5 place-items-center rounded-[8px] bg-[#E8F9F1]"
+                  >
+                    <WhatsappGlyph />
+                  </a>
+                  <a
+                    href={`tel:${c.phone.replace(/[^0-9+]/g, "")}`}
+                    aria-label="התקשר"
+                    className="grid h-5 w-5 place-items-center rounded-[8px] bg-[#F1F5F9] text-[var(--color-fg-muted)]"
+                  >
+                    <PhoneGlyph />
+                  </a>
+                </span>
+              )}
+            </span>,
+            "ltr",
+          )}
         </Td>
       );
     case "status":
@@ -3804,48 +3763,65 @@ function BodyCell({
     case "linkedProcesses":
       return (
         <Td className="text-[var(--color-fg-muted)]">
-          <span className="flex items-center gap-2">
-            <LayersIcon size={15} className="shrink-0 text-[#8B9BFF]" />
-            {c.linkedProcesses}
-          </span>
+          {wrap(
+            <span className="flex items-center gap-2">
+              <LayersIcon size={15} className="shrink-0 text-[#8B9BFF]" />
+              {hl(c.linkedProcesses)}
+            </span>,
+          )}
         </Td>
       );
     case "createdAt":
       return (
-        <Td className="text-[var(--color-fg-muted)]">{fmtIsoDate(c.createdAt)}</Td>
+        <Td className="text-[var(--color-fg-muted)]">
+          {hl(fmtIsoDate(c.createdAt))}
+        </Td>
       );
     case "birthday":
       return (
-        <Td className="text-[var(--color-fg-muted)]">{fmtIsoDate(c.birthday)}</Td>
+        <Td className="text-[var(--color-fg-muted)]">
+          {wrap(hl(fmtTriggerDate(c.birthday)) || "—")}
+        </Td>
       );
     default: {
       const cf = customFields.find((f) => f.id === colKey);
       if (cf) {
         const raw = c.customFields?.[cf.id];
-        if (raw === null || raw === undefined || raw === "")
-          return <Td className="text-[var(--color-fg-subtle)]">—</Td>;
-        const text =
-          cf.type === "date" ? fmtIsoDate(String(raw)) : String(raw);
-        return <Td className="text-[var(--color-fg-muted)]">{text}</Td>;
+        const empty = raw === null || raw === undefined || raw === "";
+        const text = empty
+          ? "—"
+          : cf.type === "date"
+            ? fmtTriggerDate(String(raw))
+            : String(raw);
+        return (
+          <Td
+            className={
+              empty
+                ? "text-[var(--color-fg-subtle)]"
+                : "text-[var(--color-fg-muted)]"
+            }
+          >
+            {wrap(empty ? "—" : hl(text))}
+          </Td>
+        );
       }
       if (
         colKey in CONTACT_TABLE_COLUMN_LABELS ||
         (CONTACT_FORM_FIELD_KEYS as readonly string[]).includes(colKey)
       ) {
         const text = contactColumnValue(c, colKey, fmtIsoDate);
-        if (!text.trim())
-          return <Td className="text-[var(--color-fg-subtle)]">—</Td>;
-        const ltr =
-          colKey.startsWith("utm_") || colKey === "bankAccount";
+        const ltr = colKey.startsWith("utm_") || colKey === "bankAccount";
         return (
           <Td
             className={[
-              "text-[var(--color-fg-muted)]",
+              text.trim()
+                ? "text-[var(--color-fg-muted)]"
+                : "text-[var(--color-fg-subtle)]",
               ltr ? "text-left" : "",
             ].join(" ")}
             dir={ltr ? "ltr" : undefined}
           >
-            {text}
+            {wrap(text.trim() ? hl(text) : "—", ltr ? "ltr" : undefined)}
           </Td>
         );
       }
@@ -4003,95 +3979,6 @@ function SortableColumnRow({
   );
 }
 
-function ToolbarPopover({
-  id,
-  openTool,
-  setOpenTool,
-  icon,
-  label,
-  width,
-  scrollable = false,
-  children,
-}: {
-  id: OpenTool;
-  openTool: OpenTool;
-  setOpenTool: (t: OpenTool) => void;
-  icon: React.ReactNode;
-  label: string;
-  width: number;
-  scrollable?: boolean;
-  children: React.ReactNode;
-}) {
-  const open = openTool === id;
-  const ref = React.useRef<HTMLDivElement>(null);
-
-  React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpenTool(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenTool(null);
-    };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, setOpenTool]);
-
-  return (
-    <div ref={ref} className="relative">
-      <button
-        type="button"
-        onClick={() => setOpenTool(open ? null : id)}
-        aria-expanded={open}
-        className={[
-          "inline-flex items-center gap-2 text-[13px] font-medium transition-colors",
-          open
-            ? "text-[var(--color-primary-strong)]"
-            : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-        ].join(" ")}
-      >
-        <span
-          className={
-            open
-              ? "text-[var(--color-primary-strong)]"
-              : "text-[var(--color-fg-subtle)]"
-          }
-        >
-          {icon}
-        </span>
-        <span>{label}</span>
-      </button>
-
-      {open && (
-        <div
-          role="dialog"
-          style={{ width }}
-          className={[
-            "absolute right-0 top-full z-50 mt-2 rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]",
-            scrollable
-              ? "flex max-h-[min(70vh,32rem)] flex-col overflow-hidden"
-              : "overflow-hidden",
-          ].join(" ")}
-        >
-          {scrollable ? (
-            <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto overscroll-contain">
-              {children}
-            </div>
-          ) : (
-            children
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function ColumnDragHandleGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -4171,87 +4058,6 @@ function TrashGlyph() {
   );
 }
 
-function PanelHeader({
-  title,
-  action,
-  actionIcon,
-  onAction,
-  bordered = true,
-}: {
-  title: string;
-  action?: string;
-  actionIcon?: React.ReactNode;
-  onAction?: () => void;
-  bordered?: boolean;
-}) {
-  return (
-    <div
-      className={[
-        "flex items-center justify-between px-4 py-3",
-        bordered ? "border-b border-[var(--color-border-soft)]" : "",
-      ].join(" ")}
-    >
-      <h4 className="text-[14px] font-bold text-[var(--color-fg)]">{title}</h4>
-      {action && (
-        <button
-          type="button"
-          onClick={onAction}
-          className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
-        >
-          {actionIcon}
-          <span>{action}</span>
-        </button>
-      )}
-    </div>
-  );
-}
-
-function PanelItem({
-  active = false,
-  onClick,
-  children,
-}: {
-  active?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className={[
-        "flex w-full items-center justify-between px-4 py-2.5 text-right text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
-        active
-          ? "font-semibold text-[var(--color-primary-strong)]"
-          : "text-[var(--color-fg)]",
-      ].join(" ")}
-    >
-      <span>{children}</span>
-      {active && <CheckIcon size={15} />}
-    </button>
-  );
-}
-
-function PanelSelect({
-  value,
-  onChange,
-  options,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  options: { value: string; label: string }[];
-}) {
-  return (
-    <Dropdown
-      value={value}
-      onChange={onChange}
-      options={options}
-      size="sm"
-      className="border border-[var(--color-border-soft)] !bg-white"
-    />
-  );
-}
-
 function ModernCheckbox({
   checked,
   onChange,
@@ -4300,50 +4106,6 @@ function ModernCheckbox({
         </svg>
       </span>
     </label>
-  );
-}
-
-function Th({
-  children,
-  className = "",
-}: {
-  children?: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <th
-      className={[
-        // Spreadsheet header cell: full grid border, gray fill, bold.
-        "select-none border border-[var(--color-border)] bg-[var(--color-bg-soft)] px-4 py-2.5 font-semibold",
-        className,
-      ].join(" ")}
-    >
-      {children}
-    </th>
-  );
-}
-
-function Td({
-  children,
-  className = "",
-  dir,
-}: {
-  children?: React.ReactNode;
-  className?: string;
-  dir?: "ltr" | "rtl";
-}) {
-  return (
-    <td
-      dir={dir}
-      className={[
-        // Spreadsheet grid border on every side. No per-cell selection —
-        // row selection is handled at the <tr> level.
-        "relative h-[44px] border border-[var(--color-border)] px-4 transition-colors",
-        className,
-      ].join(" ")}
-    >
-      {children}
-    </td>
   );
 }
 
@@ -4485,44 +4247,6 @@ function PlusGlyph({ small = false }: { small?: boolean }) {
   );
 }
 
-function UploadGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <path d="M7 9l5-5 5 5" />
-      <path d="M12 4v12" />
-    </svg>
-  );
-}
-
-function FilterGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M22 3H2l8 9.5V19l4 2v-8.5L22 3z" />
-    </svg>
-  );
-}
-
 function SortArrowsGlyph({ dir }: { dir: "asc" | "desc" | null }) {
   // Active: single arrow showing direction. Inactive/hover: double arrow.
   if (dir === "asc") {
@@ -4576,42 +4300,6 @@ function SortArrowsGlyph({ dir }: { dir: "asc" | "desc" | null }) {
   );
 }
 
-function SortGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M7 4v16M3 8l4-4 4 4M17 20V4M21 16l-4 4-4-4" />
-    </svg>
-  );
-}
-
-function HideColumnsGlyph() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <rect x="3" y="4" width="18" height="16" rx="2" />
-      <path d="M9 4v16" />
-    </svg>
-  );
-}
 
 function CheckCircleGlyph() {
   return (

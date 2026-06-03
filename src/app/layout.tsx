@@ -29,8 +29,18 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="he" dir="rtl" className={`${talent.variable} h-full antialiased`}>
-      <body className="min-h-full">
+    // suppressHydrationWarning silences the diff caused by browser
+    // translation extensions (e.g. Google Translate adds a `translated-ltr`
+    // class and flips `lang` on <html> before React hydrates). The warning
+    // only applies to the element it sits on — actual mismatches inside the
+    // tree still surface.
+    <html
+      lang="he"
+      dir="rtl"
+      className={`${talent.variable} h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <body className="min-h-full" suppressHydrationWarning>
         <NoImageDrag />
         {children}
       </body>

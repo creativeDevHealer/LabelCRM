@@ -1,0 +1,202 @@
+/** Client-safe pipeline types (no server imports). */
+
+export type PipelineStage = {
+  /** Stable id referenced by pipeline_items.stage_key. Kebab/snake-case. */
+  key: string;
+  label: string;
+  color: string;
+};
+
+export const DEFAULT_PIPELINE_STAGES: PipelineStage[] = [
+  { key: "new", label: "ליד חדש", color: "#A6E22D" },
+  { key: "follow_up", label: "פולו-אפ", color: "#7DD3FC" },
+  { key: "quote", label: "הצעת מחיר", color: "#D8B4FE" },
+  { key: "close", label: "סגירה", color: "#A78BFA" },
+];
+
+export type Pipeline = {
+  id: string;
+  name: string;
+  stages: PipelineStage[];
+  position: number;
+  createdAt: string;
+};
+
+export type PipelineInput = {
+  name?: string;
+  stages?: PipelineStage[];
+  position?: number;
+};
+
+export type PipelineItemPriority = "גבוהה" | "בינונית" | "נמוכה";
+
+export const PIPELINE_PRIORITIES: PipelineItemPriority[] = [
+  "גבוהה",
+  "בינונית",
+  "נמוכה",
+];
+
+/** Display config for priority pills (matches Tasks). */
+export const PRIORITY_CONFIG: Record<
+  PipelineItemPriority,
+  { bg: string; fg: string; dot: string }
+> = {
+  גבוהה: { bg: "#FFE4EC", fg: "#C81E4E", dot: "#F0357E" },
+  בינונית: { bg: "#FFF0E0", fg: "#0F1115", dot: "#F59E0B" },
+  נמוכה: { bg: "#EEF0FF", fg: "#475467", dot: "#8B9BFF" },
+};
+
+export type CustomFieldValue = string | number | null;
+
+export type PipelineItem = {
+  id: string;
+  pipelineId: string;
+  title: string;
+  stageKey: string;
+  contactId: string | null;
+  contactName: string;
+  contactPhone: string;
+  contactEmail: string;
+  source: string;
+  assignee: string;
+  priority: PipelineItemPriority;
+  valueAmount: number | null;
+  /** "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM". */
+  deadline: string | null;
+  /** "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM". Drives the fast-filter tabs. */
+  followUpAt: string | null;
+  lastStatusChangeAt: string;
+  position: number;
+  customFields: Record<string, CustomFieldValue>;
+  createdAt: string;
+};
+
+export type PipelineItemInput = {
+  pipelineId?: string;
+  title?: string;
+  stageKey?: string;
+  contactId?: string | null;
+  contactName?: string;
+  contactPhone?: string;
+  contactEmail?: string;
+  source?: string;
+  assignee?: string;
+  priority?: PipelineItemPriority;
+  valueAmount?: number | null;
+  deadline?: string | null;
+  followUpAt?: string | null;
+  position?: number;
+  customFields?: Record<string, CustomFieldValue>;
+};
+
+export type PipelineItemActivity = {
+  id: string;
+  author: string;
+  role: string;
+  body: string;
+  occurredAt: string;
+};
+
+/** Table column keys for the list view. */
+export type PipelineColKey =
+  | "title"
+  | "stage"
+  | "contact"
+  | "assignee"
+  | "value"
+  | "priority"
+  | "source"
+  | "deadline"
+  | "followUpAt"
+  | "lastStatusChangeAt";
+
+export const PIPELINE_COLUMNS: { key: PipelineColKey; label: string }[] = [
+  { key: "title", label: "שם הזדמנות" },
+  { key: "stage", label: "שלב / סטטוס קורב" },
+  { key: "contact", label: "איש קשר" },
+  { key: "value", label: "סה\"כ שווי (₪)" },
+  { key: "assignee", label: "מטפל" },
+  { key: "priority", label: "דחיפות" },
+  { key: "source", label: "מקור" },
+  { key: "followUpAt", label: "תאריך פולו-אפ" },
+  { key: "deadline", label: "דדליין" },
+  { key: "lastStatusChangeAt", label: "שינוי סטטוס אחרון" },
+];
+
+export const PIPELINE_COLUMN_LABEL = Object.fromEntries(
+  PIPELINE_COLUMNS.map((c) => [c.key, c.label]),
+) as Record<PipelineColKey, string>;
+
+export function pipelineColumnValue(
+  item: PipelineItem,
+  key: PipelineColKey,
+  formatDate?: (iso: string | null) => string,
+): string {
+  switch (key) {
+    case "title":
+      return item.title;
+    case "stage":
+      return item.stageKey;
+    case "contact":
+      return item.contactName || item.contactPhone || item.contactEmail;
+    case "assignee":
+      return item.assignee;
+    case "value":
+      return item.valueAmount != null ? String(item.valueAmount) : "";
+    case "priority":
+      return item.priority;
+    case "source":
+      return item.source;
+    case "deadline":
+      return formatDate ? formatDate(item.deadline) : item.deadline ?? "";
+    case "followUpAt":
+      return formatDate ? formatDate(item.followUpAt) : item.followUpAt ?? "";
+    case "lastStatusChangeAt":
+      return formatDate
+        ? formatDate(item.lastStatusChangeAt)
+        : item.lastStatusChangeAt;
+  }
+}
+
+/** Free-text search across user-visible fields. */
+export function pipelineItemMatchesTextSearch(
+  item: PipelineItem,
+  query: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  const haystack = [
+    item.title,
+    item.contactName,
+    item.contactPhone,
+    item.contactEmail,
+    item.assignee,
+    item.source,
+    item.priority,
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(q);
+}
+
+/* -------------------------------------------------------------------------
+ * Fast-filter classification — Today / Tomorrow / Week / Late based on the
+ * item's follow-up date (NOT deadline). Returns null when there's no follow-up.
+ * ----------------------------------------------------------------------- */
+export type FollowUpBucket = "today" | "tomorrow" | "week" | "late";
+
+export function followUpBucket(item: PipelineItem): FollowUpBucket | null {
+  if (!item.followUpAt) return null;
+  const [datePart] = item.followUpAt.split("T");
+  const due = new Date(datePart);
+  if (Number.isNaN(due.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const dueDay = new Date(due.getFullYear(), due.getMonth(), due.getDate());
+  const diff = Math.round((+dueDay - +today) / 86400000);
+  if (diff < 0) return "late";
+  if (diff === 0) return "today";
+  if (diff === 1) return "tomorrow";
+  if (diff <= 7) return "week";
+  return null;
+}

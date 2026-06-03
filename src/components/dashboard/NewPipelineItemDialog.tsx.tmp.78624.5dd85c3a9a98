@@ -1,0 +1,314 @@
+"use client";
+
+import * as React from "react";
+import { XIcon, CalendarIcon } from "@/components/icons";
+import { DatePicker } from "@/components/ui/DatePicker";
+import { Dropdown } from "@/components/ui/Dropdown";
+import type { Contact } from "@/lib/db/contact-types";
+import {
+  type Pipeline,
+  type PipelineItemInput,
+  type PipelineItemPriority,
+  PIPELINE_PRIORITIES,
+} from "@/lib/db/pipeline-types";
+
+type Props = {
+  pipeline: Pipeline;
+  initialStageKey?: string;
+  linkableContacts: Contact[];
+  onClose: () => void;
+  onSave: (input: PipelineItemInput) => void | Promise<void>;
+};
+
+export function NewPipelineItemDialog({
+  pipeline,
+  initialStageKey,
+  linkableContacts,
+  onClose,
+  onSave,
+}: Props) {
+  const [title, setTitle] = React.useState("");
+  const [stageKey, setStageKey] = React.useState(
+    initialStageKey ?? pipeline.stages[0]?.key ?? "new",
+  );
+  const [contactId, setContactId] = React.useState("");
+  const [source, setSource] = React.useState("");
+  const [assignee, setAssignee] = React.useState("");
+  const [priority, setPriority] =
+    React.useState<PipelineItemPriority>("בינונית");
+  const [valueAmount, setValueAmount] = React.useState("");
+  const [deadline, setDeadline] = React.useState<string | null>(null);
+  const [followUpAt, setFollowUpAt] = React.useState<string | null>(null);
+  const [deadlineAnchor, setDeadlineAnchor] = React.useState<DOMRect | null>(
+    null,
+  );
+  const [followUpAnchor, setFollowUpAnchor] = React.useState<DOMRect | null>(
+    null,
+  );
+  const [error, setError] = React.useState<string | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const deadlineRef = React.useRef<HTMLButtonElement>(null);
+  const followUpRef = React.useRef<HTMLButtonElement>(null);
+
+  const recipient = linkableContacts.find((c) => c.id === contactId) ?? null;
+
+  const submit = async () => {
+    if (!title.trim()) {
+      setError("יש להזין שם הזדמנות");
+      return;
+    }
+    setSubmitting(true);
+    await onSave({
+      title: title.trim(),
+      stageKey,
+      contactId: recipient?.id ?? null,
+      contactName: recipient?.fullName ?? "",
+      contactPhone: recipient?.phone ?? "",
+      contactEmail: recipient?.email ?? "",
+      source: source.trim(),
+      assignee: assignee.trim(),
+      priority,
+      valueAmount: valueAmount.trim() ? Number(valueAmount) : null,
+      deadline,
+      followUpAt,
+    });
+    setSubmitting(false);
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        // Only direct backdrop clicks close — guard against portaled
+        // dropdowns / date pickers bubbling through the React tree.
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card flex w-full max-w-[640px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+          <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
+            הזדמנות חדשה
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="סגור"
+            className="grid h-9 w-9 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            <XIcon size={18} />
+          </button>
+        </div>
+
+        <div className="grid max-h-[calc(100vh-200px)] grid-cols-1 gap-4 overflow-y-auto px-6 py-6 md:grid-cols-2">
+          <Field label="שם ההזדמנות" full>
+            <input
+              autoFocus
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="לדוגמה: הקמת מערכת CRM"
+              className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            />
+          </Field>
+
+          <Field label="שלב">
+            <Dropdown
+              value={stageKey}
+              onChange={setStageKey}
+              options={pipeline.stages.map((s) => ({
+                value: s.key,
+                label: s.label,
+              }))}
+            />
+          </Field>
+
+          <Field label="איש קשר">
+            <Dropdown
+              value={contactId}
+              onChange={setContactId}
+              placeholder="בחר איש קשר…"
+              options={linkableContacts.map((c) => ({
+                value: c.id,
+                label: c.fullName + (c.company ? ` — ${c.company}` : ""),
+                hint: c.phone || c.email,
+              }))}
+            />
+          </Field>
+
+          <Field label="שווי (₪)">
+            <input
+              type="number"
+              value={valueAmount}
+              onChange={(e) => setValueAmount(e.target.value)}
+              placeholder="0"
+              className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            />
+          </Field>
+
+          <Field label="מטפל">
+            <input
+              value={assignee}
+              onChange={(e) => setAssignee(e.target.value)}
+              placeholder="—"
+              className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            />
+          </Field>
+
+          <Field label="מקור">
+            <input
+              value={source}
+              onChange={(e) => setSource(e.target.value)}
+              placeholder="חיפוש אורגני, המלצה, ..."
+              className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            />
+          </Field>
+
+          <Field label="דחיפות">
+            <Dropdown
+              value={priority}
+              onChange={(v) => setPriority(v as PipelineItemPriority)}
+              options={PIPELINE_PRIORITIES.map((p) => ({ value: p, label: p }))}
+            />
+          </Field>
+
+          <Field label="דדליין">
+            <DatePickerButton
+              btnRef={deadlineRef}
+              value={deadline}
+              onOpen={() =>
+                setDeadlineAnchor(
+                  deadlineRef.current?.getBoundingClientRect() ?? null,
+                )
+              }
+            />
+            {deadlineAnchor && (
+              <DatePicker
+                value={(deadline ?? "").split("T")[0] || null}
+                time={((deadline ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+                initialWithTime={(deadline ?? "").includes("T")}
+                anchorRect={deadlineAnchor}
+                onChange={(d, t) => {
+                  if (d === null) setDeadline(null);
+                  else setDeadline(t ? `${d}T${t}` : d);
+                }}
+                onClose={() => setDeadlineAnchor(null)}
+              />
+            )}
+          </Field>
+
+          <Field label="תאריך פולו-אפ">
+            <DatePickerButton
+              btnRef={followUpRef}
+              value={followUpAt}
+              onOpen={() =>
+                setFollowUpAnchor(
+                  followUpRef.current?.getBoundingClientRect() ?? null,
+                )
+              }
+            />
+            {followUpAnchor && (
+              <DatePicker
+                value={(followUpAt ?? "").split("T")[0] || null}
+                time={((followUpAt ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+                initialWithTime={(followUpAt ?? "").includes("T")}
+                anchorRect={followUpAnchor}
+                onChange={(d, t) => {
+                  if (d === null) setFollowUpAt(null);
+                  else setFollowUpAt(t ? `${d}T${t}` : d);
+                }}
+                onClose={() => setFollowUpAnchor(null)}
+              />
+            )}
+          </Field>
+        </div>
+
+        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+          {error && (
+            <span className="me-auto text-[13px] font-medium text-[#FF2056]">
+              {error}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+          >
+            ביטול
+          </button>
+          <button
+            type="button"
+            onClick={submit}
+            disabled={submitting}
+            className="h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            יצירת הזדמנות
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  full,
+  children,
+}: {
+  label: string;
+  full?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className={`block ${full ? "md:col-span-2" : ""}`}>
+      <span className="mb-1.5 block text-[13px] font-medium text-[var(--color-fg)]">
+        {label}
+      </span>
+      {children}
+    </label>
+  );
+}
+
+function DatePickerButton({
+  btnRef,
+  value,
+  onOpen,
+}: {
+  btnRef: React.RefObject<HTMLButtonElement | null>;
+  value: string | null;
+  onOpen: () => void;
+}) {
+  return (
+    <button
+      ref={btnRef}
+      type="button"
+      onClick={onOpen}
+      className="flex h-11 w-full items-center justify-between rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none transition-colors hover:border-[var(--color-fg-muted)]"
+    >
+      <CalendarIcon size={16} className="text-[var(--color-fg-subtle)]" />
+      <span
+        className={
+          value ? "text-[var(--color-fg)]" : "text-[var(--color-fg-subtle)]"
+        }
+      >
+        {value ? fmtDateWithTime(value) : "שנה / חודש / יום"}
+      </span>
+    </button>
+  );
+}
+
+function fmtDateWithTime(value: string): string {
+  const [datePart, timePart] = value.split("T");
+  const d = new Date(datePart);
+  if (Number.isNaN(d.getTime())) return value;
+  const date = d.toLocaleDateString("he-IL", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+  return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
+}
