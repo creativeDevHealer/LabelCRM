@@ -189,11 +189,7 @@ export function CalendarView({
           <span>יצירת אירוע</span>
         </button>
 
-        <MiniCalendar
-          cursor={cursor}
-          onPick={(d) => setCursor(d)}
-          eventsByDay={visibleEvents}
-        />
+        <MiniCalendar cursor={cursor} onPick={(d) => setCursor(d)} />
 
         <div className="mt-6 flex items-center justify-between border-t border-[var(--color-border-soft)] pt-4">
           <span className="text-[14px] font-bold text-[var(--color-fg)]">
@@ -392,6 +388,10 @@ export function CalendarView({
                 setNewEventOpen(true);
               }}
               onPickEvent={setOpenEvent}
+              onPickDayHeader={(d) => {
+                setCursor(startOfDay(d));
+                setView("day");
+              }}
             />
           )}
           {view === "day" && (
@@ -632,12 +632,16 @@ function TimeGrid({
   calendars,
   onPickSlot,
   onPickEvent,
+  onPickDayHeader,
 }: {
   days: Date[];
   events: CalendarEvent[];
   calendars: Calendar[];
   onPickSlot: (d: Date) => void;
   onPickEvent: (e: CalendarEvent) => void;
+  // When provided, clicking a day header in week mode jumps to that day in
+  // day mode. Omitted in day mode (no other day to jump to).
+  onPickDayHeader?: (d: Date) => void;
 }) {
   const today = new Date();
   const calColor = (id: string) =>
@@ -669,9 +673,11 @@ function TimeGrid({
     <div ref={rootRef} className="grid grid-cols-[60px_1fr] h-full">
       {/* Time-axis. Labels are absolutely positioned at the same y
           coordinates as the hour lines in the day columns, so they read
-          right next to each line instead of floating in cell centers. */}
+          right next to each line instead of floating in cell centers.
+          The header spacer is sticky so it stays flush with the pinned
+          day-header row above the grid as the parent scrolls. */}
       <div className="relative border-l border-[var(--color-border-soft)]">
-        <div className="h-14 border-b border-[var(--color-border-soft)]" />
+        <div className="sticky top-0 z-20 h-14 border-b border-[var(--color-border-soft)] bg-white" />
         <div className="relative" style={{ height: GRID_HEIGHT }}>
           {HOURS.map((h, hi) => (
             <span
@@ -690,15 +696,16 @@ function TimeGrid({
 
       {/* Day columns */}
       <div className="grid" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
-        {/* Day headers */}
+        {/* Day headers — sticky so they stay visible while the hour grid
+            scrolls underneath. Each header is a grid item (via `contents`)
+            and gets its own sticky offset; the time-axis spacer pins on the
+            same y so the header row reads as a single unit. In week mode
+            each header is a button that jumps to that date in day mode. */}
         <div className="contents">
           {days.map((d, i) => {
             const isToday = isSameDay(d, today);
-            return (
-              <div
-                key={i}
-                className="flex h-14 flex-col items-center justify-center border-b border-l border-[var(--color-border-soft)] last:border-l-0"
-              >
+            const header = (
+              <>
                 {days.length > 1 && (
                   <span className="text-[11px] text-[var(--color-fg-muted)]">
                     {WEEKDAYS_HE_SHORT[d.getDay()]}
@@ -714,6 +721,26 @@ function TimeGrid({
                 >
                   {d.getDate()}
                 </span>
+              </>
+            );
+            const cls =
+              "sticky top-0 z-20 flex h-14 flex-col items-center justify-center border-b border-l border-[var(--color-border-soft)] bg-white last:border-l-0";
+            if (onPickDayHeader) {
+              return (
+                <button
+                  key={i}
+                  type="button"
+                  onClick={() => onPickDayHeader(d)}
+                  className={`${cls} transition-colors hover:bg-[var(--color-bg-soft)]/60`}
+                  aria-label={`עבור ליום ${d.getDate()}`}
+                >
+                  {header}
+                </button>
+              );
+            }
+            return (
+              <div key={i} className={cls}>
+                {header}
               </div>
             );
           })}
@@ -795,11 +822,9 @@ function TimeGrid({
 function MiniCalendar({
   cursor,
   onPick,
-  eventsByDay,
 }: {
   cursor: Date;
   onPick: (d: Date) => void;
-  eventsByDay: CalendarEvent[];
 }) {
   const [view, setView] = React.useState(
     () => new Date(cursor.getFullYear(), cursor.getMonth(), 1),
@@ -812,16 +837,14 @@ function MiniCalendar({
 
   const cells = monthGridDays(view.getFullYear(), view.getMonth());
   const today = new Date();
-  const hasEvent = (d: Date) =>
-    eventsByDay.some((e) => isSameDay(new Date(e.startsAt), d));
 
   return (
-    <div className="mt-6 rounded-2xl bg-[var(--color-bg-soft)]/40 p-3">
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-[13px] font-bold text-[var(--color-fg)]">
+    <div className="mt-6 px-1">
+      <div className="mb-3 flex items-center justify-between px-1">
+        <span className="text-[14px] font-semibold text-[var(--color-fg)]">
           {MONTHS_HE[view.getMonth()]} {view.getFullYear()}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-0.5">
           {/* RTL: prev → "right" chevron, next → "left" chevron. */}
           <button
             type="button"
@@ -829,9 +852,9 @@ function MiniCalendar({
               setView(new Date(view.getFullYear(), view.getMonth() - 1, 1))
             }
             aria-label="חודש קודם"
-            className="grid h-6 w-6 place-items-center rounded text-[var(--color-fg-muted)] hover:bg-white"
+            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
           </button>
           <button
             type="button"
@@ -839,40 +862,55 @@ function MiniCalendar({
               setView(new Date(view.getFullYear(), view.getMonth() + 1, 1))
             }
             aria-label="חודש הבא"
-            className="grid h-6 w-6 place-items-center rounded text-[var(--color-fg-muted)] hover:bg-white"
+            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="m15 18-6-6 6-6" /></svg>
           </button>
         </div>
       </div>
-      <div className="mb-1 grid grid-cols-7 text-center text-[10px] font-bold text-[var(--color-fg-muted)]">
+      <div className="mb-1 grid grid-cols-7 text-center text-[11px] font-medium text-[var(--color-fg-muted)]">
         {WEEKDAYS_HE_SHORT.map((w) => (
-          <span key={w}>{w}</span>
+          <span key={w} className="py-1">{w}</span>
         ))}
       </div>
-      <div className="grid grid-cols-7 gap-y-0.5 text-center text-[12px]">
+      <div className="grid grid-cols-7 text-center text-[12px]">
         {cells.map((d, i) => {
           const isThisMonth = d.getMonth() === view.getMonth();
           const isToday = isSameDay(d, today);
           const isCursor = isSameDay(d, cursor);
+          // Google-style states:
+          //   - Today: solid primary disc, white text (wins over "selected"
+          //     when both apply, so today always reads as today).
+          //   - Selected-but-not-today: tinted primary disc with primary text.
+          //   - Out-of-month: subtle gray.
+          //   - In-month: normal foreground with a neutral hover disc.
+          let stateClass: string;
+          if (isToday) {
+            stateClass = "bg-[var(--color-primary)] font-semibold text-white";
+          } else if (isCursor) {
+            stateClass =
+              "bg-[var(--color-primary)]/15 font-semibold text-[var(--color-primary)]";
+          } else if (isThisMonth) {
+            stateClass = "text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]";
+          } else {
+            stateClass =
+              "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)]";
+          }
           return (
             <button
               key={i}
               type="button"
               onClick={() => onPick(d)}
-              className={[
-                "relative mx-auto grid h-7 w-7 place-items-center rounded-full transition-colors",
-                isCursor || isToday
-                  ? "bg-[var(--color-primary)] text-white"
-                  : isThisMonth
-                    ? "text-[var(--color-fg)] hover:bg-white"
-                    : "text-[var(--color-fg-subtle)] hover:bg-white",
-              ].join(" ")}
+              className="grid place-items-center py-0.5"
             >
-              {d.getDate()}
-              {hasEvent(d) && !isCursor && !isToday && (
-                <span className="absolute -bottom-0.5 h-1 w-1 rounded-full bg-[var(--color-primary)]" />
-              )}
+              <span
+                className={[
+                  "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                  stateClass,
+                ].join(" ")}
+              >
+                {d.getDate()}
+              </span>
             </button>
           );
         })}
