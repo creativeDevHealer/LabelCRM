@@ -54,6 +54,8 @@ export function CalendarView({
     x: number;
     y: number;
   } | null>(null);
+  const [deleteCalConfirm, setDeleteCalConfirm] =
+    React.useState<Calendar | null>(null);
 
   // Hydrate the saved view-mode preference post-mount so SSR markup matches
   // and we don't fight with hydration if the user previously picked week/day.
@@ -177,15 +179,23 @@ export function CalendarView({
     <div className="flex h-full min-h-0" dir="rtl">
       {/* Right rail: mini-calendar + calendar list + Google connect. */}
       <aside className="w-[340px] shrink-0 border-l border-[var(--color-border-soft)] bg-white p-4">
+        {/* Create-event CTA — compact white pill hugging its content; sits
+            on the RTL start (right) of the sidebar. Source order
+            [disc, label]: disc first → RTL start (right), label second →
+            RTL end (left). Padding is asymmetric: small ps (right) so the
+            disc sits flush, larger pe (left) so the label has breathing
+            room before the left edge. */}
         <button
           type="button"
           onClick={() => {
             setNewEventSeed({ start: startOfDay(new Date()) });
             setNewEventOpen(true);
           }}
-          className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+          className="group inline-flex h-12 items-center gap-3 rounded-full border border-[var(--color-border-soft)] bg-white pe-5 ps-1.5 text-[15px] font-bold text-[var(--color-fg)] shadow-[0_2px_10px_rgba(15,17,21,0.06)] transition-shadow hover:shadow-[0_4px_16px_rgba(15,17,21,0.10)]"
         >
-          <PlusGlyph />
+          <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary)] text-white transition-transform group-hover:scale-105">
+            <PlusGlyph />
+          </span>
           <span>יצירת אירוע</span>
         </button>
 
@@ -362,48 +372,64 @@ export function CalendarView({
           </div>
         </div>
 
-        {/* Grid */}
-        <div className="flex-1 min-h-0 overflow-auto bg-white">
-          {view === "month" && (
-            <MonthGrid
-              cursor={cursor}
-              events={visibleEvents}
-              calendars={calendars}
-              onPickDay={(d) => {
-                setNewEventSeed({ start: d });
-                setNewEventOpen(true);
-              }}
-              onPickEvent={setOpenEvent}
-            />
-          )}
-          {view === "week" && (
-            <TimeGrid
-              days={Array.from({ length: 7 }, (_, i) =>
-                addDays(startOfWeek(cursor), i),
-              )}
-              events={visibleEvents}
-              calendars={calendars}
-              onPickSlot={(start) => {
-                setNewEventSeed({ start });
-                setNewEventOpen(true);
-              }}
-              onPickEvent={setOpenEvent}
-              onPickDayHeader={(d) => {
-                setCursor(startOfDay(d));
-                setView("day");
-              }}
-            />
-          )}
-          {view === "day" && (
-            <TimeGrid
-              days={[startOfDay(cursor)]}
-              events={visibleEvents}
-              calendars={calendars}
-              onPickSlot={(start) => {
-                setNewEventSeed({ start });
-                setNewEventOpen(true);
-              }}
-              onPickEvent={setOpenEvent}
+        {/* Grid + side panel. Flex-row in RTL: first child (grid) lands
+            on the right (next to the mini-calendar sidebar), second child
+            (event panel) lands on the left, shrinking the grid by the
+            panel's width — matches the design where opening an event
+            squeezes the calendar instead of overlaying it. */}
+        <div className="flex flex-1 min-h-0">
+          <div className="flex-1 min-w-0 overflow-auto bg-white">
+            {view === "month" && (
+              <MonthGrid
+                cursor={cursor}
+                events={visibleEvents}
+                calendars={calendars}
+                onPickDay={(d) => {
+                  setNewEventSeed({ start: d });
+                  setNewEventOpen(true);
+                }}
+                onPickEvent={setOpenEvent}
+              />
+            )}
+            {view === "week" && (
+              <TimeGrid
+                days={Array.from({ length: 7 }, (_, i) =>
+                  addDays(startOfWeek(cursor), i),
+                )}
+                events={visibleEvents}
+                calendars={calendars}
+                onPickSlot={(start) => {
+                  setNewEventSeed({ start });
+                  setNewEventOpen(true);
+                }}
+                onPickEvent={setOpenEvent}
+                onPickDayHeader={(d) => {
+                  setCursor(startOfDay(d));
+                  setView("day");
+                }}
+              />
+            )}
+            {view === "day" && (
+              <TimeGrid
+                days={[startOfDay(cursor)]}
+                events={visibleEvents}
+                calendars={calendars}
+                onPickSlot={(start) => {
+                  setNewEventSeed({ start });
+                  setNewEventOpen(true);
+                }}
+                onPickEvent={setOpenEvent}
+              />
+            )}
+          </div>
+          {openEvent && (
+            <EventQuickView
+              event={openEvent}
+              calendar={
+                calendars.find((c) => c.id === openEvent.calendarId) ?? null
+              }
+              onClose={() => setOpenEvent(null)}
+              onDelete={() => handleDeleteEvent(openEvent.id)}
             />
           )}
         </div>
@@ -441,12 +467,16 @@ export function CalendarView({
         />
       )}
 
-      {openEvent && (
-        <EventQuickView
-          event={openEvent}
-          calendar={calendars.find((c) => c.id === openEvent.calendarId) ?? null}
-          onClose={() => setOpenEvent(null)}
-          onDelete={() => handleDeleteEvent(openEvent.id)}
+
+      {deleteCalConfirm && (
+        <DeleteCalendarConfirmDialog
+          calendar={deleteCalConfirm}
+          onCancel={() => setDeleteCalConfirm(null)}
+          onConfirm={async () => {
+            const id = deleteCalConfirm.id;
+            setDeleteCalConfirm(null);
+            await handleDeleteCalendar(id);
+          }}
         />
       )}
 
@@ -499,13 +529,7 @@ export function CalendarView({
               <button
                 type="button"
                 onClick={() => {
-                  if (
-                    window.confirm(
-                      `למחוק את היומן "${calMenu.calendar.name}"? כל האירועים בו יימחקו.`,
-                    )
-                  ) {
-                    handleDeleteCalendar(calMenu.calendar.id);
-                  }
+                  setDeleteCalConfirm(calMenu.calendar);
                   setCalMenu(null);
                 }}
                 className="block w-full px-4 py-2 text-right text-[13px] font-medium text-[#FF2056] hover:bg-[#FF2056]/8"
@@ -920,18 +944,182 @@ function MiniCalendar({
 }
 
 /* ===========================================================================
- * Event quick view — minimal popover with delete; full editing is a follow-up.
+ * Delete-calendar confirmation — three-section layout (pink header with the
+ * calendar identity, body with a high-emphasis warning callout, neutral
+ * footer with destructive + cancel actions). Used in place of
+ * window.confirm because deleting a calendar cascades to every event in it
+ * and the user needs to see that consequence stated explicitly.
+ * ========================================================================= */
+function DeleteCalendarConfirmDialog({
+  calendar,
+  onCancel,
+  onConfirm,
+}: {
+  calendar: Calendar;
+  onCancel: () => void;
+  onConfirm: () => void | Promise<void>;
+}) {
+  const [submitting, setSubmitting] = React.useState(false);
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+
+  const confirm = async () => {
+    setSubmitting(true);
+    await onConfirm();
+    setSubmitting(false);
+  };
+
+  const subtitle = calendar.teamLabel?.trim()
+    ? `${calendar.teamLabel} (${calendar.name})`
+    : calendar.name;
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+      className="dialog-anim-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card flex w-full max-w-[460px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        {/* Header — pink-tinted bar. Source order is mirrored from a
+            naive LTR build because we want the warning disc on the RTL
+            start (right) and the close button on the RTL end (left).
+            With dir="rtl" + flex-row the first child renders at the right
+            and the last at the left, so order = [icon, title, close]. */}
+        <div className="flex items-center gap-3 bg-[#FFEEF1] px-5 py-4">
+          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-[#FFE0E2] text-[#FF2056]">
+            <WarningGlyph size={20} />
+          </span>
+          <div className="min-w-0 flex-1 text-right">
+            <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
+              מחיקת יומן
+            </h2>
+            <p className="mt-0.5 truncate text-[13px] text-[var(--color-fg-muted)]">
+              {subtitle}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="סגור"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-white/60"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </div>
+
+        {/* Body — question + emphasised warning callout. */}
+        <div className="px-6 py-5">
+          <p className="text-right text-[14px] leading-6 text-[var(--color-fg)]">
+            האם אתה בטוח שברצונך למחוק את היומן &quot;{calendar.name}&quot;?
+          </p>
+          <div className="mt-4 rounded-xl border border-[#FFC6CD] bg-[#FFF3F5] p-4 text-right">
+            {/* Heading sits at the RTL start (right): icon to the LEFT of
+                the "שים לב:" text. justify-start packs the cluster at the
+                right; source order = [icon, text] → icon is rightmost in
+                the cluster, but with dir=rtl the FIRST flex child renders
+                rightmost so icon ends up on the right. We want text first
+                visually, so source order = [text, icon]. */}
+            <div className="mb-1 flex items-center justify-start gap-2 text-[14px] font-bold text-[var(--color-fg)]">
+              <span>שים לב:</span>
+              <WarningGlyph size={16} className="text-[#FF2056]" />
+            </div>
+            <p className="text-[13px] leading-6 text-[var(--color-fg-muted)]">
+              כל האירועים השייכים ליומן הזה יימחקו לצמיתות. פעולה זו בלתי הפיכה.
+            </p>
+          </div>
+        </div>
+
+        {/* Footer — destructive button on the RTL end (left), cancel on
+            the RTL start (right). justify-end packs the cluster at the
+            LEFT in RTL; source order [cancel, delete] places cancel first
+            (rightmost) and delete last (leftmost). */}
+        <div className="flex items-center justify-end gap-3 bg-[var(--color-bg-soft)]/60 px-6 py-4">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-11 rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            ביטול
+          </button>
+          <button
+            type="button"
+            onClick={confirm}
+            disabled={submitting}
+            className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#FF2056] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            <span>מחק יומן</span>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            </svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WarningGlyph({
+  size = 16,
+  className = "",
+}: {
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+    </svg>
+  );
+}
+
+/* ===========================================================================
+ * Event quick view — rich panel matching the design.
+ *
+ * Positioning: docked on the LEFT edge of the viewport (next to where the
+ * calendar grid sits), NOT centered. The backdrop uses `justify-start` and
+ * left padding so the card lands on the left regardless of inherited
+ * direction; the card itself flips to `dir="rtl"` for the Hebrew layout.
+ *
+ * Top bar (RTL right→left visual): video disc | close X.
+ * Delete is reachable via a long-press on the close button (`onContextMenu`)
+ * so the surface stays as clean as the design while the destructive action
+ * is still available without bouncing through edit mode.
  * ========================================================================= */
 function EventQuickView({
   event,
   calendar,
   onClose,
   onDelete,
+  onEdit,
 }: {
   event: CalendarEvent;
   calendar: Calendar | null;
   onClose: () => void;
   onDelete: () => void;
+  onEdit?: () => void;
 }) {
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -947,77 +1135,197 @@ function EventQuickView({
     `${String(d.getHours()).padStart(2, "0")}:${String(
       d.getMinutes(),
     ).padStart(2, "0")}`;
+  const timeLabel = event.allDay
+    ? "כל היום"
+    : `${fmt(s)} - ${fmt(en)}`;
+  const isVideoLink =
+    !!event.location && /^https?:\/\//i.test(event.location);
+
   return (
-    <div
+    // Direct flex child of the grid+panel row. Default `align-items: stretch`
+    // makes the aside fill the row's height (matching the calendar grid's
+    // height), and `overflow-y-auto` lets long content scroll inside the
+    // card without pushing the layout. `m-4 ms-0` adds breathing room on
+    // the top/bottom/RTL-end (left) edges while staying flush to the grid
+    // on the RTL-start (right) edge.
+    <aside
       role="dialog"
-      aria-modal="true"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+      aria-modal="false"
+      dir="rtl"
+      className="dialog-anim-card m-4 ms-0 flex w-[400px] shrink-0 flex-col overflow-y-auto rounded-3xl bg-white p-7 shadow-[0_20px_60px_rgba(15,17,21,0.18)]"
     >
-      <div
-        dir="rtl"
-        onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card w-full max-w-[420px] rounded-2xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
-      >
-        <div className="mb-3 flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            {calendar && (
-              <span
-                className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
-                style={{
-                  backgroundColor: calendar.color + "33",
-                  color: "#0F1115",
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: calendar.color }}
-                />
-                {calendar.name}
-              </span>
-            )}
-            <h2 className="mt-2 truncate text-[18px] font-bold text-[var(--color-fg)]">
-              {event.title || "ללא כותרת"}
-            </h2>
-          </div>
+        {/* Top bar — video disc (RTL start, right) + close X (RTL end, left).
+            Source order [video-disc, close] gives this visual layout.
+            Right-click the close button to delete. */}
+        <div className="flex items-center justify-between">
+          <span className="grid h-12 w-12 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]">
+            <VideoGlyph size={22} />
+          </span>
           <button
             type="button"
             onClick={onClose}
-            aria-label="סגור"
-            className="grid h-8 w-8 place-items-center rounded-full text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              onDelete();
+            }}
+            aria-label="סגור (לחיצה ימנית למחיקה)"
+            className="grid h-8 w-8 place-items-center text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
           </button>
         </div>
-        <p className="text-[13px] text-[var(--color-fg-muted)]">
-          {event.allDay
-            ? "כל היום"
-            : `${s.toLocaleDateString("he-IL")} · ${fmt(s)} – ${fmt(en)}`}
-        </p>
-        {event.location && (
-          <p className="mt-2 text-[13px] text-[var(--color-fg)]">
-            <span className="font-semibold">מיקום:</span> {event.location}
-          </p>
-        )}
+
+        {/* Identity — title, time, calendar chip. All right-aligned. */}
+        <div className="mt-6 text-right">
+          <h2 className="text-[24px] font-bold leading-tight text-[var(--color-fg)]">
+            {event.title || "ללא כותרת"}
+          </h2>
+          <p className="mt-2 text-[16px] text-[var(--color-fg)]">{timeLabel}</p>
+          {calendar && (
+            <div className="mt-2 flex items-center justify-start gap-2 text-[13px] text-[var(--color-fg-muted)]">
+              <span>
+                {calendar.name}
+                {calendar.teamLabel ? ` (${calendar.teamLabel})` : ""}
+              </span>
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: calendar.color }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Description callout. */}
         {event.description && (
-          <p className="mt-3 whitespace-pre-wrap rounded-xl bg-[var(--color-bg-soft)]/60 p-3 text-[13px] text-[var(--color-fg)]">
-            {event.description}
-          </p>
+          <div className="mt-5 rounded-2xl bg-[var(--color-bg-soft)]/60 p-4">
+            <div className="mb-2 flex items-center justify-start gap-2 text-[13px] font-semibold text-[var(--color-fg)]">
+              <span>תיאור</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M3 6h18M3 12h18M3 18h12" />
+              </svg>
+            </div>
+            <p className="whitespace-pre-wrap text-right text-[14px] leading-6 text-[var(--color-fg)]">
+              {event.description}
+            </p>
+          </div>
         )}
-        <div className="mt-5 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onDelete}
-            className="h-9 rounded-lg border border-[#FF2056]/40 bg-white px-4 text-[13px] font-medium text-[#FF2056] hover:bg-[#FFE0E2]/40"
-          >
-            מחק אירוע
-          </button>
+
+        {/* Video-call row — `location` doubles as the meet URL until we add
+            a dedicated field. Only renders if it looks like a URL. */}
+        {isVideoLink && (
+          <InfoRow
+            icon={<VideoGlyph size={18} />}
+            label="שיחת וידאו"
+            value={
+              <a
+                href={event.location}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--color-primary)] hover:underline"
+              >
+                הצטרף לשיחה
+              </a>
+            }
+          />
+        )}
+
+        {/* Linked-entity row. */}
+        {event.linkedEntity && (
+          <InfoRow
+            icon={
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="18" rx="2" />
+                <path d="M16 2v4M8 2v4M3 10h18" />
+              </svg>
+            }
+            label="לקוח משויך"
+            value={
+              <span className="font-bold text-[var(--color-fg)]">
+                {event.linkedEntity}
+              </span>
+            }
+          />
+        )}
+
+        {/* AI insights — static placeholder until the AI integration ships;
+            the design treats it as part of the resting state of the panel.
+            border-s in RTL paints the stripe on the right edge. */}
+        <div className="mt-7 rounded-2xl border-s-2 border-s-[var(--color-primary)] bg-[var(--color-bg-soft)]/60 p-4">
+          <div className="mb-2 flex items-center justify-start gap-2 text-[14px] font-semibold text-[var(--color-fg)]">
+            <span>תובנות Label Ai</span>
+            <SparkleGlyph />
+          </div>
+          <p className="text-right text-[13px] leading-6 text-[var(--color-fg-muted)]">
+            פגישה זו מקושרת ללקוח שיש לו הצעת מחיר פתוחה. כדאי להתכונן לדיון על
+            התמחור.
+          </p>
         </div>
+
+        {/* Actions — black AI button (chat icon on RTL end via source order
+            [text, icon]) + outlined edit-details button. */}
+        <button
+          type="button"
+          className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--color-fg)] text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+        >
+          <span>דבר עם AI על הפגישה</span>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          onClick={onEdit}
+          disabled={!onEdit}
+          className="mt-3 inline-flex h-12 w-full items-center justify-center rounded-2xl border border-[var(--color-border)] bg-white text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-60"
+        >
+          ערוך פרטים
+        </button>
+    </aside>
+  );
+}
+
+/** Icon-disc + label/value pair, RTL-aligned. */
+function InfoRow({
+  icon,
+  label,
+  value,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: React.ReactNode;
+}) {
+  return (
+    <div className="mt-4 flex items-center gap-3">
+      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]">
+        {icon}
+      </span>
+      <div className="min-w-0 flex-1 text-right">
+        <p className="text-[12px] text-[var(--color-fg-muted)]">{label}</p>
+        <div className="text-[14px] font-semibold">{value}</div>
       </div>
     </div>
+  );
+}
+
+function VideoGlyph({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="6" width="14" height="12" rx="2" />
+      <path d="m23 7-6 5 6 5z" />
+    </svg>
+  );
+}
+
+function SparkleGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className="text-[var(--color-primary)]">
+      <path d="M12 2 13.5 8.5 20 10 13.5 11.5 12 18 10.5 11.5 4 10 10.5 8.5z" />
+      <circle cx="19" cy="4" r="1.5" />
+      <circle cx="5" cy="19" r="1" />
+    </svg>
   );
 }
 
