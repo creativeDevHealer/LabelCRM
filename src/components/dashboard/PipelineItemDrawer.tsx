@@ -2,7 +2,12 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { BriefcaseIcon, CalendarIcon } from "@/components/icons";
+import { useRouter } from "next/navigation";
+import {
+  DrawerResizeHandle,
+  useDrawerResize,
+} from "@/lib/use-drawer-resize";
+import { BriefcaseIcon, CalendarIcon, MailIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import type { Contact } from "@/lib/db/contact-types";
 import {
@@ -29,7 +34,21 @@ import {
   updateItemActivityAction,
   uploadItemAttachmentAction,
 } from "@/app/dashboard/pipeline/actions";
-import { ActivityComposer } from "@/components/dashboard/ActivityComposer";
+import {
+  ActivityComposer,
+  type MentionOption,
+} from "@/components/dashboard/ActivityComposer";
+import { renderActivityBody } from "@/lib/render-mentions";
+import { TaskFormDialog } from "@/components/dashboard/TasksView";
+import { ContactDrawer } from "@/components/dashboard/ContactsView";
+import { createTaskAction } from "@/app/dashboard/tasks/actions";
+import {
+  updateContactAction,
+  deleteContactsAction,
+} from "@/app/dashboard/contacts/actions";
+import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
+import type { TaskInput } from "@/lib/db/task-types";
+import type { ContactInput } from "@/lib/db/contact-types";
 
 type Props = {
   item: PipelineItem;
@@ -43,6 +62,8 @@ type Props = {
   ) => Promise<PipelineItem | null>;
   onDelete: () => void;
   onToast: (msg: string) => void;
+  /** @-mention options for the activity composer + body renderer. */
+  mentionOptions?: MentionOption[];
 };
 
 function fmtDate(iso: string | null): string {
@@ -80,14 +101,98 @@ export function PipelineItemDrawer({
   onUpdate,
   onDelete,
   onToast,
+  mentionOptions = [],
 }: Props) {
   const [activities, setActivities] = React.useState<PipelineItemActivity[]>(
     [],
   );
+  // Ref to the activity list's scroll container so we can reset to top
+  // after a new entry is added (the list is sorted newest-first).
+  const activityListRef = React.useRef<HTMLDivElement | null>(null);
+  // Activity & documentation collapsed by default. Expanding caps the
+  // card at 60vh with internal scroll so the opportunity details above
+  // remain reachable via the outer scroll.
+  const [actExpanded, setActExpanded] = React.useState(false);
   const [attachments, setAttachments] = React.useState<PipelineItemAttachment[]>(
     [],
   );
   const [actErr, setActErr] = React.useState<string | null>(null);
+  // "Create task" quick-action opens the shared TaskFormDialog (the same
+  // modal Tasks Board / Contact drawer use). Pre-linked to this pipeline
+  // item so the new task carries the right linked-entity context.
+  const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
+  // User-controlled drawer width (resets to default per open).
+  const { width: drawerWidth, startResize } = useDrawerResize();
+  // "Open linked contact" opens the contact's drawer as an OVERLAY on
+  // top of this pipeline drawer, rather than navigating away from the
+  // pipelines route. We resolve the contact from `linkableContacts` (the
+  // full contact list passed in from PipelinesView). If the contact isn't
+  // in scope locally (deleted, RLS hidden, etc.) we fall back to the
+  // legacy navigation so the recipient at least lands on the right page.
+  const router = useRouter();
+  const [openLinkedContact, setOpenLinkedContact] =
+    React.useState<Contact | null>(null);
+  const contactUndoRef = React.useRef<(() => void) | null>(null);
+  const goToLinkedContact = () => {
+    if (!item.contactId) {
+      onToast("אין איש קשר מקושר לפריט זה");
+      return;
+    }
+    const found = linkableContacts.find((c) => c.id === item.contactId);
+    if (found) {
+      setOpenLinkedContact(found);
+    } else {
+      router.push(`/dashboard/contacts?openContact=${item.contactId}`);
+    }
+  };
+  const handleContactSave = (patch: Partial<ContactInput>) => {
+    if (!openLinkedContact) return;
+    const id = openLinkedContact.id;
+    void updateContactAction(id, patch).then((res) => {
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.data) setOpenLinkedContact(res.data);
+    });
+  };
+  const handleContactDelete = () => {
+    if (!openLinkedContact) return;
+    const id = openLinkedContact.id;
+    void deleteContactsAction([id]).then((res) => {
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      setOpenLinkedContact(null);
+      onToast("איש הקשר נמחק");
+    });
+  };
+  const handleContactUpload = async (
+    contactId: string,
+    files: File[],
+  ): Promise<boolean> => {
+    let allOk = true;
+    for (const f of files) {
+      const fd = new FormData();
+      fd.set("file", f);
+      const r = await uploadContactDocumentAction(contactId, fd);
+      if (r.error) {
+        onToast(r.error);
+        allOk = false;
+      }
+    }
+    return allOk;
+  };
+  const submitNewTask = async (input: TaskInput) => {
+    setTaskDialogOpen(false);
+    const r = await createTaskAction(input);
+    if (r.error) {
+      onToast(r.error);
+      return;
+    }
+    onToast("המשימה נוצרה");
+  };
   const [draft, setDraft] = React.useState("");
   const [actAt, setActAt] = React.useState(() => new Date().toISOString());
   const [editingActId, setEditingActId] = React.useState<string | null>(null);
@@ -186,6 +291,7 @@ export function PipelineItemDrawer({
       }
       setActivities((p) => [r.data!, ...p]);
       setActAt(new Date().toISOString());
+      if (activityListRef.current) activityListRef.current.scrollTop = 0;
     });
   };
 
@@ -222,8 +328,6 @@ export function PipelineItemDrawer({
     onUpdate(item.id, { customFields: next });
   };
 
-  const currentStage = pipeline.stages.find((s) => s.key === item.stageKey);
-
   return (
     <div
       role="dialog"
@@ -236,8 +340,10 @@ export function PipelineItemDrawer({
       <aside
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="drawer-anim-left absolute left-0 top-0 flex h-full w-full max-w-[640px] flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+        style={{ width: drawerWidth }}
+        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
       >
+        <DrawerResizeHandle onPointerDown={startResize} />
         {/* Header */}
         <div className="shrink-0 bg-white px-5 pb-4 pt-5">
           <div className="flex items-start justify-between gap-3">
@@ -338,12 +444,12 @@ export function PipelineItemDrawer({
             <QuickActionButton
               icon={<PersonPlusGlyph />}
               label="גש לאיש קשר"
-              onClick={() => onToast("פתח איש קשר")}
+              onClick={goToLinkedContact}
             />
             <QuickActionButton
               icon={<TaskCheckGlyph />}
               label="צור משימה"
-              onClick={() => onToast("צור משימה")}
+              onClick={() => setTaskDialogOpen(true)}
             />
             <QuickActionButton
               icon={<CalendarIcon size={18} />}
@@ -384,13 +490,10 @@ export function PipelineItemDrawer({
                 />
               </DrawerMeta>
 
-              <DrawerMeta label="איש קשר" icon={<PersonGlyph />}>
-                <span className="text-[14px] font-medium text-[var(--color-fg)]">
-                  {item.contactName || (
-                    <span className="text-[var(--color-fg-subtle)]">—</span>
-                  )}
-                </span>
-              </DrawerMeta>
+              <ContactQuickActions
+                phone={item.contactPhone}
+                email={item.contactEmail}
+              />
 
               <DrawerMeta label="מקור" icon={<SourceGlyph />}>
                 <input
@@ -405,14 +508,24 @@ export function PipelineItemDrawer({
               </DrawerMeta>
 
               <DrawerMeta label="מטפל" icon={<PersonGlyph />}>
-                <input
-                  defaultValue={item.assignee}
-                  onBlur={(e) => {
-                    const v = e.target.value.trim();
-                    if (v !== item.assignee) onUpdate(item.id, { assignee: v });
-                  }}
-                  placeholder="—"
-                  className="w-full bg-transparent text-right text-[14px] font-medium text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]"
+                <ContactQuickPicker
+                  contacts={linkableContacts}
+                  current={
+                    linkableContacts.find((c) => c.id === item.assigneeId) ??
+                    null
+                  }
+                  onPick={(c) =>
+                    onUpdate(item.id, {
+                      assigneeId: c.id,
+                      assignee: c.fullName,
+                    })
+                  }
+                  onClear={() =>
+                    onUpdate(item.id, {
+                      assigneeId: null,
+                      assignee: "",
+                    })
+                  }
                 />
               </DrawerMeta>
 
@@ -438,7 +551,7 @@ export function PipelineItemDrawer({
                 />
               </DrawerMeta>
 
-              <DrawerMeta label="דדליין" icon={<ClockGlyph />}>
+              <DrawerMeta label="תאריך לביצוע" icon={<ClockGlyph />}>
                 <button
                   ref={deadlineBtnRef}
                   type="button"
@@ -496,21 +609,20 @@ export function PipelineItemDrawer({
               </DrawerMeta>
             </div>
 
-            {/* System meta (read-only) */}
+            {/* System meta (read-only). Stage / status pills are already
+                shown at the top of the drawer header, so this block lists
+                only the audit timestamps + author and intentionally omits
+                technical IDs (item.id, createdBy UUID) to keep the surface
+                user-facing. */}
             <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-2 border-t border-[var(--color-border-soft)] pt-3 text-[11px] text-[var(--color-fg-muted)]">
-              <span>שלב נוכחי: {currentStage?.label ?? "—"}</span>
+              <span>נוצר על ידי: {currentUser || "—"}</span>
+              <span>נוצר: {fmtDateTime(item.createdAt)}</span>
+              <span>
+                שינוי שלב אחרון: {fmtDateTime(item.lastStageChangeAt)}
+              </span>
               <span>
                 שינוי סטטוס אחרון: {fmtDateTime(item.lastStatusChangeAt)}
               </span>
-              <span>נוצר: {fmtDateTime(item.createdAt)}</span>
-              <span dir="ltr" className="text-right">
-                ID: {item.id}
-              </span>
-              {item.createdBy && (
-                <span dir="ltr" className="text-right">
-                  Created by: {item.createdBy.slice(0, 8)}
-                </span>
-              )}
             </div>
           </div>
 
@@ -653,23 +765,45 @@ export function PipelineItemDrawer({
             )}
           </div>
 
-          {/* Activity feed (Tasks-style) */}
-          <div className="flex flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-            <div className="flex shrink-0 items-center justify-start gap-2.5 px-4 pb-3 pt-4">
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
-                <ChatBubbleGlyph />
-              </span>
-              <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
-                תיעוד ופעילויות
-              </h3>
-              {activities.length > 0 && (
-                <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[12px] font-bold text-[var(--color-fg-muted)]">
-                  {activities.length}
+          {/* Collapsible activity & documentation. Flows with the other
+              detail sections (no longer pinned). Default collapsed; when
+              expanded the card caps at 60vh and scrolls internally. */}
+          <div
+            className={[
+              "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
+              actExpanded ? "flex h-[60vh] min-h-[300px] flex-col" : "",
+            ].join(" ")}
+          >
+            <button
+              type="button"
+              onClick={() => setActExpanded((v) => !v)}
+              aria-expanded={actExpanded}
+              className="flex w-full shrink-0 items-center justify-between gap-2.5 px-4 py-3 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <span className="flex items-center gap-2.5">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
+                  <ChatBubbleGlyph />
                 </span>
-              )}
-            </div>
+                <span className="flex items-center gap-2">
+                  <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+                    תיעוד ופעילויות
+                  </h3>
+                  {activities.length > 0 && (
+                    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                      {activities.length}
+                    </span>
+                  )}
+                </span>
+              </span>
+              <PipelineActivityChevronGlyph open={actExpanded} />
+            </button>
 
-            <div className="min-h-0 flex-1 px-4 pb-2">
+            {actExpanded && (
+            <>
+            <div
+              ref={activityListRef}
+              className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 pb-2"
+            >
               {actErr && (
                 <p className="mb-3 rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
                   {actErr}
@@ -716,7 +850,19 @@ export function PipelineItemDrawer({
                             </span>
                           </div>
                           <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-                            {a.body}
+                            {renderActivityBody(a.body, mentionOptions, {
+                              // Open clicked contact mentions as overlay
+                              // on top of this drawer instead of routing
+                              // away from the pipelines page.
+                              onContactClick: (id) => {
+                                const found = linkableContacts.find(
+                                  (c) => c.id === id,
+                                );
+                                if (!found) return false;
+                                setOpenLinkedContact(found);
+                                return true;
+                              },
+                            })}
                           </p>
                           <div
                             dir="ltr"
@@ -770,11 +916,59 @@ export function PipelineItemDrawer({
                 onAttach={attachFiles}
                 onSubmit={addActivity}
                 submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
+                mentionOptions={mentionOptions}
+                mentionHandlers={{
+                  onContactClick: (id) => {
+                    const found = linkableContacts.find((c) => c.id === id);
+                    if (!found) return false;
+                    setOpenLinkedContact(found);
+                    return true;
+                  },
+                }}
               />
             </div>
+            </>
+            )}
           </div>
         </div>
       </aside>
+
+      {/* Shared task-creation modal (same one used by Tasks Board and
+          Contact drawer). Pre-linked to this pipeline item via the
+          linked-entity defaults so the new task carries the right
+          context. `linkableContacts` is threaded from the parent so the
+          form's recipient-picker can complete real contacts. */}
+      {taskDialogOpen && (
+        <TaskFormDialog
+          linkableContacts={linkableContacts}
+          defaults={{
+            linkedEntity: `${pipeline.name} • ${item.title}`,
+            linkedEntityType: "pipeline",
+          }}
+          onClose={() => setTaskDialogOpen(false)}
+          onSave={submitNewTask}
+        />
+      )}
+
+      {/* Linked-contact drawer — same full ContactDrawer used by the
+          Contacts view, mounted here as an OVERLAY so opening a contact
+          doesn't navigate away from the pipelines page. Falls back to
+          navigation when the contact isn't in linkableContacts (handled
+          in goToLinkedContact above). */}
+      {openLinkedContact && (
+        <ContactDrawer
+          contact={openLinkedContact}
+          allContacts={linkableContacts}
+          onClose={() => setOpenLinkedContact(null)}
+          onDelete={handleContactDelete}
+          onSave={handleContactSave}
+          onUploadFiles={handleContactUpload}
+          undoRef={contactUndoRef}
+          onSuccessToast={(msg) => onToast(msg)}
+          onErrorToast={(msg) => onToast(msg)}
+          childrenRefreshKey={0}
+        />
+      )}
     </div>
   );
 }
@@ -1226,14 +1420,173 @@ function ContactQuickPicker({
               <div className="font-semibold text-[var(--color-fg)]">
                 {c.fullName}
               </div>
-              <div className="text-[11px] text-[var(--color-fg-muted)]">
-                {c.phone || c.email}
-              </div>
+              <ContactMetaLines phone={c.phone} email={c.email} />
             </button>
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Two-line secondary text for contact-picker rows: phone on top, email below.
+ * Each line is `dir="ltr"` so digits and addresses read left-to-right inside
+ * the otherwise-RTL row, and each line is independently dropped when empty so
+ * a contact with only one piece of info collapses cleanly. Used by every
+ * contact dropdown in the pipeline / document / task flows.
+ */
+function ContactMetaLines({
+  phone,
+  email,
+}: {
+  phone: string;
+  email: string;
+}) {
+  if (!phone && !email) return null;
+  return (
+    <div className="space-y-0.5 text-[11px] text-[var(--color-fg-muted)]">
+      {phone && (
+        <div dir="ltr" className="truncate text-right">
+          {phone}
+        </div>
+      )}
+      {email && (
+        <div dir="ltr" className="truncate text-right">
+          {email}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* =========================================================================
+ * Linked-contact quick communication actions (WhatsApp / Phone / Email).
+ * Rendered next to the קשר ל pill — mirrors the action row in the contact
+ * drawer header. Disabled buttons gray out when the underlying value is
+ * missing on the linked contact (or no contact is linked at all).
+ * ======================================================================= */
+function ContactQuickActions({
+  phone,
+  email,
+}: {
+  phone: string;
+  email: string;
+}) {
+  const cleanPhone = phone.replace(/[^\d+]/g, "");
+  const waHref = cleanPhone ? `https://wa.me/${cleanPhone.replace(/^\+/, "")}` : null;
+  const telHref = cleanPhone ? `tel:${cleanPhone}` : null;
+  const mailHref = email ? `mailto:${email}` : null;
+
+  const baseCls =
+    "relative grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg)] transition-colors";
+  const disabledCls = "cursor-not-allowed opacity-40";
+  const enabledCls = "hover:bg-[var(--color-bg-soft)]";
+
+  // Reversed from the previous (WhatsApp → Email → Phone) order so that in
+  // the RTL row the visual sequence now goes WhatsApp (rightmost / start) →
+  // Email (middle) → Phone (leftmost / end). Tooltips on Email and Phone use
+  // group-hover so a floating pill — styled to match the contact drawer —
+  // appears above the icon while the cursor is on it.
+  return (
+    <div className="flex items-center justify-end gap-2">
+      <a
+        href={telHref ?? "#"}
+        aria-label="טלפון"
+        aria-disabled={!telHref}
+        onClick={(e) => {
+          if (!telHref) e.preventDefault();
+        }}
+        className={`group ${baseCls} ${telHref ? enabledCls : disabledCls}`}
+      >
+        <PhoneActionGlyph />
+        {telHref && (
+          <ContactActionTooltip
+            label={cleanPhone}
+            icon={<PhoneActionGlyph />}
+          />
+        )}
+      </a>
+      <a
+        href={mailHref ?? "#"}
+        aria-label="מייל"
+        aria-disabled={!mailHref}
+        onClick={(e) => {
+          if (!mailHref) e.preventDefault();
+        }}
+        className={`group ${baseCls} ${mailHref ? enabledCls : disabledCls}`}
+      >
+        <MailIcon size={16} />
+        {mailHref && (
+          <ContactActionTooltip label={email} icon={<MailIcon size={14} />} />
+        )}
+      </a>
+      <a
+        href={waHref ?? "#"}
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="WhatsApp"
+        aria-disabled={!waHref}
+        onClick={(e) => {
+          if (!waHref) e.preventDefault();
+        }}
+        className={`${baseCls} ${waHref ? enabledCls : disabledCls}`}
+        title={cleanPhone || ""}
+      >
+        <WhatsappMark />
+      </a>
+    </div>
+  );
+}
+
+function ContactActionTooltip({
+  label,
+  icon,
+}: {
+  label: string;
+  icon: React.ReactNode;
+}) {
+  return (
+    <span
+      role="tooltip"
+      className="pointer-events-none absolute bottom-full left-1/2 z-20 mb-2 hidden -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-full bg-white px-3 py-1.5 text-[13px] font-medium text-[var(--color-fg)] shadow-[0_8px_20px_rgba(15,17,21,0.12)] group-hover:flex"
+    >
+      <span>{label}</span>
+      <span className="text-[var(--color-primary-strong)]">{icon}</span>
+    </span>
+  );
+}
+
+function WhatsappMark() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 32 32" aria-hidden="true">
+      <path
+        fill="#25D366"
+        d="M16.04 4C9.42 4 4.04 9.38 4.04 16c0 2.11.55 4.1 1.52 5.83L4 28l6.33-1.52A11.93 11.93 0 0 0 16.04 28c6.62 0 12-5.38 12-12s-5.38-12-12-12z"
+      />
+      <path
+        fill="#fff"
+        d="M22.2 19.13c-.3-.15-1.77-.87-2.04-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.65.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.07-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51l-.57-.01c-.2 0-.52.07-.8.37-.27.3-1.04 1.02-1.04 2.48 0 1.46 1.07 2.88 1.22 3.08.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.7.63.71.23 1.36.2 1.87.12.57-.08 1.77-.72 2.02-1.42.25-.7.25-1.3.17-1.42-.07-.12-.27-.2-.57-.35z"
+      />
+    </svg>
+  );
+}
+
+function PhoneActionGlyph() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z" />
+    </svg>
   );
 }
 
@@ -1648,6 +2001,28 @@ function ChatBubbleGlyph() {
       aria-hidden="true"
     >
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function PipelineActivityChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={[
+        "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+        open ? "rotate-180" : "",
+      ].join(" ")}
+    >
+      <path d="m6 9 6 6 6-6" />
     </svg>
   );
 }

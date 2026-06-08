@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 
 export type Profile = {
@@ -10,6 +11,14 @@ export type Profile = {
   main_goal: string | null;
   lead_sources: string[] | null;
   onboarding_completed: boolean;
+  /* Personal-profile page columns (migration 20260608130000). */
+  phone: string;
+  email: string;
+  role: string;
+  avatar_url: string;
+  signature_name: string;
+  signature_role: string;
+  signature_phone: string;
   created_at: string;
   updated_at: string;
 };
@@ -56,6 +65,60 @@ export async function updateCurrentProfile(
     .update(patch)
     .eq("id", userId);
 
+  if (error) return { error: error.message };
+  return {};
+}
+
+/**
+ * Upload a profile photo into the existing `avatars` bucket and return
+ * the persistent public URL. Path: `<userId>/profile-<sha-prefix>.<ext>`.
+ * Re-uses the same RLS policies the team-member avatar pipeline relies
+ * on so a separate bucket migration isn't necessary.
+ */
+export async function uploadProfilePhoto(
+  file: File,
+): Promise<{ url?: string; error?: string }> {
+  const supabase = await createClient();
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const userId = claimsData?.claims?.sub;
+  if (!userId) return { error: "לא מחובר" };
+
+  const dot = file.name.lastIndexOf(".");
+  const ext =
+    dot > 0
+      ? file.name.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "")
+      : "png";
+  const safeExt = ext.length > 0 && ext.length <= 5 ? ext : "png";
+
+  const buffer = Buffer.from(await file.arrayBuffer());
+  const hash = createHash("sha256").update(buffer).digest("hex").slice(0, 16);
+  const path = `${userId}/profile-${hash}.${safeExt}`;
+
+  const { error } = await supabase.storage
+    .from("avatars")
+    .upload(path, buffer, {
+      contentType: file.type || `image/${safeExt}`,
+      upsert: true,
+      cacheControl: "3600",
+    });
+  if (error) return { error: error.message };
+
+  const { data } = supabase.storage.from("avatars").getPublicUrl(path);
+  return { url: data.publicUrl };
+}
+
+/**
+ * Change the current user's password via Supabase Auth. The DAL
+ * deliberately doesn't accept the "current password" — Supabase doesn't
+ * need it (the session is already authenticated) — but the server
+ * action validates it client-side first by re-signing-in with the
+ * stated current password before applying the new one.
+ */
+export async function changeCurrentPassword(
+  newPassword: string,
+): Promise<{ error?: string }> {
+  const supabase = await createClient();
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
   if (error) return { error: error.message };
   return {};
 }

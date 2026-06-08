@@ -6,8 +6,9 @@
  * What lives here:
  *   - Date formatters in he-IL locale (`fmtDate`, `fmtDateTime`,
  *     `fmtDateWithTime`).
- *   - `normalizeFilters` — coerces persisted filter conditions back into a
- *     well-formed shape (older builds may have stored partial filters).
+ *   - The full per-data-type filter catalog (operators, value shapes,
+ *     dynamic-date tokens, tree types) plus the legacy → tree migration
+ *     used by every view's persisted localStorage.
  *   - `highlightMatch` — wraps query matches in `<mark>` for in-cell search
  *     highlighting.
  *
@@ -42,8 +43,6 @@ export function measureNaturalCellWidth(cell: HTMLElement): number {
     "left: -9999px",
     "top: -9999px",
   ].join(";");
-  // Strip the resizer span — it's not content the column needs to fit, and
-  // its absolute positioning skews the natural-width measurement.
   clone
     .querySelectorAll<HTMLElement>(".cv-col-resizer")
     .forEach((s) => s.remove());
@@ -53,15 +52,6 @@ export function measureNaturalCellWidth(cell: HTMLElement): number {
   return w;
 }
 
-/** Compute the autofit width for a single column. Pass the underlying
- *  `<table>` element and a `data-col-key` (must be on each `<th>`). Returns
- *  `null` when the header for that key can't be located. Caller is
- *  responsible for clamping to its own min/max bounds.
- *
- *  The implementation walks every `<tr>` that has at least `idx+1` children
- *  and measures each `<td>` at that index, plus the header itself. Group/
- *  separator rows that span the whole table are naturally skipped because
- *  they don't have a cell at the column's index. */
 export function computeAutofitWidth(
   table: HTMLTableElement,
   colKey: string,
@@ -82,34 +72,495 @@ export function computeAutofitWidth(
     if (!cell) return;
     max = Math.max(max, measureNaturalCellWidth(cell));
   });
-  // Small fudge (4px) so the content doesn't sit flush against the cell
-  // border — purely cosmetic.
   return Math.ceil(max + 4);
 }
 
-export const FILTER_OPERATORS = [
+/* ===========================================================================
+ * Filter system
+ * =========================================================================
+ *
+ * Data-type-aware filters with five column categories and a recursive
+ * AND/OR tree. The catalog below was generated from the product spec; each
+ * operator string is also the label rendered in the UI (Hebrew, since the
+ * surrounding view is RTL).
+ *
+ * Adding a new operator:
+ *   1. Append the literal to `OPS_BY_TYPE` under the relevant category.
+ *   2. Add a value-shape entry to `VALUE_SHAPE` (range / multi / dynamic /
+ *      single / none) so the panel renders the right editor.
+ *   3. Add a case to `matchCondition` in `evaluate-filter-chain.ts`.
+ *
+ * Adding a new column type would also require touching the union below
+ * plus a default-op entry in `defaultOpForType`.
+ * ========================================================================= */
+
+export type FilterColumnType =
+  | "text"
+  | "number"
+  | "date"
+  | "dropdown"
+  | "user";
+
+export type FilterLogic = "AND" | "OR";
+
+/* ---------------- Operator catalogs (Hebrew literals) ---------------- */
+// Static operators per data type. Keep these as `as const` arrays so the
+// union of all operators (FilterOp) is automatically derived.
+export const TEXT_OPS = [
+  "מכיל",
+  "לא מכיל",
+  "שווה ל",
+  "לא שווה ל",
+  "מתחיל ב",
+  "מסתיים ב",
+  "ריק",
+  "לא ריק",
+  "אחד מהערכים",
+  "אף אחד מהערכים",
+] as const;
+
+export const NUMBER_OPS = [
+  "שווה ל",
+  "לא שווה ל",
+  "גדול מ",
+  "גדול או שווה ל",
+  "קטן מ",
+  "קטן או שווה ל",
+  "בין",
+  "לא בין",
+  "ריק",
+  "לא ריק",
+] as const;
+
+// Date operators include both explicit-value ops and dynamic-token ops.
+// Dynamic ops carry no `value` — the op string IS the value (e.g. "היום"
+// means "today"). See VALUE_SHAPE below.
+export const DATE_OPS = [
+  "בתאריך",
+  "לא בתאריך",
+  "לפני",
+  "אחרי",
+  "בתאריך או לפני",
+  "בתאריך או אחרי",
+  "בין",
+  "לא בין",
+  "היום",
+  "אתמול",
+  "מחר",
+  "השבוע",
+  "השבוע הבא",
+  "השבוע שעבר",
+  "החודש",
+  "החודש הבא",
+  "החודש שעבר",
+  "השנה",
+  "השנה שעברה",
+  "ריק",
+  "לא ריק",
+  "באיחור",
+  "ליעד היום",
+  "ליעד השבוע",
+] as const;
+
+export const DROPDOWN_OPS = [
+  "הוא",
+  "אינו",
+  "אחד מהערכים",
+  "אף אחד מהערכים",
+  "ריק",
+  "לא ריק",
+] as const;
+
+export const USER_OPS = [
+  "הוא",
+  "אינו",
+  "אני",
+  "לא אני",
+  "אחד מהערכים",
+  "אף אחד מהערכים",
+  "ריק",
+  "לא ריק",
+] as const;
+
+export type TextOp = (typeof TEXT_OPS)[number];
+export type NumberOp = (typeof NUMBER_OPS)[number];
+export type DateOp = (typeof DATE_OPS)[number];
+export type DropdownOp = (typeof DROPDOWN_OPS)[number];
+export type UserOp = (typeof USER_OPS)[number];
+export type FilterOp = TextOp | NumberOp | DateOp | DropdownOp | UserOp;
+
+export const OPS_BY_TYPE: Record<FilterColumnType, readonly FilterOp[]> = {
+  text: TEXT_OPS,
+  number: NUMBER_OPS,
+  date: DATE_OPS,
+  dropdown: DROPDOWN_OPS,
+  user: USER_OPS,
+};
+
+/* ---------------- Value shape per op ---------------- */
+// Tells the panel which editor to render and the evaluator what to expect.
+//   - "none"    : op needs no value (e.g. "ריק", "היום", "באיחור")
+//   - "single"  : single string/number/date entry
+//   - "range"   : two values (between / not-between)
+//   - "multi"   : list of strings (is-any-of / is-none-of)
+//   - "dynamic" : the op string IS the value; treated as "none" by the editor
+export type FilterValueShape = "none" | "single" | "range" | "multi";
+
+const VALUE_SHAPE_OVERRIDES: Partial<Record<FilterOp, FilterValueShape>> = {
+  // Text / shared
+  ריק: "none",
+  "לא ריק": "none",
+  אני: "none",
+  "לא אני": "none",
+  באיחור: "none",
+  "ליעד היום": "none",
+  "ליעד השבוע": "none",
+  היום: "none",
+  אתמול: "none",
+  מחר: "none",
+  השבוע: "none",
+  "השבוע הבא": "none",
+  "השבוע שעבר": "none",
+  החודש: "none",
+  "החודש הבא": "none",
+  "החודש שעבר": "none",
+  השנה: "none",
+  "השנה שעברה": "none",
+  // Range
+  בין: "range",
+  "לא בין": "range",
+  // Multi
+  "אחד מהערכים": "multi",
+  "אף אחד מהערכים": "multi",
+};
+
+export function valueShape(op: FilterOp): FilterValueShape {
+  return VALUE_SHAPE_OVERRIDES[op] ?? "single";
+}
+
+/* ---------------- FilterValue + tree shape ---------------- */
+// Discriminated union — `kind` tells the panel + evaluator how to read it.
+// Stored verbatim in localStorage / segment state.
+export type FilterValue =
+  | { kind: "none" }
+  | { kind: "single"; v: string }
+  | { kind: "range"; from: string; to: string }
+  | { kind: "many"; v: string[] };
+
+export function emptyValue(): FilterValue {
+  return { kind: "none" };
+}
+
+export function defaultValueForOp(op: FilterOp): FilterValue {
+  switch (valueShape(op)) {
+    case "none":
+      return { kind: "none" };
+    case "range":
+      return { kind: "range", from: "", to: "" };
+    case "multi":
+      return { kind: "many", v: [] };
+    case "single":
+      return { kind: "single", v: "" };
+  }
+}
+
+export function defaultOpForType(type: FilterColumnType): FilterOp {
+  switch (type) {
+    case "text":
+      return "מכיל";
+    case "number":
+      return "שווה ל";
+    case "date":
+      return "בתאריך";
+    case "dropdown":
+      return "הוא";
+    case "user":
+      return "הוא";
+  }
+}
+
+/** A single leaf condition. The owning view picks `column`; `type` is
+ *  the cached data type for that column (cached so the evaluator + panel
+ *  don't have to re-resolve it on every render). */
+export type FilterCondition<Column extends string = string> = {
+  kind: "condition";
+  id: string;
+  column: Column;
+  type: FilterColumnType;
+  op: FilterOp;
+  value: FilterValue;
+};
+
+/** A group of nested filter nodes combined by AND or OR. Top-level
+ *  state is a single root group; users can nest groups inside it for
+ *  arbitrary boolean trees. */
+export type FilterGroup<Column extends string = string> = {
+  kind: "group";
+  id: string;
+  logic: FilterLogic;
+  children: FilterNode<Column>[];
+};
+
+export type FilterNode<Column extends string = string> =
+  | FilterCondition<Column>
+  | FilterGroup<Column>;
+
+/** Top-level state is conventionally a `FilterGroup`. An empty `children`
+ *  array means "no filter" — the evaluator returns true. */
+export type FilterTree<Column extends string = string> = FilterGroup<Column>;
+
+/** Column metadata each view passes to the filter panel. `type` drives the
+ *  operator dropdown + value editor. `options` is consulted for dropdown
+ *  columns to populate the value picker. */
+export type FilterColumnDef<Column extends string = string> = {
+  value: Column;
+  label: string;
+  type: FilterColumnType;
+  /** For dropdown columns — the set of selectable values. */
+  options?: { value: string; label: string }[];
+};
+
+let _idCounter = 0;
+function nextId(prefix: string): string {
+  _idCounter += 1;
+  return `${prefix}_${_idCounter}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function newConditionId(): string {
+  return nextId("c");
+}
+export function newGroupId(): string {
+  return nextId("g");
+}
+
+export function emptyTree<Column extends string>(): FilterTree<Column> {
+  return {
+    kind: "group",
+    id: newGroupId(),
+    logic: "AND",
+    children: [],
+  };
+}
+
+export function makeCondition<Column extends string>(
+  column: Column,
+  type: FilterColumnType,
+): FilterCondition<Column> {
+  const op = defaultOpForType(type);
+  return {
+    kind: "condition",
+    id: newConditionId(),
+    column,
+    type,
+    op,
+    value: defaultValueForOp(op),
+  };
+}
+
+export function makeGroup<Column extends string>(
+  logic: FilterLogic = "AND",
+): FilterGroup<Column> {
+  return {
+    kind: "group",
+    id: newGroupId(),
+    logic,
+    children: [],
+  };
+}
+
+/** True when the tree has no leaf conditions in it (recursive). */
+export function isTreeEmpty<Column extends string>(
+  tree: FilterTree<Column>,
+): boolean {
+  return countConditions(tree) === 0;
+}
+
+export function countConditions<Column extends string>(
+  node: FilterNode<Column>,
+): number {
+  if (node.kind === "condition") return 1;
+  return node.children.reduce((s, c) => s + countConditions(c), 0);
+}
+
+/* ---------------- Tree manipulation helpers ---------------- */
+// All produce a brand-new tree (immutable update). The view's setState
+// can just hand the previous tree in and store the result.
+
+export function addConditionToGroup<C extends string>(
+  tree: FilterTree<C>,
+  groupId: string,
+  column: C,
+  type: FilterColumnType,
+): FilterTree<C> {
+  return mapNode(tree, (n) => {
+    if (n.kind === "group" && n.id === groupId) {
+      return {
+        ...n,
+        children: [...n.children, makeCondition(column, type)],
+      };
+    }
+    return n;
+  }) as FilterTree<C>;
+}
+
+export function addGroupToGroup<C extends string>(
+  tree: FilterTree<C>,
+  groupId: string,
+): FilterTree<C> {
+  return mapNode(tree, (n) => {
+    if (n.kind === "group" && n.id === groupId) {
+      return { ...n, children: [...n.children, makeGroup<C>("AND")] };
+    }
+    return n;
+  }) as FilterTree<C>;
+}
+
+export function removeNode<C extends string>(
+  tree: FilterTree<C>,
+  nodeId: string,
+): FilterTree<C> {
+  return mapNode(tree, (n) => {
+    if (n.kind === "group") {
+      return {
+        ...n,
+        children: n.children.filter((c) => c.id !== nodeId),
+      };
+    }
+    return n;
+  }) as FilterTree<C>;
+}
+
+export function updateCondition<C extends string>(
+  tree: FilterTree<C>,
+  conditionId: string,
+  patch: Partial<FilterCondition<C>>,
+): FilterTree<C> {
+  return mapNode(tree, (n) => {
+    if (n.kind === "condition" && n.id === conditionId) {
+      return { ...n, ...patch };
+    }
+    return n;
+  }) as FilterTree<C>;
+}
+
+export function updateGroupLogic<C extends string>(
+  tree: FilterTree<C>,
+  groupId: string,
+  logic: FilterLogic,
+): FilterTree<C> {
+  return mapNode(tree, (n) => {
+    if (n.kind === "group" && n.id === groupId) {
+      return { ...n, logic };
+    }
+    return n;
+  }) as FilterTree<C>;
+}
+
+function mapNode<C extends string>(
+  node: FilterNode<C>,
+  fn: (n: FilterNode<C>) => FilterNode<C>,
+): FilterNode<C> {
+  const out = fn(node);
+  if (out.kind === "group") {
+    return { ...out, children: out.children.map((c) => mapNode(c, fn)) };
+  }
+  return out;
+}
+
+/* ---------------- Legacy migration ---------------- */
+// Older builds persisted a flat `FilterCondition[]` with text-only operators.
+// We coerce those into the new tree shape on load. Unknown operators fall
+// back to "contains". Per-row `logic: "OR"` becomes a group boundary, since
+// the old evaluator split AND-groups on OR.
+
+const LEGACY_TEXT_OPS = new Set([
   "מכיל",
   "שווה ל",
   "מתחיל ב",
   "לא ריק",
-] as const;
-export type FilterOp = (typeof FILTER_OPERATORS)[number];
-export type FilterLogic = "AND" | "OR";
+]);
 
-/** Standard shape every view's `FilterCondition` extends. The `column` field
- *  stays per-view-typed via the generic parameter so each view keeps its own
- *  column union (ContactColKey, ColKey, DocColKey, PipelineColKey). */
-export type FilterConditionBase<Column extends string = string> = {
-  id: string;
-  column: Column;
-  op: FilterOp;
-  value: string;
-  logic: FilterLogic;
-};
+export function normalizeFilters<C extends string>(
+  raw: unknown,
+  defaultColumn: C,
+  columnTypes?: Record<string, FilterColumnType>,
+): FilterTree<C> {
+  // Already-new shape?
+  if (
+    raw &&
+    typeof raw === "object" &&
+    (raw as { kind?: string }).kind === "group"
+  ) {
+    return raw as FilterTree<C>;
+  }
+  if (!Array.isArray(raw)) return emptyTree<C>();
 
-/** Format an ISO date (`2026-06-03T...`) to `DD/MM/YYYY` in he-IL. Splits on
- *  the `T` separator first so date-only values (`"2026-06-03"`) don't get
- *  pulled back a day by the host's UTC offset. */
+  // Build (AND-groups) joined by OR. Each entry's `logic` indicates how
+  // it links to the *previous* one (old convention).
+  const flat = raw.filter(
+    (r): r is Record<string, unknown> => !!r && typeof r === "object",
+  );
+  if (flat.length === 0) return emptyTree<C>();
+
+  const andGroups: FilterCondition<C>[][] = [[]];
+  for (const r of flat) {
+    const column = (
+      typeof r.column === "string" ? r.column : defaultColumn
+    ) as C;
+    const type = columnTypes?.[column as string] ?? "text";
+    const opRaw = typeof r.op === "string" ? r.op : "מכיל";
+    const op: FilterOp = LEGACY_TEXT_OPS.has(opRaw)
+      ? (opRaw as FilterOp)
+      : "מכיל";
+    const value: FilterValue =
+      op === "לא ריק"
+        ? { kind: "none" }
+        : { kind: "single", v: typeof r.value === "string" ? r.value : "" };
+    const cond: FilterCondition<C> = {
+      kind: "condition",
+      id:
+        typeof r.id === "string" && r.id
+          ? r.id
+          : newConditionId(),
+      column,
+      type,
+      op,
+      value,
+    };
+    if (r.logic === "OR" && andGroups[andGroups.length - 1].length > 0) {
+      andGroups.push([cond]);
+    } else {
+      andGroups[andGroups.length - 1].push(cond);
+    }
+  }
+
+  // Single AND group → return as the root directly. Multiple OR-joined
+  // AND groups → wrap each AND list in a sub-group, root logic = OR.
+  if (andGroups.length === 1) {
+    return {
+      kind: "group",
+      id: newGroupId(),
+      logic: "AND",
+      children: andGroups[0],
+    };
+  }
+  return {
+    kind: "group",
+    id: newGroupId(),
+    logic: "OR",
+    children: andGroups.map((conds) => ({
+      kind: "group",
+      id: newGroupId(),
+      logic: "AND",
+      children: conds,
+    })),
+  };
+}
+
+/* ===========================================================================
+ * Date formatters
+ * ========================================================================= */
+
 export function fmtDate(iso: string | null): string {
   if (!iso) return "—";
   const [datePart] = iso.split("T");
@@ -122,7 +573,6 @@ export function fmtDate(iso: string | null): string {
   });
 }
 
-/** Format an ISO date+time string to `DD/MM/YYYY HH:MM` in he-IL. */
 export function fmtDateTime(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -133,8 +583,6 @@ export function fmtDateTime(iso: string | null): string {
   })}`;
 }
 
-/** Format a date value that may carry an optional `THH:MM` time component
- *  (the storage shape used by tasks.dueDate / documents.expiresAt / etc.). */
 export function fmtDateWithTime(value: string | null): string {
   if (!value) return "—";
   const [datePart, timePart] = value.split("T");
@@ -142,36 +590,10 @@ export function fmtDateWithTime(value: string | null): string {
   return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
 }
 
-/** Coerce restored filter conditions into a valid shape. Older builds may
- *  have persisted filters with missing/odd fields (e.g. no `value`), which
- *  breaks the controlled-input loop in the filter dialog. */
-export function normalizeFilters<Column extends string>(
-  raw: unknown,
-  defaultColumn: Column,
-): FilterConditionBase<Column>[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
-    .map((r, i) => ({
-      id:
-        typeof r.id === "string" && r.id
-          ? r.id
-          : `f_${Date.now()}_${i}_${Math.random().toString(36).slice(2)}`,
-      column:
-        typeof r.column === "string"
-          ? (r.column as Column)
-          : defaultColumn,
-      op: (FILTER_OPERATORS as readonly string[]).includes(r.op as string)
-        ? (r.op as FilterOp)
-        : "מכיל",
-      value: typeof r.value === "string" ? r.value : "",
-      logic: r.logic === "OR" ? "OR" : "AND",
-    }));
-}
+/* ===========================================================================
+ * Misc
+ * ========================================================================= */
 
-/** Wrap every occurrence of `query` (case-insensitive) inside `text` with a
- *  `<mark>` element so cells can highlight search matches. Returns `text`
- *  unchanged when the query is empty or has no hits. */
 export function highlightMatch(text: string, query: string): React.ReactNode {
   const q = query.trim();
   if (!q || !text) return text;
@@ -198,3 +620,18 @@ export function highlightMatch(text: string, query: string): React.ReactNode {
   if (i < text.length) parts.push(text.slice(i));
   return parts;
 }
+
+/* ===========================================================================
+ * Legacy export — kept so call sites that destructure `FILTER_OPERATORS` or
+ * `FilterConditionBase` from this module continue to type-check during the
+ * migration. Both can be removed once every view has been moved over.
+ * ========================================================================= */
+
+export const FILTER_OPERATORS = TEXT_OPS;
+export type FilterConditionBase<Column extends string = string> = {
+  id: string;
+  column: Column;
+  op: FilterOp;
+  value: string;
+  logic: FilterLogic;
+};

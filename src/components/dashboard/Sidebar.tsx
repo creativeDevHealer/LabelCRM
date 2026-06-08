@@ -184,7 +184,16 @@ export function Sidebar({ userId }: { userId: string }) {
     : orderedItems.filter((item) => !hiddenItems.has(item.href));
 
   return (
+    // `translate="no"` opts the sidebar out of browser auto-translation.
+    // The nav labels are short, recognisable brand-ish terms ("אנשי קשר",
+    // "משימות", …) and translating them tends to be more confusing than
+    // helpful — but more importantly, letting Chrome rewrite the SSR HTML
+    // here before React hydrates caused a stream of hydration mismatches
+    // ("Collapse menu" vs "כווץ תפריט"). Translation still works on the
+    // dashboard's main content, which is the data users actually need
+    // translated.
     <aside
+      translate="no"
       className={[
         "relative flex h-dvh shrink-0 flex-col border-l border-[var(--color-border-soft)] bg-white transition-[width] duration-200 ease-out",
         collapsed ? "w-[72px]" : "w-[288px]",

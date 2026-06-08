@@ -1,0 +1,72 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import {
+  createTeamMember,
+  createTeamRole,
+  deleteTeamMembers,
+  deleteTeamRole,
+  updateTeamMember,
+  updateTeamRole,
+  uploadTeamMemberAvatar,
+  type TeamMember,
+  type TeamMemberInput,
+  type TeamRole,
+  type TeamRoleInput,
+} from "@/lib/db/team";
+
+const touch = () => revalidatePath("/dashboard/users");
+
+/* ----------------------- Roles ----------------------- */
+
+export async function createRoleAction(
+  input: TeamRoleInput,
+): Promise<{ data?: TeamRole; error?: string }> {
+  const res = await createTeamRole(input);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function updateRoleAction(
+  id: string,
+  patch: TeamRoleInput,
+): Promise<{ data?: TeamRole; error?: string }> {
+  const res = await updateTeamRole(id, patch);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteRoleAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteTeamRole(id);
+  if (!res.error) touch();
+  return res;
+}
+
+/* ----------------------- Members --------------------- */
+
+export async function createMemberAction(
+  input: TeamMemberInput,
+): Promise<{ data?: TeamMember; error?: string }> {
+  const res = await createTeamMember(input);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function updateMemberAction(
+  id: string,
+  patch: TeamMemberInput,
+): Promise<{ data?: TeamMember; error?: string }> {
+  const res = await updateTeamMember(id, patch);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteMembersAction(
+  ids: string[],
+): Promise<{ error?: string }> {
+  const res = await deleteTeamMembers(ids);
+  if (!res.error) touch();
+  return res;
+}

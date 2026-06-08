@@ -147,7 +147,14 @@ export function Header({
   }, []);
 
   return (
-    <header className="relative flex h-[80px] shrink-0 items-center justify-end gap-5 border-b border-[var(--color-border-soft)] bg-white px-6 lg:px-8">
+    // Same reasoning as the Sidebar's `translate="no"`: keep the nav
+    // chrome out of browser auto-translation so the search placeholder,
+    // user-name caption, and aria-labels can't mismatch between SSR HTML
+    // and post-translation DOM. Main-content translation still works.
+    <header
+      translate="no"
+      className="relative flex h-[80px] shrink-0 items-center justify-end gap-5 border-b border-[var(--color-border-soft)] bg-white px-6 lg:px-8"
+    >
       {/* Search bar — absolutely centered in the header so it stays in the
           middle regardless of how much room the profile cluster takes. */}
       <label className="absolute left-1/2 top-1/2 flex h-11 w-full max-w-[520px] -translate-x-1/2 -translate-y-1/2 items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4">

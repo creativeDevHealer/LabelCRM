@@ -4,6 +4,53 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { CalendarIcon, MicIcon, SendIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
+import {
+  renderActivityBody,
+  type MentionClickHandlers,
+} from "@/lib/render-mentions";
+
+// --------------------------------------------------------------------------
+// Web Speech API typings — `SpeechRecognition` isn't in lib.dom yet, so we
+// declare just enough of the surface to use it. Both names (`webkit-` and
+// the unprefixed standard one) are looked up at runtime; the prefixed form
+// is what Chromium / Edge / Safari actually ship today.
+// --------------------------------------------------------------------------
+type SpeechRecognitionAlternative = { transcript: string; confidence: number };
+type SpeechRecognitionResult = {
+  isFinal: boolean;
+  length: number;
+  [index: number]: SpeechRecognitionAlternative;
+};
+type SpeechRecognitionResultList = {
+  length: number;
+  [index: number]: SpeechRecognitionResult;
+};
+type SpeechRecognitionEvent = {
+  resultIndex: number;
+  results: SpeechRecognitionResultList;
+};
+type SpeechRecognitionErrorEvent = { error: string; message?: string };
+type SpeechRecognitionInstance = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((e: SpeechRecognitionEvent) => void) | null;
+  onerror: ((e: SpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+};
+type SpeechRecognitionConstructor = new () => SpeechRecognitionInstance;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionConstructor;
+    webkitSpeechRecognition?: SpeechRecognitionConstructor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
 
 /** 3×5 grid — order matches design (row-major, RTL grid flow). */
 const ACTIVITY_EMOJIS = [
@@ -32,6 +79,10 @@ type Props = {
   occurredAt: string;
   onOccurredAtChange: (iso: string) => void;
   mentionOptions?: MentionOption[];
+  /** Click handlers for the mention pills rendered in the composer's
+   *  mirror layer. Pass the same handlers the drawer's activity-body
+   *  uses so clicks behave consistently between editing and viewing. */
+  mentionHandlers?: MentionClickHandlers;
   onSubmit: () => void;
   submitLabel?: string;
   disabled?: boolean;
@@ -136,6 +187,7 @@ export function ActivityComposer({
   occurredAt,
   onOccurredAtChange,
   mentionOptions = [],
+  mentionHandlers,
   onSubmit,
   submitLabel = "הוספת תיעוד",
   disabled,
@@ -236,18 +288,156 @@ export function ActivityComposer({
     };
   }, [emojiOpen]);
 
+  // --------------------------------------------------------------------------
+  // Voice dictation. Uses Web Speech API (Chrome / Edge / Safari) — first
+  // click starts a Hebrew-locale recognition session, second click stops it.
+  // Final transcripts are appended to the draft as they come back; interim
+  // text isn't inserted (it would churn the textarea on every word). The
+  // base used for appends is captured on session start so multiple final
+  // results don't compound off a stale draft snapshot.
+  // --------------------------------------------------------------------------
+  const [listening, setListening] = React.useState(false);
+  const recognitionRef = React.useRef<SpeechRecognitionInstance | null>(null);
+  const draftBaseRef = React.useRef("");
+  const draftRef = React.useRef(draft);
+  React.useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  const stopDictation = React.useCallback(() => {
+    const r = recognitionRef.current;
+    if (r) {
+      try {
+        r.stop();
+      } catch {
+        /* no-op: stopping an already-stopped session throws on some impls */
+      }
+    }
+    setListening(false);
+  }, []);
+
+  const startDictation = React.useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      alert(
+        "הדפדפן הזה לא תומך בהקלטה קולית. נסה ב-Chrome, Edge או Safari.",
+      );
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "he-IL";
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    // Anchor the appends to whatever was in the textarea when recording
+    // started, so multiple final-result events don't keep re-reading a
+    // growing draft and compounding the captured text.
+    const base = draftRef.current;
+    draftBaseRef.current = base;
+    let finalSoFar = "";
+
+    rec.onresult = (e) => {
+      let chunk = "";
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) chunk += r[0]?.transcript ?? "";
+      }
+      if (!chunk) return;
+      finalSoFar += chunk;
+      const joiner = base && !/\s$/.test(base) ? " " : "";
+      onDraftChange(`${base}${joiner}${finalSoFar.trim()}`);
+    };
+    rec.onerror = (ev) => {
+      // `aborted` and `no-speech` fire on normal end-of-session — silent.
+      if (ev.error !== "aborted" && ev.error !== "no-speech") {
+        const msg =
+          ev.error === "not-allowed"
+            ? "הגישה למיקרופון נחסמה. הפעל הרשאת מיקרופון בדפדפן."
+            : "ההקלטה נכשלה. נסה שוב.";
+        alert(msg);
+      }
+      setListening(false);
+    };
+    rec.onend = () => setListening(false);
+
+    try {
+      rec.start();
+      recognitionRef.current = rec;
+      setListening(true);
+    } catch {
+      setListening(false);
+    }
+  }, [onDraftChange]);
+
+  const toggleDictation = () => {
+    if (listening) stopDictation();
+    else startDictation();
+  };
+
+  React.useEffect(() => {
+    // Tear down any active session if the composer is removed mid-recording
+    // (e.g. drawer closed while the mic is hot) so the OS mic indicator
+    // releases. abort() is preferred over stop() — it skips delivering any
+    // queued final result we'd no longer apply.
+    return () => {
+      const r = recognitionRef.current;
+      if (!r) return;
+      try {
+        r.abort();
+      } catch {
+        /* no-op */
+      }
+      recognitionRef.current = null;
+    };
+  }, []);
+
   return (
     <div
       dir="rtl"
       className="rounded-2xl border border-[var(--color-border-soft)] bg-[#F8F9FB] shadow-[0_2px_8px_rgba(15,17,21,0.06)]"
     >
-      <textarea
-        ref={areaRef}
-        value={draft}
-        onChange={(e) => onTextChange(e.target.value)}
-        placeholder="הקלד עדכון חדש..."
-        className="min-h-[88px] w-full resize-none bg-transparent px-4 pb-2 pt-4 text-right text-[14px] leading-relaxed text-[var(--color-fg)] outline-none placeholder:text-[#8E9AAF]"
-      />
+      {/* Textarea + mirror overlay. The textarea is the source of truth
+          for the draft text and the caret; the mirror div above it
+          renders the same text but with @-mention pills styled like the
+          saved-activity body. Pills inside the mirror are real <Link>s
+          (`pointer-events: auto` by default), so clicking a mention
+          navigates to its entity drawer. The mirror itself has
+          `pointer-events: none` so all clicks on the *background* text
+          still position the caret in the underlying textarea, keeping
+          typing behavior intact. The textarea's own text is made
+          transparent (caret-color preserves the cursor) so the two
+          layers don't double-render the same characters. */}
+      <div className="relative">
+        {/* Source order: textarea first, mirror second. Both are
+            positioned, so the later element paints on top — putting the
+            mirror above the textarea in stacking. With
+            `pointer-events-none` on the mirror, background text passes
+            clicks through to the textarea below; `pointer-events-auto`
+            on individual mention pills means clicks on a pill land on
+            its <Link> and navigate. */}
+        <textarea
+          ref={areaRef}
+          value={draft}
+          onChange={(e) => onTextChange(e.target.value)}
+          placeholder="הקלד עדכון חדש..."
+          className="relative z-0 block min-h-[88px] w-full resize-none bg-transparent px-4 pb-2 pt-4 text-right text-[14px] leading-relaxed text-transparent caret-[var(--color-fg)] outline-none placeholder:text-[#8E9AAF]"
+        />
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 z-10 whitespace-pre-wrap break-words px-4 pb-2 pt-4 text-right text-[14px] leading-relaxed text-[var(--color-fg)]"
+        >
+          {/* Re-enable pointer events on the actual mention pill —
+              `<a>` when the renderer falls back to a Link (no handler
+              supplied) and `<button>` when a handler is wired (the
+              normal case across the four drawers). The surrounding
+              mirror keeps `pointer-events-none` so plain-text clicks
+              still pass through to the textarea below. */}
+          <span className="[&_a]:pointer-events-auto [&_button]:pointer-events-auto">
+            {renderActivityBody(draft, mentionOptions, mentionHandlers)}
+          </span>
+          {"​"}
+        </div>
+      </div>
 
       {mentionOpen && mentionOptions.length > 0 && (
         <ul className="mx-3 mb-2 max-h-40 overflow-y-auto rounded-xl border border-[var(--color-border-soft)] bg-white py-1 text-right text-[13px] shadow-[0_8px_24px_rgba(15,17,21,0.1)]">
@@ -382,8 +572,14 @@ export function ActivityComposer({
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            aria-label="הקלטה קולית"
-            className={iconBtnCls}
+            aria-label={listening ? "עצור הקלטה" : "הקלטה קולית"}
+            aria-pressed={listening}
+            onClick={toggleDictation}
+            className={
+              listening
+                ? "grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[#FEE2E2] text-[#DC2626] shadow-[0_0_0_3px_rgba(220,38,38,0.18)] transition-colors animate-pulse"
+                : iconBtnCls
+            }
           >
             <MicIcon size={18} />
           </button>

@@ -1,0 +1,72 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import {
+  changeCurrentPassword,
+  updateCurrentProfile,
+  uploadProfilePhoto,
+  type ProfileUpdate,
+} from "@/lib/db/profile";
+import { createClient } from "@/lib/supabase/server";
+
+const touch = () => revalidatePath("/dashboard/profile");
+
+/* --------------- Profile fields --------------- */
+
+export async function updateProfileAction(
+  patch: ProfileUpdate,
+): Promise<{ error?: string }> {
+  const res = await updateCurrentProfile(patch);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function uploadProfilePhotoAction(
+  formData: FormData,
+): Promise<{ url?: string; error?: string }> {
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { error: "קובץ חסר" };
+  if (file.size === 0) return { error: "קובץ ריק" };
+  if (file.size > 4 * 1024 * 1024) return { error: "קובץ גדול מדי (מקס׳ 4MB)" };
+  if (!file.type.startsWith("image/")) return { error: "סוג קובץ לא נתמך" };
+  const res = await uploadProfilePhoto(file);
+  if (!res.error) touch();
+  return res;
+}
+
+/* --------------- Password --------------- */
+
+/**
+ * Two-step password change:
+ *   1) Verify the supplied "current" password by re-signing-in with it.
+ *      Supabase exposes no "verify current password" call, so a fresh
+ *      `signInWithPassword` is the canonical workaround.
+ *   2) On success, call `updateUser({ password })` to set the new one.
+ * The session stays intact across step 1, since Supabase re-uses the
+ * existing token when the email/password match.
+ */
+export async function changePasswordAction(
+  currentPassword: string,
+  newPassword: string,
+): Promise<{ error?: string }> {
+  if (!currentPassword) return { error: "יש להזין סיסמה נוכחית" };
+  if (newPassword.length < 8)
+    return { error: "סיסמה חדשה חייבת להיות באורך 8 תווים לפחות" };
+  if (currentPassword === newPassword)
+    return { error: "הסיסמה החדשה חייבת להיות שונה מהנוכחית" };
+
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const email = claims?.claims?.email as string | undefined;
+  if (!email) return { error: "לא ניתן לאמת את הסיסמה הנוכחית" };
+
+  const { error: signInErr } = await supabase.auth.signInWithPassword({
+    email,
+    password: currentPassword,
+  });
+  if (signInErr) return { error: "הסיסמה הנוכחית שגויה" };
+
+  const res = await changeCurrentPassword(newPassword);
+  if (!res.error) touch();
+  return res;
+}

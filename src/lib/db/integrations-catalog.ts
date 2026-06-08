@@ -1,0 +1,222 @@
+/* ===========================================================================
+ * Integration catalog
+ *
+ * Static metadata for every integration tile rendered on
+ * /dashboard/integrations. Per the spec, almost everything is currently
+ * "coming_soon" — the first real, working integration is Facebook Lead
+ * Forms. Anything in `coming_soon` renders the yellow "בקרוב!" pill and
+ * is non-interactive. Anything else can be connected by the user.
+ *
+ * To enable a new integration:
+ *   1. Drop its `comingSoon: true` flag.
+ *   2. Decide its `setup` type (webhook URL field, OAuth, manual) and
+ *      add the handler to the IntegrationDetailDialog.
+ *   3. Wire any provider-specific server work in actions.ts.
+ * ========================================================================= */
+
+export type IntegrationCategory =
+  | "comms"
+  | "calendar"
+  | "automation"
+  | "accounting"
+  | "telephony"
+  | "leads";
+
+export type CategoryIconKind =
+  | "all"
+  | "chat"
+  | "calendar"
+  | "bolt"
+  | "receipt"
+  | "phone";
+
+/** Filter pills shown above the cards grid. Each entry carries the icon
+ *  key the IntegrationsView resolves into a small inline SVG next to
+ *  the label. Order matches the design. */
+export const INTEGRATION_CATEGORIES: {
+  id: IntegrationCategory | "all";
+  label: string;
+  icon: CategoryIconKind;
+}[] = [
+  { id: "all", label: "הכל", icon: "all" },
+  { id: "comms", label: "צ׳אטים ותקשורת", icon: "chat" },
+  { id: "calendar", label: "יומן ופגישות", icon: "calendar" },
+  { id: "automation", label: "מערכות אינטגרציה", icon: "bolt" },
+  { id: "accounting", label: "הנהלת חשבונות", icon: "receipt" },
+  { id: "telephony", label: "מרכזיות וטלפוניה", icon: "phone" },
+];
+
+export type IntegrationSetup =
+  | { type: "webhook"; placeholder: string; helpUrl?: string; helpLabel?: string }
+  | { type: "oauth"; providerLabel: string }
+  | { type: "manual"; instructions: string };
+
+export type CatalogEntry = {
+  id: string;
+  name: string;
+  /** Short blurb shown under the title in the card. */
+  description: string;
+  /** Longer description for the detail modal. */
+  longDescription?: string;
+  category: IntegrationCategory;
+  /** Pure-CSS brand colour for the icon tile background. */
+  iconBg: string;
+  iconFg?: string;
+  /** Initial letter or short label used for the placeholder icon. Real
+   *  brand SVGs can replace this later by rendering against `iconRender`. */
+  iconText?: string;
+  /** Optional custom inline-SVG renderer for the card icon. */
+  iconRender?: () => React.ReactNode;
+  /** Set when the integration is not yet active — renders the yellow
+   *  "בקרוב!" pill instead of a status + CTA. */
+  comingSoon?: boolean;
+  /** Marketing "verified / secured" badge — shown on the detail modal
+   *  header next to the title. */
+  verified?: boolean;
+  /** Bullet list of the integration's headline capabilities, surfaced
+   *  in the detail modal. */
+  features?: string[];
+  /** Connection flow type — drives what the detail-modal renders. */
+  setup?: IntegrationSetup;
+};
+
+export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
+  {
+    id: "facebook-lead-forms",
+    name: "Facebook Lead Forms",
+    description:
+      "קליטת לידים ישירות מטפסי הלידים של פייסבוק אל תוך הפייפליין.",
+    longDescription:
+      "חבר את עמוד הפייסבוק שלך ל-Label כדי לסנכרן לידים שמוזנים בטפסי הלידים אוטומטית. הליד נקלט בפייפליין עם כל פרטי הטופס, מקור הקמפיין והתגיות.",
+    category: "leads",
+    iconBg: "#FFFFFF",
+    iconText: "F",
+    verified: true,
+    features: [
+      "סנכרון אוטומטי בזמן אמת",
+      "מיפוי שדות טופס לפייפליין",
+      "תיוג לפי קמפיין",
+    ],
+    setup: {
+      type: "oauth",
+      providerLabel: "Facebook",
+    },
+  },
+  {
+    id: "zapier",
+    name: "Zappier",
+    description:
+      "קליטת לידים ישירות מהקמפיינים אל תוך הפייפליין.",
+    category: "automation",
+    iconBg: "#FFFFFF",
+    iconText: "⚡",
+    comingSoon: true,
+  },
+  {
+    id: "whatsapp-business",
+    name: "WhatsApp Business",
+    description:
+      "חיבור ערוץ הוואטסאפ לשליחת הודעות אוטומטיות ללקוחות.",
+    category: "comms",
+    iconBg: "#FFFFFF",
+    iconText: "W",
+    comingSoon: true,
+  },
+  {
+    id: "make",
+    name: "Make",
+    description:
+      "חיבור ליותר מ-1000 אפליקציות באמצעות Webhooks.",
+    longDescription:
+      "שלח נתונים מהמערכת ישירות ל-Make.com באמצעות Webhook מותאם אישית. צור תרחיש חדש ב-Make, הוסף רכיב Webhook והעתק את הכתובת לכאן.",
+    category: "automation",
+    // Asset-backed integrations use a neutral white tile so the PNG's
+    // own colours aren't fighting a coloured circle behind them.
+    iconBg: "#FFFFFF",
+    iconText: "M",
+    verified: true,
+    comingSoon: true,
+    features: [
+      "מותאמים Webhooks",
+      "טריגרים על בסיס אירועים",
+      "סנכרון מידע רב-מערכתי",
+    ],
+    setup: {
+      type: "webhook",
+      placeholder: "https://hook.make.com/…",
+      helpUrl: "https://www.make.com/en/help",
+      helpLabel: "Make (Integromat)",
+    },
+  },
+  {
+    id: "voicenter",
+    name: "Voicenter",
+    description:
+      "הקפצת פרטי לקוח בשיחה נכנסת וחיוג בלחיצת כפתור.",
+    category: "telephony",
+    iconBg: "#FFFFFF",
+    iconText: "V",
+    comingSoon: true,
+  },
+  {
+    id: "morning",
+    name: "Morning (מורנינג)",
+    description:
+      "הפקת חשבוניות וקבלות אוטומטית למערכת הנהלת חשבונות.",
+    category: "accounting",
+    iconBg: "#FFFFFF",
+    iconText: "M",
+    comingSoon: true,
+  },
+  {
+    id: "icount",
+    name: "iCount",
+    description:
+      "הפקת חשבוניות וקבלות אוטומטית למערכת הנהלת חשבונות.",
+    category: "accounting",
+    iconBg: "#FFFFFF",
+    iconText: "i",
+    comingSoon: true,
+  },
+  {
+    id: "google-calendar",
+    name: "Google Calendar",
+    description:
+      "סנכרון פגישות עם יומן Google.",
+    category: "calendar",
+    iconBg: "#FFFFFF",
+    iconText: "G",
+    comingSoon: true,
+  },
+];
+
+export type IntegrationState = "connected" | "waiting" | "disconnected";
+
+export type UserIntegration = {
+  integrationId: string;
+  state: IntegrationState;
+  config: Record<string, unknown>;
+  connectedAt: string | null;
+};
+
+/** Resolve catalog entry + per-workspace state into one render-time shape. */
+export type Integration = CatalogEntry & {
+  state: IntegrationState;
+  config: Record<string, unknown>;
+  connectedAt: string | null;
+};
+
+export function mergeCatalogWithState(
+  states: UserIntegration[],
+): Integration[] {
+  const byId = new Map(states.map((s) => [s.integrationId, s]));
+  return INTEGRATIONS_CATALOG.map((c) => {
+    const s = byId.get(c.id);
+    return {
+      ...c,
+      state: s?.state ?? "disconnected",
+      config: s?.config ?? {},
+      connectedAt: s?.connectedAt ?? null,
+    };
+  });
+}

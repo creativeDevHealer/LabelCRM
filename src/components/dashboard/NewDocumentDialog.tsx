@@ -6,10 +6,13 @@ import { DatePicker } from "@/components/ui/DatePicker";
 import { Dropdown } from "@/components/ui/Dropdown";
 import type { Contact } from "@/lib/db/contact-types";
 import {
-  DEFAULT_SIGNATURE_BOX,
+  DOCUMENT_DELIVERY_METHODS,
+  makeDefaultSignatureField,
+  signatureFieldLabel,
+  type DocumentDeliveryMethod,
   type DocumentInput,
   type DocumentRecipient,
-  type SignatureBox,
+  type SignatureField,
 } from "@/lib/db/document-types";
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB — matches the design copy.
@@ -29,12 +32,16 @@ function fmtExpiresWithTime(value: string): string {
 
 type Props = {
   linkableContacts: Contact[];
+  /** Pre-add a recipient by contact id when the dialog opens. Used by
+   *  the contact drawer's "Create Document" quick action. */
+  initialRecipientId?: string;
   onClose: () => void;
   onSave: (
     input: DocumentInput,
     pdfFile: File | null,
-    signatureBox: SignatureBox | null,
+    signatureFields: SignatureField[],
     sendImmediately: boolean,
+    deliveryMethod: DocumentDeliveryMethod,
   ) => void | Promise<void>;
 };
 
@@ -47,15 +54,50 @@ type Props = {
  * the placement carries 1:1 to the same-aspect view shown to the recipient.
  * Page 1 only in v1 — a multi-page picker would land in this same overlay.
  */
-export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) {
-  const [recipients, setRecipients] = React.useState<DocumentRecipient[]>([]);
+export function NewDocumentDialog({
+  linkableContacts,
+  initialRecipientId,
+  onClose,
+  onSave,
+}: Props) {
+  const [recipients, setRecipients] = React.useState<DocumentRecipient[]>(
+    () => {
+      if (!initialRecipientId) return [];
+      const c = linkableContacts.find((x) => x.id === initialRecipientId);
+      if (!c) return [];
+      return [
+        {
+          contactId: c.id,
+          name: c.fullName,
+          email: c.email,
+          phone: c.phone,
+          company: c.company,
+        },
+      ];
+    },
+  );
   const [linkedPipeline, setLinkedPipeline] = React.useState("");
   const [expiresAt, setExpiresAt] = React.useState<string | null>(null);
   const [notes, setNotes] = React.useState("");
+  const [emailNotes, setEmailNotes] = React.useState("");
   const [pdfFile, setPdfFile] = React.useState<File | null>(null);
-  const [signatureBox, setSignatureBox] = React.useState<SignatureBox>(
-    DEFAULT_SIGNATURE_BOX,
-  );
+  // Multi-field signature placement. We seed the document with one default
+  // field so the user can sign without thinking about field management,
+  // and they can add/remove fields from the editor UI.
+  const [signatureFields, setSignatureFields] = React.useState<
+    SignatureField[]
+  >(() => [makeDefaultSignatureField("sig-1")]);
+  const [activeFieldIdx, setActiveFieldIdx] = React.useState(0);
+  // Optional password protection. Toggled via a checkbox; the input only
+  // renders when the toggle is on. The submit handler trims whitespace and
+  // refuses a toggle-on / empty-password combination.
+  const [passwordEnabled, setPasswordEnabled] = React.useState(false);
+  const [password, setPassword] = React.useState("");
+  // Delivery channel for the sign link. Used only when the user clicks
+  // "Create and Send" — drafts skip delivery entirely. The parent reads
+  // this off the onSave call and fires the right client-side action.
+  const [deliveryMethod, setDeliveryMethod] =
+    React.useState<DocumentDeliveryMethod>("email");
   const [dateAnchor, setDateAnchor] = React.useState<DOMRect | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
@@ -71,6 +113,64 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
     if (!pdfUrl) return;
     return () => URL.revokeObjectURL(pdfUrl);
   }, [pdfUrl]);
+
+  // Best-effort page-count detection so the page nav can clamp at the last
+  // page. We avoid pulling in pdfjs-dist (~2MB) and instead inspect the raw
+  // PDF bytes: the root /Pages dict has a /Count N entry, and each page
+  // object is marked /Type /Page (with trailing space — /Pages also matches
+  // /Type /Pages, so we exclude it). Falls back to null if neither hint is
+  // found (encrypted / heavily-compressed PDFs), in which case the nav
+  // stays unbounded — same behavior as before.
+  const [pdfPageCount, setPdfPageCount] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (!pdfFile) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setPdfPageCount(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const buf = await pdfFile.arrayBuffer();
+        // PDF structure markers are ASCII even when the content streams are
+        // binary; latin1 decoding preserves byte values 1:1.
+        const text = new TextDecoder("latin1").decode(new Uint8Array(buf));
+        // A naive `/Count N` scan over the whole file overcounts because
+        // outline trees, structure trees, and form-field arrays each have
+        // their own /Count and they're often larger than the page count.
+        // Restrict to /Count entries that appear inside a /Type /Pages
+        // dict — only the page tree's nodes have that pair. Take the max
+        // value across matches: each intermediate node holds the count of
+        // its subtree, and the root holds the document-wide total.
+        let max = 0;
+        const pagesRe = /\/Type\s*\/Pages\b/g;
+        let m: RegExpExecArray | null;
+        while ((m = pagesRe.exec(text))) {
+          const windowEnd = Math.min(m.index + 1000, text.length);
+          const window = text.substring(m.index, windowEnd);
+          const cm = /\/Count\s+(\d+)/.exec(window);
+          if (cm) {
+            const n = Number(cm[1]);
+            if (Number.isFinite(n) && n > max) max = n;
+          }
+        }
+        if (max === 0) {
+          // Fallback: count /Type /Page declarations. `(?![A-Za-z])` keeps
+          // us from matching /Type /Pages (the page-tree node type).
+          const pageRe = /\/Type\s*\/Page(?![A-Za-z])/g;
+          let count = 0;
+          while (pageRe.exec(text)) count += 1;
+          max = count;
+        }
+        if (!cancelled) setPdfPageCount(max > 0 ? max : null);
+      } catch {
+        if (!cancelled) setPdfPageCount(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfFile]);
 
   const onPickPdf = (file: File | null) => {
     if (!file) return;
@@ -91,6 +191,11 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
       setError("בחר לפחות נמען אחד לחתימה");
       return;
     }
+    const trimmedPassword = password.trim();
+    if (passwordEnabled && !trimmedPassword) {
+      setError("יש להזין סיסמה או לבטל את אבטחת המסמך");
+      return;
+    }
     setSubmitting(true);
     const primary = recipients[0];
     const input: DocumentInput = {
@@ -99,8 +204,18 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
       linkedPipeline: linkedPipeline.trim(),
       expiresAt: expiresAt || null,
       notes: notes.trim(),
+      emailNotes: emailNotes.trim(),
+      // Only send a `password` key when the toggle is on. `undefined`
+      // means "leave alone" downstream; an empty string would clear it.
+      ...(passwordEnabled ? { password: trimmedPassword } : {}),
     };
-    await onSave(input, pdfFile, pdfFile ? signatureBox : null, sendImmediately);
+    await onSave(
+      input,
+      pdfFile,
+      pdfFile ? signatureFields : [],
+      sendImmediately,
+      deliveryMethod,
+    );
     setSubmitting(false);
   };
 
@@ -162,7 +277,14 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
               />
             </Field>
 
-            <Field label="תאריך יעד / פג תוקף">
+            <Field
+              label="תאריך יעד / פג תוקף"
+              tooltip="לאחר תאריך זה הנמען לא יוכל לחתום על המסמך."
+            >
+              {/* Source order with `dir="rtl"` (inherited): first flex
+                  child lands on the RTL start (right), last on the RTL end
+                  (left). Order [span, icon] keeps the placeholder text
+                  right-aligned and the calendar icon on the left. */}
               <button
                 ref={dateBtnRef}
                 type="button"
@@ -172,7 +294,6 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
                 }}
                 className="flex h-11 w-full items-center justify-between rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none transition-colors hover:border-[var(--color-fg-muted)]"
               >
-                <CalendarIcon size={16} className="text-[var(--color-fg-subtle)]" />
                 <span
                   className={
                     expiresAt
@@ -182,6 +303,7 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
                 >
                   {expiresAt ? fmtExpiresWithTime(expiresAt) : "שנה / חודש / יום"}
                 </span>
+                <CalendarIcon size={16} className="text-[var(--color-fg-subtle)]" />
               </button>
               {dateAnchor && (
                 <DatePicker
@@ -201,15 +323,82 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
               )}
             </Field>
 
-            <Field label="הערות נוספות למסמך">
+            {/* Customer-facing message — goes into the outgoing email /
+                WhatsApp body alongside the sign link. NEVER rendered
+                inside the PDF or on the sign page. */}
+            <Field
+              label="הערות בגוף ההודעה ללקוח"
+              tooltip="טקסט זה ייכלל בגוף ההודעה שתישלח ללקוח (במייל / וואטסאפ) יחד עם הקישור לחתימה."
+            >
               <textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="הערות, תנאי תשלום, או מידע נוסף…"
+                value={emailNotes}
+                onChange={(e) => setEmailNotes(e.target.value)}
+                placeholder="לדוגמא: שלום, מצורף מסמך לחתימה. נשמח לקבל את חתימתך עד יום ראשון."
                 rows={3}
                 className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
               />
             </Field>
+
+            {/* Internal notes — for the sending team only. Never shown to
+                the recipient, never sent in any outgoing message. The
+                helper text below is explicit so the sender doesn't mistake
+                this for the customer-facing body above. */}
+            <Field
+              label="הערות פנימיות"
+              tooltip="הערות פנימיות לצוות בלבד. לא יישלחו ללקוח ולא יוצגו במסמך."
+            >
+              <textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="הערות לשימוש הצוות בלבד…"
+                rows={3}
+                className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+              />
+              <p className="mt-1.5 text-[12px] text-[var(--color-fg-muted)]">
+                הערות אלו לא יישלחו ללקוח.
+              </p>
+            </Field>
+
+            {/* Password protection — toggle + input. When the toggle is on
+                the input is required (validated at submit). The recipient
+                will be prompted for this exact password on the sign page.
+                Source order [checkbox, lock-icon, label] with `dir="rtl"`
+                flex-row places the checkbox on the RTL start (right),
+                lock icon just to its left, then the label. */}
+            <div className="flex flex-col gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] font-medium text-[var(--color-fg)]">
+                <input
+                  type="checkbox"
+                  checked={passwordEnabled}
+                  onChange={(e) => {
+                    setPasswordEnabled(e.target.checked);
+                    if (!e.target.checked) setPassword("");
+                  }}
+                  className="h-4 w-4 rounded border-[var(--color-border)] accent-[var(--color-primary)]"
+                />
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span>הגנה בסיסמה</span>
+              </label>
+              {passwordEnabled && (
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="הזן סיסמה"
+                  dir="rtl"
+                  autoComplete="new-password"
+                  className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+                />
+              )}
+              {passwordEnabled && (
+                <p className="text-[12px] text-[var(--color-fg-muted)]">
+                  הנמען יידרש להזין סיסמה זו לפני פתיחת המסמך.
+                </p>
+              )}
+            </div>
 
             <FileDropZone file={pdfFile} onPick={onPickPdf} />
           </div>
@@ -219,47 +408,79 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
             <p className="mb-3 text-center text-[14px] font-semibold text-[var(--color-fg)]">
               הגדרת אזור חתימה
             </p>
-            <SignatureBoxPreview
+            <SignatureFieldsEditor
               pdfUrl={pdfUrl}
-              box={signatureBox}
-              onChange={setSignatureBox}
+              fields={signatureFields}
+              onChange={setSignatureFields}
+              activeIdx={activeFieldIdx}
+              onActiveChange={setActiveFieldIdx}
+              pageCount={pdfPageCount}
             />
           </div>
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] px-6 py-4">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => submit(true)}
-              disabled={submitting}
-              className="h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              יצירה ושליחה
-            </button>
-            <button
-              type="button"
-              onClick={() => submit(false)}
-              disabled={submitting}
-              className="h-11 rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
-            >
-              יצירת מסמך טיוטה
-            </button>
+        {/* Footer — two rows. The first row picks the delivery channel
+            for the sign link; the choice only takes effect when "Create
+            and Send" is clicked (drafts skip delivery). The "Send" button
+            label rewrites to reflect the chosen channel so the user sees
+            what's about to happen. */}
+        <div className="flex flex-col gap-3 border-t border-[var(--color-border-soft)] px-6 py-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
+              אופן השליחה:
+            </span>
+            {DOCUMENT_DELIVERY_METHODS.map((m) => {
+              const active = deliveryMethod === m.value;
+              return (
+                <button
+                  key={m.value}
+                  type="button"
+                  onClick={() => setDeliveryMethod(m.value)}
+                  className={[
+                    "rounded-full border px-3 py-1 text-[12px] font-medium transition-colors",
+                    active
+                      ? "border-[var(--color-primary)] bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                      : "border-[var(--color-border)] bg-white text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]",
+                  ].join(" ")}
+                >
+                  {m.label}
+                </button>
+              );
+            })}
           </div>
-          <div className="flex items-center gap-4">
-            {error && (
-              <span className="text-[13px] font-medium text-[#FF2056]">
-                {error}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
-            >
-              ביטול
-            </button>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => submit(true)}
+                disabled={submitting}
+                className="h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {deliveryMethodSendLabel(deliveryMethod)}
+              </button>
+              <button
+                type="button"
+                onClick={() => submit(false)}
+                disabled={submitting}
+                className="h-11 rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+              >
+                יצירת מסמך טיוטה
+              </button>
+            </div>
+            <div className="flex items-center gap-4">
+              {error && (
+                <span className="text-[13px] font-medium text-[#FF2056]">
+                  {error}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+              >
+                ביטול
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -267,17 +488,54 @@ export function NewDocumentDialog({ linkableContacts, onClose, onSave }: Props) 
   );
 }
 
+/** Label for the primary send button — reflects the chosen delivery
+ *  channel so the click target reads as the action it actually performs. */
+function deliveryMethodSendLabel(method: DocumentDeliveryMethod): string {
+  switch (method) {
+    case "email":
+      return "שליחה במייל";
+    case "whatsapp":
+      return "שליחה בוואטסאפ";
+  }
+}
+
 function Field({
   label,
+  tooltip,
   children,
 }: {
   label: string;
+  /** Optional hover hint rendered as a small info bubble next to the label.
+   *  Uses CSS-only hover (`group-hover`) — no JS state, no portal — so it
+   *  stays cheap and accessible: the icon also carries the same text on
+   *  its `aria-label` so screen readers expose it. */
+  tooltip?: string;
   children: React.ReactNode;
 }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[13px] font-medium text-[var(--color-fg)]">
-        {label}
+      <span className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-fg)]">
+        <span>{label}</span>
+        {tooltip && (
+          <span className="group relative inline-flex">
+            <span
+              aria-label={tooltip}
+              className="grid h-4 w-4 cursor-help place-items-center rounded-full bg-[var(--color-bg-soft)] text-[10px] font-bold text-[var(--color-fg-muted)] transition-colors group-hover:bg-[var(--color-primary-bg)] group-hover:text-[var(--color-primary-strong)]"
+            >
+              ?
+            </span>
+            {/* Bubble appears on hover. start-0 anchors it to the RTL
+                start (right) so it doesn't run off the dialog edge on
+                narrow viewports. */}
+            <span
+              role="tooltip"
+              className="pointer-events-none absolute top-full z-10 mt-2 w-max max-w-[260px] rounded-lg bg-[var(--color-fg)] px-3 py-2 text-[12px] font-medium leading-snug text-white opacity-0 shadow-[0_4px_14px_rgba(15,17,21,0.18)] transition-opacity group-hover:opacity-100"
+              style={{ insetInlineStart: 0 }}
+            >
+              {tooltip}
+            </span>
+          </span>
+        )}
       </span>
       {children}
     </label>
@@ -354,45 +612,146 @@ function FileDropZone({
   );
 }
 
+/** Allocate the next stable signature-field id from the existing list. We
+ *  scan for the largest numeric suffix on `sig-N` ids and bump it. New
+ *  fields keep their id forever (even after removals/reorders) so the
+ *  signing client's per-field state isn't disturbed by sender edits. */
+function nextSigId(fields: SignatureField[]): string {
+  let max = 0;
+  for (const f of fields) {
+    const m = /^sig-(\d+)$/.exec(f.id);
+    if (m) max = Math.max(max, Number(m[1]));
+  }
+  return `sig-${max + 1}`;
+}
+
 /**
- * Preview canvas with a draggable + resizable signature-box overlay.
+ * Multi-field signature editor. Each field is a per-page rectangle. The
+ * active field is the one being dragged/resized; clicking another chip
+ * (or another field's outline on the canvas) switches focus. Adding a
+ * field drops it on the currently-visible page so the user can move it
+ * into position immediately.
  *
- * Coordinates are stored as fractions of the canvas (0..1). The canvas
- * preserves a portrait A4 aspect so the placement maps to page 1 of the PDF
- * the recipient sees on /sign/<token>.
+ * Coordinates are stored as fractions (0..1) of the page rect — same
+ * mapping the /sign/<token> page uses, so placement carries 1:1.
  */
-function SignatureBoxPreview({
+function SignatureFieldsEditor({
   pdfUrl,
-  box,
+  fields,
   onChange,
+  activeIdx,
+  onActiveChange,
+  pageCount,
 }: {
   pdfUrl: string | null;
-  box: SignatureBox;
-  onChange: (box: SignatureBox) => void;
+  fields: SignatureField[];
+  onChange: (fields: SignatureField[]) => void;
+  activeIdx: number;
+  onActiveChange: (idx: number) => void;
+  /** Total pages, or null if detection failed (then the next button stays
+   *  unbounded). */
+  pageCount: number | null;
 }) {
   const canvasRef = React.useRef<HTMLDivElement>(null);
+  const activeField = fields[activeIdx] ?? fields[0] ?? null;
+  // Page currently shown in the iframe; defaults to the active field's
+  // page so the editor opens focused on the right page on first render.
+  const [currentPage, setCurrentPage] = React.useState<number>(
+    activeField?.page && activeField.page > 0 ? activeField.page : 1,
+  );
 
-  const startDrag = (e: React.PointerEvent, kind: "move" | "resize") => {
+  const goToPage = (next: number) => {
+    if (next < 1) return;
+    if (pageCount != null && next > pageCount) return;
+    setCurrentPage(next);
+  };
+  const atLastPage = pageCount != null && currentPage >= pageCount;
+  const onPageFields = fields
+    .map((f, i) => ({ f, i }))
+    .filter(({ f }) => f.page === currentPage);
+
+  // Helpers to update a specific field by index immutably.
+  const patchField = (idx: number, patch: Partial<SignatureField>) => {
+    onChange(
+      fields.map((f, i) => (i === idx ? { ...f, ...patch } : f)),
+    );
+  };
+  const removeField = (idx: number) => {
+    if (fields.length <= 1) return;
+    const next = fields.filter((_, i) => i !== idx);
+    onChange(next);
+    // Keep the active index pointing at something valid.
+    if (activeIdx >= next.length) onActiveChange(next.length - 1);
+    else if (idx < activeIdx) onActiveChange(activeIdx - 1);
+  };
+  const addField = () => {
+    const id = nextSigId(fields);
+    // Stagger new fields slightly so two fields on the same page don't
+    // sit exactly on top of each other. We offset by ~6% horizontally
+    // and ~10% vertically per same-page sibling, capped inside the page.
+    const samePageCount = fields.filter((f) => f.page === currentPage).length;
+    const offset = samePageCount * 0.06;
+    const base = makeDefaultSignatureField(id);
+    const newField: SignatureField = {
+      ...base,
+      page: currentPage,
+      x: clamp(base.x + offset, 0, 1 - base.w),
+      y: clamp(base.y - offset, 0, 1 - base.h),
+    };
+    onChange([...fields, newField]);
+    onActiveChange(fields.length);
+  };
+
+  // Selecting a field also flips the iframe to that field's page.
+  const selectField = (idx: number) => {
+    onActiveChange(idx);
+    const targetPage = fields[idx]?.page ?? 1;
+    if (targetPage !== currentPage) setCurrentPage(targetPage);
+  };
+
+  // Clamp current page if pageCount detection finishes and our current
+  // page is past the end; also clamp the per-field pages so nothing is
+  // persisted to a page that doesn't exist.
+  React.useEffect(() => {
+    if (pageCount == null) return;
+    if (currentPage > pageCount) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setCurrentPage(pageCount);
+    }
+    const overflow = fields.some((f) => f.page > pageCount);
+    if (overflow) {
+      onChange(
+        fields.map((f) => (f.page > pageCount ? { ...f, page: pageCount } : f)),
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pageCount]);
+
+  const startDrag = (
+    e: React.PointerEvent,
+    idx: number,
+    kind: "move" | "resize",
+  ) => {
     e.preventDefault();
     e.stopPropagation();
     const canvas = canvasRef.current;
     if (!canvas) return;
+    // Switch focus to the field the user grabbed.
+    if (idx !== activeIdx) onActiveChange(idx);
     const rect = canvas.getBoundingClientRect();
     const startX = e.clientX;
     const startY = e.clientY;
-    const start = { ...box };
+    const start = { ...fields[idx] };
     const onMove = (ev: PointerEvent) => {
       const dx = (ev.clientX - startX) / rect.width;
       const dy = (ev.clientY - startY) / rect.height;
       if (kind === "move") {
-        onChange({
-          ...start,
+        patchField(idx, {
           x: clamp(start.x + dx, 0, 1 - start.w),
           y: clamp(start.y + dy, 0, 1 - start.h),
         });
       } else {
-        onChange({
-          ...start,
+        patchField(idx, {
           w: clamp(start.w + dx, 0.08, 1 - start.x),
           h: clamp(start.h + dy, 0.04, 1 - start.y),
         });
@@ -407,57 +766,187 @@ function SignatureBoxPreview({
   };
 
   return (
-    <div
-      ref={canvasRef}
-      className="relative mx-auto overflow-hidden rounded-xl border border-[var(--color-border)] bg-white"
-      style={{ width: "100%", aspectRatio: "210 / 297" }}
-    >
-      {pdfUrl ? (
-        // PDF.js / pdfjs-dist would render a sharper canvas, but the native
-        // browser viewer is enough for placement preview without adding a
-        // 2 MB dependency.
-        <iframe
-          src={`${pdfUrl}#toolbar=0&navpanes=0&scrollbar=0&zoom=page-fit`}
-          title="תצוגה מקדימה"
-          className="pointer-events-none absolute inset-0 h-full w-full"
-        />
-      ) : (
-        <PlaceholderPagePreview />
-      )}
-
-      {/* Drag hint — only while the user hasn't uploaded a PDF yet. Once a
-          real page is showing they know what they're dragging. */}
-      {!pdfUrl && (
-        <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center text-[12px] text-[var(--color-fg-muted)]">
-          יש לגרור למיקום הרצוי
-        </p>
-      )}
-
-      {/* Signature box overlay — sits on top of either preview. */}
-      <div
-        onPointerDown={(e) => startDrag(e, "move")}
-        className="absolute cursor-move rounded-lg border-2 border-dashed border-[var(--color-primary)] bg-[var(--color-primary-bg)]/70 backdrop-blur-[1px]"
-        style={{
-          left: `${box.x * 100}%`,
-          top: `${box.y * 100}%`,
-          width: `${box.w * 100}%`,
-          height: `${box.h * 100}%`,
-        }}
-      >
-        <div className="flex h-full w-full select-none items-center justify-center text-center text-[11px] font-semibold leading-tight text-[var(--color-primary-strong)]">
-          כאן תופיע
-          <br />
-          החתימה
+    <>
+      {/* Page navigation — prev/next around the page indicator. */}
+      {pdfUrl && (
+        <div className="mb-2 flex items-center justify-between gap-2 text-[12px] text-[var(--color-fg-muted)]">
+          <button
+            type="button"
+            onClick={() => goToPage(currentPage - 1)}
+            disabled={currentPage <= 1}
+            aria-label="עמוד קודם"
+            className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="m9 18 6-6-6-6" />
+            </svg>
+          </button>
+          <span className="font-medium" translate="no">
+            עמוד <span>{currentPage}</span>
+            {pageCount != null && (
+              <span className="text-[var(--color-fg-subtle)]"> / {pageCount}</span>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => goToPage(currentPage + 1)}
+            disabled={atLastPage}
+            aria-label="עמוד הבא"
+            className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
         </div>
-        {/* Resize handle — bottom-left corner (RTL: physical bottom-left). */}
+      )}
+
+      {/* Field-management strip — one chip per field plus an "add" button. */}
+      <div className="mb-2 flex flex-wrap items-center gap-1.5">
+        {fields.map((f, i) => {
+          const isActive = i === activeIdx;
+          return (
+            <div
+              key={f.id}
+              className={[
+                "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors",
+                isActive
+                  ? "border-[var(--color-primary)] bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                  : "border-[var(--color-border)] bg-white text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]",
+              ].join(" ")}
+            >
+              <button
+                type="button"
+                onClick={() => selectField(i)}
+                className="cursor-pointer font-semibold"
+              >
+                {signatureFieldLabel(i)}{" "}
+                <span className="font-normal opacity-70" translate="no">
+                  · עמוד {f.page}
+                </span>
+              </button>
+              {fields.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => removeField(i)}
+                  aria-label={`הסר ${signatureFieldLabel(i)}`}
+                  className="grid h-4 w-4 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-white hover:text-[#FF2056]"
+                >
+                  <XIcon size={10} />
+                </button>
+              )}
+            </div>
+          );
+        })}
         <button
           type="button"
-          onPointerDown={(e) => startDrag(e, "resize")}
-          aria-label="שנה גודל"
-          className="absolute bottom-[-6px] left-[-6px] h-3 w-3 cursor-nwse-resize rounded-full bg-[var(--color-primary)] ring-2 ring-white"
-        />
+          onClick={addField}
+          className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--color-primary)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
+        >
+          <span className="text-[13px] leading-none">+</span>
+          <span translate="no">הוספה לעמוד {currentPage}</span>
+        </button>
       </div>
-    </div>
+
+      <div
+        ref={canvasRef}
+        className="relative mx-auto overflow-hidden rounded-xl border border-[var(--color-border)] bg-white"
+        style={{ width: "100%", aspectRatio: "210 / 297" }}
+      >
+        {pdfUrl ? (
+          // Locked single-page view.
+          //   - `zoom=page-fit` fits one page to the viewport.
+          //   - `pointer-events-none` absorbs wheel/keyboard so the user
+          //     can't scroll past the current page on multi-page PDFs
+          //     (`scrollbar=0` alone is ignored by some Chrome versions).
+          //   - `clipPath: inset(0 20px 0 0)` clips the rightmost ~20px,
+          //     which is where Chrome's PDF viewer paints its scrollbar
+          //     on multi-page docs. The PDF viewer fits the page into
+          //     `iframe-width minus scrollbar-width`, so clipping the
+          //     scrollbar zone never crops actual page content.
+          //   - `key={currentPage}` remounts the iframe so `#page=N`
+          //     navigation actually takes effect (browsers ignore hash
+          //     updates on a live iframe).
+          //   - Sibling overlay handlers stopPropagation, so drags on the
+          //     signature boxes never reach this iframe.
+          <iframe
+            key={currentPage}
+            src={`${pdfUrl}#page=${currentPage}&toolbar=0&navpanes=0&scrollbar=0&statusbar=0&zoom=page-fit`}
+            title="תצוגה מקדימה"
+            className="pointer-events-none absolute inset-0 h-full w-full"
+            style={{ clipPath: "inset(0 20px 0 0)" }}
+          />
+        ) : (
+          <PlaceholderPagePreview />
+        )}
+
+        {!pdfUrl && (
+          <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center text-[12px] text-[var(--color-fg-muted)]">
+            יש לגרור למיקום הרצוי
+          </p>
+        )}
+
+        {/* Nudge when the user navigated to a page that has no fields yet
+            — clarifies that adding a field will land on THIS page, so the
+            per-page placement is discoverable. */}
+        {pdfUrl && onPageFields.length === 0 && (
+          <div
+            className="pointer-events-none absolute inset-x-6 top-1/2 -translate-y-1/2 rounded-xl bg-white/85 px-4 py-3 text-center text-[12px] font-medium text-[var(--color-fg-muted)] shadow-[0_4px_12px_rgba(15,17,21,0.08)] backdrop-blur-sm"
+            translate="no"
+          >
+            אין מקומות חתימה בעמוד {currentPage}. לחצו &quot;הוספה לעמוד {currentPage}&quot;
+            כדי לסמן מיקום בעמוד זה.
+          </div>
+        )}
+
+        {/* All fields on the current page. The active one is solid +
+            resizable; the others are dimmed and serve as click targets to
+            switch focus to them. */}
+        {onPageFields.map(({ f, i }) => {
+          const isActive = i === activeIdx;
+          return (
+            <div
+              key={f.id}
+              onPointerDown={(e) => startDrag(e, i, "move")}
+              className={[
+                "absolute rounded-lg border-2 border-dashed transition-colors",
+                isActive
+                  ? "cursor-move border-[var(--color-primary)] bg-[var(--color-primary-bg)]/70 backdrop-blur-[1px]"
+                  : "cursor-pointer border-[var(--color-fg-subtle)] bg-white/30 hover:bg-[var(--color-primary-bg)]/40",
+              ].join(" ")}
+              style={{
+                left: `${f.x * 100}%`,
+                top: `${f.y * 100}%`,
+                width: `${f.w * 100}%`,
+                height: `${f.h * 100}%`,
+              }}
+            >
+              <div className="flex h-full w-full select-none flex-col items-center justify-center text-center text-[10px] font-semibold leading-tight text-[var(--color-primary-strong)]">
+                <span>
+                  {signatureFieldLabel(i)}{" "}
+                  <span className="font-normal opacity-70" translate="no">
+                    · עמוד {f.page}
+                  </span>
+                </span>
+                {isActive && (
+                  <span className="text-[9px] font-normal opacity-70">
+                    כאן תופיע החתימה
+                  </span>
+                )}
+              </div>
+              {isActive && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => startDrag(e, i, "resize")}
+                  aria-label="שנה גודל"
+                  className="absolute bottom-[-6px] left-[-6px] h-3 w-3 cursor-nwse-resize rounded-full bg-[var(--color-primary)] ring-2 ring-white"
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
   );
 }
 
@@ -617,9 +1106,22 @@ function RecipientChipPicker({
                 <span className="block truncate font-semibold text-[var(--color-fg)]">
                   {c.fullName}
                 </span>
-                <span className="block truncate text-[11px] text-[var(--color-fg-muted)]">
-                  {c.phone || c.email}
-                </span>
+                {c.phone && (
+                  <span
+                    dir="ltr"
+                    className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                  >
+                    {c.phone}
+                  </span>
+                )}
+                {c.email && (
+                  <span
+                    dir="ltr"
+                    className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                  >
+                    {c.email}
+                  </span>
+                )}
               </span>
             </button>
           ))}

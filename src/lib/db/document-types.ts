@@ -2,13 +2,11 @@
 
 export type DocumentStatus =
   | "טיוטה"
-  | "נשלח ללקוח"
   | "ממתין לחתימה"
   | "חתום";
 
 export const DOCUMENT_STATUSES: DocumentStatus[] = [
   "טיוטה",
-  "נשלח ללקוח",
   "ממתין לחתימה",
   "חתום",
 ];
@@ -19,14 +17,15 @@ export const DOCUMENT_STATUS_CONFIG: Record<
   { bg: string; fg: string; dot: string }
 > = {
   טיוטה: { bg: "#EAECF0", fg: "#475467", dot: "#98A2B3" },
-  "נשלח ללקוח": { bg: "#E0EBFF", fg: "#1E40AF", dot: "#3B82F6" },
   "ממתין לחתימה": { bg: "#F3E8FF", fg: "#6B21A8", dot: "#A855F7" },
   חתום: { bg: "#D1FADF", fg: "#027A48", dot: "#12B76A" },
 };
 
-/** Signature placement on page 1 — fractions of page width/height. */
+/** Signature placement on a single page — fractions of page width/height.
+ *  Retained for backward compat with the legacy single-box model; new code
+ *  reads `signatureFields` instead. */
 export type SignatureBox = {
-  /** PDF page number, 1-indexed. Only page 1 is supported in v1. */
+  /** PDF page number, 1-indexed. */
   page: number;
   /** Top-left x as a fraction of page width (0..1). */
   x: number;
@@ -47,6 +46,55 @@ export const DEFAULT_SIGNATURE_BOX: SignatureBox = {
   w: 0.34,
   h: 0.08,
 };
+
+/** A single signature field on a document. Unlike `SignatureBox` which
+ *  modeled the single-signer flow, a document can carry an arbitrary
+ *  number of these, on different pages, each filled in independently by
+ *  the recipient. */
+export type SignatureField = {
+  /** Stable id submitted by the signer. The client generates `sig-N`
+   *  values but any non-empty string is fine. */
+  id: string;
+  /** 1-indexed PDF page the field sits on. */
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  /** Captured signature as a data: URL, null until the recipient signs. */
+  signedData: string | null;
+  /** ISO timestamp the field was signed at, null until then. */
+  signedAt: string | null;
+};
+
+/** Builder for the default signature field — caller assigns the id. */
+export function makeDefaultSignatureField(id: string): SignatureField {
+  return {
+    id,
+    ...DEFAULT_SIGNATURE_BOX,
+    signedData: null,
+    signedAt: null,
+  };
+}
+
+/** Human label for a field — order-based (`חתימה #1`, `חתימה #2`, …). */
+export function signatureFieldLabel(index: number): string {
+  return `חתימה #${index + 1}`;
+}
+
+/** How the sender wants the sign link delivered when they hit
+ *  "Create and Send" in the dialog. The sender's machine actually opens
+ *  the chosen channel (mailto / wa.me) — the server doesn't send anything
+ *  itself, it just marks the doc as sent. */
+export type DocumentDeliveryMethod = "email" | "whatsapp";
+
+export const DOCUMENT_DELIVERY_METHODS: {
+  value: DocumentDeliveryMethod;
+  label: string;
+}[] = [
+  { value: "email", label: "מייל" },
+  { value: "whatsapp", label: "וואטסאפ" },
+];
 
 /** Single document addressee — multiple per document. */
 export type DocumentRecipient = {
@@ -75,10 +123,29 @@ export type CrmDocument = {
   recipientEmail: string;
   recipientPhone: string;
   linkedPipeline: string;
+  /** Legacy single-field placement. Kept on the row so older docs render;
+   *  new docs leave it null and use `signatureFields`. */
   signatureBox: SignatureBox | null;
+  /** Canonical multi-field signature placements. Always an array; empty
+   *  when the document doesn't request a signature yet. */
+  signatureFields: SignatureField[];
+  /** Internal notes for the sending team. Never shown to the recipient,
+   *  never included in outgoing emails. */
   notes: string;
+  /** Customer-facing message that goes into the email/WhatsApp body
+   *  alongside the sign link. NEVER rendered inside the PDF or on the
+   *  sign page itself — it's part of the delivery envelope only. */
+  emailNotes: string;
   expiresAt: string | null;
   signToken: string | null;
+  /** Timestamp the doc first moved out of draft (into "ממתין לחתימה").
+   *  Stays set through re-sends so the table column shows the original
+   *  send date. */
+  sentAt: string | null;
+  /** True iff a password is configured for this document. The hash itself
+   *  is intentionally NOT exposed to clients — only the boolean. */
+  passwordSet: boolean;
+  /** Legacy single-signature payload. Only populated for older rows. */
   signatureData: string | null;
   signedAt: string | null;
   createdAt: string;
@@ -97,10 +164,41 @@ export type DocumentInput = {
   recipientPhone?: string;
   linkedPipeline?: string;
   signatureBox?: SignatureBox | null;
+  signatureFields?: SignatureField[];
   notes?: string;
+  emailNotes?: string;
   expiresAt?: string | null;
   signToken?: string | null;
+  sentAt?: string | null;
+  /** Cleartext password for the public sign link. Hashed server-side
+   *  before persistence. Pass an empty string to clear an existing
+   *  password. `undefined` leaves the current password unchanged. */
+  password?: string;
 };
+
+/**
+ * Strip every field that is internal-only or sender-only before handing
+ * the doc to a recipient-facing client component / public action result.
+ * Belt-and-braces defense against accidentally exposing internal data:
+ * the rendering layer might forget to omit a field, but everything that
+ * passes through this helper is guaranteed safe to serialize to the
+ * recipient's browser.
+ *
+ *   - `notes` (internal team notes) → blanked
+ */
+export function sanitizeDocumentForRecipient(doc: CrmDocument): CrmDocument {
+  return { ...doc, notes: "" };
+}
+
+/** Number of signature fields that have a captured signature. */
+export function documentSignedFieldCount(doc: CrmDocument): number {
+  return documentSignatureFields(doc).filter((f) => !!f.signedData).length;
+}
+
+/** Total signature fields the doc requires. */
+export function documentTotalFieldCount(doc: CrmDocument): number {
+  return documentSignatureFields(doc).length;
+}
 
 /** Pull a single-recipient view from the (possibly multi-) document. Falls
  *  back to the legacy snapshot columns when `recipients` is empty. */
@@ -132,6 +230,36 @@ export function primaryRecipient(
   return null;
 }
 
+/** Read the canonical signature-field list off a document. Falls back to
+ *  synthesising a single field from the legacy `signatureBox` /
+ *  `signatureData` columns when the array is empty so older rows keep
+ *  rendering and signing correctly. */
+export function documentSignatureFields(
+  doc: Pick<
+    CrmDocument,
+    "signatureFields" | "signatureBox" | "signatureData" | "signedAt"
+  >,
+): SignatureField[] {
+  if (doc.signatureFields && doc.signatureFields.length > 0) {
+    return doc.signatureFields;
+  }
+  if (doc.signatureBox) {
+    return [
+      {
+        id: "legacy",
+        page: doc.signatureBox.page,
+        x: doc.signatureBox.x,
+        y: doc.signatureBox.y,
+        w: doc.signatureBox.w,
+        h: doc.signatureBox.h,
+        signedData: doc.signatureData,
+        signedAt: doc.signedAt,
+      },
+    ];
+  }
+  return [];
+}
+
 /** Normalize whatever-shape recipient list lives on the doc into the canonical
  *  array. Useful for code paths that still mostly think in single-recipient. */
 export function documentRecipients(doc: CrmDocument): DocumentRecipient[] {
@@ -154,7 +282,11 @@ export type DocColKey =
   | "recipient"
   | "linkedPipeline"
   | "expiresAt"
-  | "createdAt";
+  | "sentAt"
+  | "signedAt"
+  | "signatureProgress"
+  | "createdAt"
+  | "actions";
 
 export const DOCUMENT_COLUMNS: { key: DocColKey; label: string }[] = [
   { key: "docNumber", label: "מספר מסמך" },
@@ -162,7 +294,11 @@ export const DOCUMENT_COLUMNS: { key: DocColKey; label: string }[] = [
   { key: "recipient", label: "נמען" },
   { key: "linkedPipeline", label: "פייפליין מקושר" },
   { key: "expiresAt", label: "תאריך פג תוקף" },
+  { key: "sentAt", label: "תאריך שליחה" },
+  { key: "signedAt", label: "תאריך חתימה" },
+  { key: "signatureProgress", label: "חתימות" },
   { key: "createdAt", label: "תאריך יצירה" },
+  { key: "actions", label: "פעולות" },
 ];
 
 export const DOCUMENT_COLUMN_LABEL = Object.fromEntries(
@@ -187,6 +323,16 @@ export function documentColumnValue(
       return doc.linkedPipeline;
     case "expiresAt":
       return formatDate ? formatDate(doc.expiresAt) : doc.expiresAt ?? "";
+    case "sentAt":
+      return formatDate ? formatDate(doc.sentAt) : doc.sentAt ?? "";
+    case "signedAt":
+      return formatDate ? formatDate(doc.signedAt) : doc.signedAt ?? "";
+    case "signatureProgress": {
+      const total = documentTotalFieldCount(doc);
+      return total === 0 ? "" : String(total);
+    }
+    case "actions":
+      return "";
     case "createdAt":
       return formatDate ? formatDate(doc.createdAt) : doc.createdAt;
   }

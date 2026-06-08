@@ -175,24 +175,27 @@ const TYPE_OPTIONS = CONTACT_TYPES.map((t) => ({
 }));
 const STATUS_OPTIONS = CONTACT_STATUSES.map((s) => ({ value: s, label: s }));
 
-export function ContactDetailsForm({
+/* -------------------------------------------------------------------------
+ * Per-section sub-forms. Each renders a small grid of fields for a single
+ * category. The contact drawer composes them into separate DrawerSections
+ * (Main / Custom Fields / Address / Bank / Marketing), so each section can
+ * collapse independently and the Main section can stay always-open.
+ * ----------------------------------------------------------------------- */
+
+const GRID_CLS = "grid grid-cols-1 gap-3 sm:grid-cols-2";
+
+/** Always-open main details: identity, primary contact info, classification.
+ *  Linked-processes intentionally lives here (not Custom Fields) — it's
+ *  authored on the row, not a user-defined column. */
+export function MainContactDetailsForm({
   contact,
-  customFields = [],
   onSave,
 }: {
   contact: Contact;
-  customFields?: CustomFieldDef[];
   onSave: (patch: Partial<ContactInput>) => void;
 }) {
-  const ext = (field: keyof Contact["extendedInfo"], v: string) =>
-    onSave({ extendedInfo: { ...contact.extendedInfo, [field]: v } });
-  const utm = (field: keyof Contact["utm"], v: string) =>
-    onSave({ utm: { ...contact.utm, [field]: v } });
-  const custom = (id: string, v: CustomFieldValue) =>
-    onSave({ customFields: { ...contact.customFields, [id]: v } });
-
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+    <div className={GRID_CLS}>
       <TextRow
         label="שם מלא"
         value={contact.fullName}
@@ -233,13 +236,73 @@ export function ContactDetailsForm({
         value={contact.linkedProcesses}
         onCommit={(v) => onSave({ linkedProcesses: v })}
       />
+    </div>
+  );
+}
+
+/** Custom fields — birthday is treated as a system-provided custom field
+ *  (per spec), shown first, then user-defined custom field definitions. */
+export function ContactCustomFieldsForm({
+  contact,
+  customFields = [],
+  onSave,
+}: {
+  contact: Contact;
+  customFields?: CustomFieldDef[];
+  onSave: (patch: Partial<ContactInput>) => void;
+}) {
+  const custom = (id: string, v: CustomFieldValue) =>
+    onSave({ customFields: { ...contact.customFields, [id]: v } });
+
+  return (
+    <div className={GRID_CLS}>
       <DateRow
         label="תאריך יום הולדת"
         value={contact.birthday}
         onCommit={(v) => onSave({ birthday: v })}
       />
+      {customFields.map((f) => {
+        const raw = contact.customFields?.[f.id];
+        if (f.type === "date") {
+          return (
+            <DateRow
+              key={f.id}
+              label={f.label}
+              value={raw == null ? null : String(raw)}
+              onCommit={(v) => custom(f.id, v)}
+            />
+          );
+        }
+        return (
+          <TextRow
+            key={f.id}
+            label={f.label}
+            value={raw == null ? "" : String(raw)}
+            type={f.type === "number" ? "number" : "text"}
+            onCommit={(v) =>
+              custom(
+                f.id,
+                v === "" ? null : f.type === "number" ? Number(v) : v,
+              )
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
 
-      <GroupHeading>כתובת</GroupHeading>
+export function ContactAddressForm({
+  contact,
+  onSave,
+}: {
+  contact: Contact;
+  onSave: (patch: Partial<ContactInput>) => void;
+}) {
+  const ext = (field: keyof Contact["extendedInfo"], v: string) =>
+    onSave({ extendedInfo: { ...contact.extendedInfo, [field]: v } });
+  return (
+    <div className={GRID_CLS}>
       {CONTACT_EXTENDED_COLUMNS.filter(
         (c) => !c.field.startsWith("bank"),
       ).map((c) => (
@@ -250,8 +313,21 @@ export function ContactDetailsForm({
           onCommit={(v) => ext(c.field, v)}
         />
       ))}
+    </div>
+  );
+}
 
-      <GroupHeading>פרטי חשבון בנק</GroupHeading>
+export function ContactBankDetailsForm({
+  contact,
+  onSave,
+}: {
+  contact: Contact;
+  onSave: (patch: Partial<ContactInput>) => void;
+}) {
+  const ext = (field: keyof Contact["extendedInfo"], v: string) =>
+    onSave({ extendedInfo: { ...contact.extendedInfo, [field]: v } });
+  return (
+    <div className={GRID_CLS}>
       {CONTACT_EXTENDED_COLUMNS.filter((c) =>
         c.field.startsWith("bank"),
       ).map((c) => (
@@ -263,8 +339,21 @@ export function ContactDetailsForm({
           onCommit={(v) => ext(c.field, v)}
         />
       ))}
+    </div>
+  );
+}
 
-      <GroupHeading>שיווק (UTM)</GroupHeading>
+export function ContactMarketingForm({
+  contact,
+  onSave,
+}: {
+  contact: Contact;
+  onSave: (patch: Partial<ContactInput>) => void;
+}) {
+  const utm = (field: keyof Contact["utm"], v: string) =>
+    onSave({ utm: { ...contact.utm, [field]: v } });
+  return (
+    <div className={GRID_CLS}>
       {CONTACT_UTM_COLUMNS.map((c) => (
         <TextRow
           key={c.key}
@@ -275,40 +364,37 @@ export function ContactDetailsForm({
           onCommit={(v) => utm(c.field, v)}
         />
       ))}
+    </div>
+  );
+}
 
-      {customFields.length > 0 && (
-        <>
-          <GroupHeading>שדות מותאמים אישית</GroupHeading>
-          {customFields.map((f) => {
-            const raw = contact.customFields?.[f.id];
-            if (f.type === "date") {
-              return (
-                <DateRow
-                  key={f.id}
-                  label={f.label}
-                  value={raw == null ? null : String(raw)}
-                  onCommit={(v) => custom(f.id, v)}
-                />
-              );
-            }
-            return (
-              <TextRow
-                key={f.id}
-                label={f.label}
-                value={raw == null ? "" : String(raw)}
-                type={f.type === "number" ? "number" : "text"}
-                onCommit={(v) =>
-                  custom(
-                    f.id,
-                    v === "" ? null : f.type === "number" ? Number(v) : v,
-                  )
-                }
-              />
-            );
-          })}
-        </>
-      )}
-
+/** Combined form kept for any caller that still wants the old all-in-one
+ *  rendering (e.g. legacy edit dialogs). The drawer panel uses the
+ *  per-section components above instead. */
+export function ContactDetailsForm({
+  contact,
+  customFields = [],
+  onSave,
+}: {
+  contact: Contact;
+  customFields?: CustomFieldDef[];
+  onSave: (patch: Partial<ContactInput>) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      <MainContactDetailsForm contact={contact} onSave={onSave} />
+      <GroupHeading>שדות מותאמים אישית</GroupHeading>
+      <ContactCustomFieldsForm
+        contact={contact}
+        customFields={customFields}
+        onSave={onSave}
+      />
+      <GroupHeading>כתובת</GroupHeading>
+      <ContactAddressForm contact={contact} onSave={onSave} />
+      <GroupHeading>פרטי חשבון בנק</GroupHeading>
+      <ContactBankDetailsForm contact={contact} onSave={onSave} />
+      <GroupHeading>שיווק (UTM)</GroupHeading>
+      <ContactMarketingForm contact={contact} onSave={onSave} />
     </div>
   );
 }

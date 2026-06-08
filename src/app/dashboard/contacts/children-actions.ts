@@ -10,6 +10,10 @@ import {
   updateContactActivity,
   deleteContactActivity,
   uploadContactDocument,
+  deleteContactProcessRow,
+  deleteContactMeetingRow,
+  deleteContactLinkedProcessRow,
+  deleteContactDocumentRow,
   type ContactChildren,
   type ContactTask,
   type ContactProcess,
@@ -100,6 +104,38 @@ export async function uploadContactDocumentAction(
     return { error: "לא נבחר קובץ" };
   }
   const res = await uploadContactDocument(contactId, file);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteContactProcessRowAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteContactProcessRow(id);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteContactMeetingRowAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteContactMeetingRow(id);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteContactLinkedProcessRowAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteContactLinkedProcessRow(id);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteContactDocumentRowAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteContactDocumentRow(id);
   if (!res.error) touch();
   return res;
 }

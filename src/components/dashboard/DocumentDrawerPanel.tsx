@@ -9,7 +9,22 @@ import {
   MailIcon,
   XIcon,
 } from "@/components/icons";
-import { ActivityComposer } from "@/components/dashboard/ActivityComposer";
+import {
+  ActivityComposer,
+  type MentionOption,
+} from "@/components/dashboard/ActivityComposer";
+import { renderActivityBody } from "@/lib/render-mentions";
+import { ContactDrawer } from "@/components/dashboard/ContactsView";
+import {
+  DrawerResizeHandle,
+  useDrawerResize,
+} from "@/lib/use-drawer-resize";
+import {
+  updateContactAction,
+  deleteContactsAction,
+} from "@/app/dashboard/contacts/actions";
+import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
+import type { ContactInput } from "@/lib/db/contact-types";
 import { createPortal } from "react-dom";
 import { DatePicker } from "@/components/ui/DatePicker";
 import type { Contact } from "@/lib/db/contact-types";
@@ -22,12 +37,15 @@ import {
   DOCUMENT_STATUSES,
   DOCUMENT_STATUS_CONFIG,
   documentRecipients,
+  documentSignatureFields,
+  signatureFieldLabel,
 } from "@/lib/db/document-types";
 import {
   createDocumentActivityAction,
   deleteDocumentActivityAction,
   getDocumentActivitiesAction,
   signedPdfUrlAction,
+  signedPdfUrlByDocIdAction,
   updateDocumentActivityAction,
 } from "@/app/dashboard/documents/actions";
 
@@ -42,6 +60,14 @@ type Props = {
   ) => Promise<CrmDocument | null>;
   onDelete: () => void;
   onToast: (msg: string) => void;
+  /** Wipe every captured signature on the document. The drawer requests
+   *  this via the destructive button + double-confirm; the parent runs
+   *  the action and logs the audit entry. */
+  onResetSignatures: (id: string) => Promise<void>;
+  /** What the activity composer's autocomplete + the body renderer
+   *  resolve `@mentions` against. Built upstream from the available
+   *  contacts + pipelines so clicked mentions navigate to real rows. */
+  mentionOptions?: MentionOption[];
 };
 
 function fmtDate(iso: string | null): string {
@@ -87,10 +113,67 @@ export function DocumentDrawerPanel({
   onUpdate,
   onDelete,
   onToast,
+  onResetSignatures,
+  mentionOptions = [],
 }: Props) {
   const [pdfUrl, setPdfUrl] = React.useState<string | null>(null);
   const [activities, setActivities] = React.useState<DocumentActivity[]>([]);
   const [actErr, setActErr] = React.useState<string | null>(null);
+  // User-controlled drawer width (resets to default per open).
+  const { width: drawerWidth, startResize } = useDrawerResize();
+  // Ref to the scrollable activity list. After adding a new entry we
+  // jump back to the top so the newest item is visible without the user
+  // hunting for it. The list is sorted newest-first.
+  const activityListRef = React.useRef<HTMLDivElement | null>(null);
+  // Activity & documentation collapsed by default. When expanded, the
+  // card caps at 60vh and the list scrolls inside it so the document
+  // details above stay readable in the outer scroll area.
+  const [actExpanded, setActExpanded] = React.useState(false);
+  // Clicked @-mention contact opens here as overlay so the user stays on
+  // the documents page. Falls back to navigation when the contact isn't
+  // in `linkableContacts` — see the renderActivityBody handler below.
+  const [openLinkedContact, setOpenLinkedContact] =
+    React.useState<Contact | null>(null);
+  const contactUndoRef = React.useRef<(() => void) | null>(null);
+  const handleContactSave = (patch: Partial<ContactInput>) => {
+    if (!openLinkedContact) return;
+    const id = openLinkedContact.id;
+    void updateContactAction(id, patch).then((res) => {
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      if (res.data) setOpenLinkedContact(res.data);
+    });
+  };
+  const handleContactDelete = () => {
+    if (!openLinkedContact) return;
+    const id = openLinkedContact.id;
+    void deleteContactsAction([id]).then((res) => {
+      if (res.error) {
+        onToast(res.error);
+        return;
+      }
+      setOpenLinkedContact(null);
+      onToast("איש הקשר נמחק");
+    });
+  };
+  const handleContactUpload = async (
+    contactId: string,
+    files: File[],
+  ): Promise<boolean> => {
+    let allOk = true;
+    for (const f of files) {
+      const fd = new FormData();
+      fd.set("file", f);
+      const r = await uploadContactDocumentAction(contactId, fd);
+      if (r.error) {
+        onToast(r.error);
+        allOk = false;
+      }
+    }
+    return allOk;
+  };
   const [draft, setDraft] = React.useState("");
   const [actAt, setActAt] = React.useState(() => new Date().toISOString());
   const [editingActId, setEditingActId] = React.useState<string | null>(null);
@@ -100,6 +183,55 @@ export function DocumentDrawerPanel({
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [expiresAnchor, setExpiresAnchor] = React.useState<DOMRect | null>(null);
   const expiresBtnRef = React.useRef<HTMLButtonElement>(null);
+  // Reset Signatures uses double confirmation. First state is the
+  // "are you sure" dialog; second is the "really really sure" verifier.
+  const [resetStep, setResetStep] = React.useState<0 | 1 | 2>(0);
+  // Local edit buffers for the two notes fields. We commit on blur so
+  // typing doesn't fire a server call per keystroke.
+  const [internalNotesDraft, setInternalNotesDraft] = React.useState(doc.notes);
+  const [emailNotesDraft, setEmailNotesDraft] = React.useState(doc.emailNotes);
+  React.useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setInternalNotesDraft(doc.notes);
+  }, [doc.id, doc.notes]);
+  React.useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setEmailNotesDraft(doc.emailNotes);
+  }, [doc.id, doc.emailNotes]);
+  // PDF preview collapsed state. Persisted across mounts so the user's
+  // choice survives navigating between documents and reloads — long lists
+  // of fields above it benefit from the extra room when collapsed.
+  const [pdfCollapsed, setPdfCollapsed] = React.useState(false);
+  // Which PDF page is currently shown in the preview iframe. Drives both
+  // the iframe's `#page=N` fragment and which signature fields' overlays
+  // are rendered. Defaults to the first field's page so the user opens
+  // focused on where the first signature lives.
+  const sigFieldsForPreview = documentSignatureFields(doc);
+  const [previewPage, setPreviewPage] = React.useState<number>(
+    sigFieldsForPreview[0]?.page ?? 1,
+  );
+  React.useEffect(() => {
+    try {
+      const v = localStorage.getItem("doc-drawer-pdf-collapsed");
+      if (v === "1") {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setPdfCollapsed(true);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const togglePdfCollapsed = () => {
+    setPdfCollapsed((v) => {
+      const next = !v;
+      try {
+        localStorage.setItem("doc-drawer-pdf-collapsed", next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  };
 
   // Close on Escape — same pattern as Tasks/Contacts drawer.
   React.useEffect(() => {
@@ -112,17 +244,31 @@ export function DocumentDrawerPanel({
 
   // Fetch a signed URL for the stored PDF. Always resolves inside an async
   // callback so we don't trip the "setState synchronously in effect" rule.
+  //
+  // Two-step lookup: try the row's `pdf_path` first; if that yields
+  // nothing (null path or empty folder), fall back to a docId-based
+  // lookup that just lists the doc's storage folder. The fallback covers
+  // the case where the upload landed in storage but the row never got
+  // its `pdf_path` written — otherwise the drawer would show "No PDF
+  // file" even though the bytes are right there.
+  const docIdForPdfFetch = doc.id;
+  const pdfPathForFetch = doc.pdfPath;
   React.useEffect(() => {
     let cancelled = false;
-    const path = doc.pdfPath;
     (async () => {
-      const next = path ? (await signedPdfUrlAction(path)).url : null;
+      let next: string | null = null;
+      if (pdfPathForFetch) {
+        next = (await signedPdfUrlAction(pdfPathForFetch)).url;
+      }
+      if (!next) {
+        next = (await signedPdfUrlByDocIdAction(docIdForPdfFetch)).url;
+      }
       if (!cancelled) setPdfUrl(next);
     })();
     return () => {
       cancelled = true;
     };
-  }, [doc.pdfPath]);
+  }, [docIdForPdfFetch, pdfPathForFetch]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -144,7 +290,9 @@ export function DocumentDrawerPanel({
     try {
       await navigator.clipboard.writeText(publicSignUrl);
       onToast("הקישור הועתק");
-      await logAuto(`קישור החתימה הועתק על ידי ${currentUser}.`);
+      // Intentionally NOT logged — copying the link is a private sender
+      // action, not a customer-facing event. The table's Quick Actions
+      // copy-link path follows the same rule.
     } catch {
       onToast("ההעתקה נכשלה");
     }
@@ -187,7 +335,7 @@ export function DocumentDrawerPanel({
 
   const markSent = async (body: string) => {
     if (doc.status === "טיוטה") {
-      await onUpdate(doc.id, { status: "נשלח ללקוח" });
+      await onUpdate(doc.id, { status: "ממתין לחתימה" });
     }
     await logAuto(body);
   };
@@ -229,6 +377,8 @@ export function DocumentDrawerPanel({
       }
       setActivities((p) => [r.data!, ...p]);
       setActAt(new Date().toISOString());
+      // Scroll the list back to the top so the new entry is in view.
+      if (activityListRef.current) activityListRef.current.scrollTop = 0;
     });
   };
 
@@ -258,8 +408,10 @@ export function DocumentDrawerPanel({
       <aside
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="drawer-anim-left absolute left-0 top-0 flex h-full w-full max-w-[640px] flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+        style={{ width: drawerWidth }}
+        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
       >
+        <DrawerResizeHandle onPointerDown={startResize} />
         {/* Header — copy of Tasks' drawer header: brand icon, editable title
             with status pill + ID + created date row, and an RTL-end action
             cluster that swaps in an inline "אישור מחיקה / ביטול" pill when
@@ -425,90 +577,288 @@ export function DocumentDrawerPanel({
             />
           )}
 
-          {/* PDF preview */}
-          <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <span className="text-[13px] font-bold text-[var(--color-fg)]">
-                תצוגה מקדימה
-              </span>
-              {pdfUrl && (
-                <a
-                  href={pdfUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="text-[12px] font-semibold text-[var(--color-primary-strong)] hover:underline"
-                >
-                  הורד PDF
-                </a>
-              )}
-            </div>
-            <div
-              className="relative mx-auto overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-soft)]"
-              style={{ aspectRatio: "210 / 297" }}
+          {/* Customer-facing email body — sent with the doc, never inside
+              the PDF. Saved on blur so the user can compose without
+              triggering a server round-trip per keystroke. */}
+          <DrawerSection
+            icon={<MailIcon size={16} />}
+            title="הערות בגוף ההודעה ללקוח"
+          >
+            <textarea
+              value={emailNotesDraft}
+              onChange={(e) => setEmailNotesDraft(e.target.value)}
+              onBlur={() => {
+                if (emailNotesDraft !== doc.emailNotes) {
+                  void onUpdate(doc.id, { emailNotes: emailNotesDraft });
+                }
+              }}
+              rows={3}
+              placeholder="טקסט שיופיע בהודעה ללקוח (לא במסמך עצמו)…"
+              className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            />
+            <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
+              ייכלל בגוף ההודעה שתישלח ללקוח יחד עם הקישור לחתימה.
+            </p>
+          </DrawerSection>
+
+          {/* Internal notes — strictly for the sending team. We keep the
+              helper text explicit because the previous "הערות" field used
+              to be ambiguous. */}
+          <DrawerSection
+            icon={<LayersIcon size={16} />}
+            title="הערות פנימיות"
+          >
+            <textarea
+              value={internalNotesDraft}
+              onChange={(e) => setInternalNotesDraft(e.target.value)}
+              onBlur={() => {
+                if (internalNotesDraft !== doc.notes) {
+                  void onUpdate(doc.id, { notes: internalNotesDraft });
+                }
+              }}
+              rows={3}
+              placeholder="הערות לשימוש הצוות בלבד…"
+              className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            />
+            <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
+              הערות אלו לא יישלחו ללקוח ולא יוצגו במסמך.
+            </p>
+          </DrawerSection>
+
+          {/* Reset Signatures — destructive, double-confirmed. Only
+              actionable when there's at least one captured signature. */}
+          {(doc.signedAt ||
+            doc.signatureFields.some((f) => !!f.signedData)) && (
+            <button
+              type="button"
+              onClick={() => setResetStep(1)}
+              className="inline-flex h-10 items-center justify-center gap-2 self-start rounded-xl border border-[#FF2056]/40 bg-white px-4 text-[13px] font-semibold text-[#FF2056] transition-colors hover:bg-[#FFE0E2]/40"
             >
-              {pdfUrl ? (
-                <iframe
-                  src={`${pdfUrl}#toolbar=0&navpanes=0&scrollbar=0&zoom=page-fit`}
-                  title="תצוגת מסמך"
-                  className="absolute inset-0 h-full w-full"
-                />
-              ) : (
-                <div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--color-fg-muted)]">
-                  אין קובץ PDF
-                </div>
-              )}
-              {doc.signatureBox && (
-                <div
-                  className="pointer-events-none absolute rounded-md border-2 border-dashed border-[var(--color-primary)] bg-[var(--color-primary-bg)]/40"
-                  style={{
-                    left: `${doc.signatureBox.x * 100}%`,
-                    top: `${doc.signatureBox.y * 100}%`,
-                    width: `${doc.signatureBox.w * 100}%`,
-                    height: `${doc.signatureBox.h * 100}%`,
-                  }}
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 3-6.7" />
+                <path d="M3 4v5h5" />
+              </svg>
+              איפוס חתימות
+            </button>
+          )}
+
+          {/* PDF preview. The chevron next to the title collapses the
+              iframe + signed-at banner so the user can give the form
+              fields and activity log the rest of the drawer height. The
+              card's outer chrome (border + title row) stays visible so the
+              affordance to expand it again is always reachable. */}
+          <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
+            <div
+              className={
+                pdfCollapsed
+                  ? "flex items-center justify-between"
+                  : "mb-3 flex items-center justify-between"
+              }
+            >
+              <button
+                type="button"
+                onClick={togglePdfCollapsed}
+                aria-expanded={!pdfCollapsed}
+                aria-controls="doc-drawer-pdf-body"
+                className="inline-flex items-center gap-2 text-[13px] font-bold text-[var(--color-fg)] transition-colors hover:text-[var(--color-primary-strong)]"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={pdfCollapsed ? "" : "rotate-180"}
                 >
-                  {doc.signatureData ? (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img
-                      src={doc.signatureData}
-                      alt="חתימה"
-                      className="h-full w-full object-contain p-1"
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+                <span>תצוגה מקדימה</span>
+              </button>
+              {pdfUrl && (() => {
+                // When the doc has any captured signatures, prefer the
+                // signed-copy download (the original PDF with the
+                // signatures stamped in). Otherwise fall through to the
+                // raw storage signed URL — same behavior as before.
+                const hasAnySignature =
+                  doc.signatureFields.some((f) => !!f.signedData) ||
+                  !!doc.signatureData;
+                if (hasAnySignature) {
+                  return (
+                    <a
+                      href={`/api/documents/${doc.id}/signed-pdf`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[12px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+                    >
+                      הורד PDF חתום
+                    </a>
+                  );
+                }
+                return (
+                  <a
+                    href={pdfUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[12px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+                  >
+                    הורד PDF
+                  </a>
+                );
+              })()}
+            </div>
+            {!pdfCollapsed && (
+              <div id="doc-drawer-pdf-body">
+                {/* Page nav — only shown when the document has signature
+                    fields beyond page 1 OR multiple distinct pages. Lets
+                    the viewer flip between pages without scrolling. */}
+                {pdfUrl && sigFieldsForPreview.some((f) => f.page > 1) && (
+                  <div className="mb-2 flex items-center justify-between gap-2 text-[12px] text-[var(--color-fg-muted)]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPreviewPage((p) => Math.max(1, p - 1))
+                      }
+                      disabled={previewPage <= 1}
+                      aria-label="עמוד קודם"
+                      className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                        <path d="m9 18 6-6-6-6" />
+                      </svg>
+                    </button>
+                    <span className="font-medium" translate="no">
+                      עמוד <span>{previewPage}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewPage((p) => p + 1)}
+                      aria-label="עמוד הבא"
+                      className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[var(--color-bg-soft)]"
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                    </button>
+                  </div>
+                )}
+                <div
+                  className="relative mx-auto overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-soft)]"
+                  style={{ aspectRatio: "210 / 297" }}
+                >
+                  {pdfUrl ? (
+                    // Single-page locked preview, same approach as the
+                    // create-dialog editor:
+                    //   - `zoom=page-fit` fits one page to the viewport.
+                    //   - `pointer-events-none` absorbs wheel/keyboard so
+                    //     the user can't scroll past the current page on
+                    //     multi-page PDFs (Chrome ignores `scrollbar=0`
+                    //     on some multi-page docs).
+                    //   - `clipPath` hides the rightmost ~20px where the
+                    //     scrollbar paints, without cropping page content
+                    //     (the viewer fits the page into `iframe-width
+                    //     minus scrollbar-width`).
+                    //   - `key={previewPage}` remounts the iframe so the
+                    //     `#page=N` change actually takes effect.
+                    <iframe
+                      key={previewPage}
+                      src={`${pdfUrl}#page=${previewPage}&toolbar=0&navpanes=0&scrollbar=0&statusbar=0&zoom=page-fit`}
+                      title="תצוגת מסמך"
+                      className="pointer-events-none absolute inset-0 h-full w-full"
+                      style={{ clipPath: "inset(0 20px 0 0)" }}
                     />
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center text-center text-[10px] font-semibold text-[var(--color-primary-strong)]">
-                      אזור חתימה
+                    <div className="absolute inset-0 grid place-items-center text-[13px] text-[var(--color-fg-muted)]">
+                      אין קובץ PDF
                     </div>
                   )}
+                  {/* Overlay each signature field that lives on the page
+                      currently shown in the iframe. Fields with captured
+                      signatures show their PNG; unsigned ones show the
+                      field label. */}
+                  {sigFieldsForPreview
+                    .map((f, i) => ({ f, i }))
+                    .filter(({ f }) => f.page === previewPage)
+                    .map(({ f, i }) => (
+                      <div
+                        key={f.id}
+                        className="pointer-events-none absolute rounded-md border-2 border-dashed border-[var(--color-primary)] bg-[var(--color-primary-bg)]/40"
+                        style={{
+                          left: `${f.x * 100}%`,
+                          top: `${f.y * 100}%`,
+                          width: `${f.w * 100}%`,
+                          height: `${f.h * 100}%`,
+                        }}
+                      >
+                        {f.signedData ? (
+                          /* eslint-disable-next-line @next/next/no-img-element */
+                          <img
+                            src={f.signedData}
+                            alt={signatureFieldLabel(i)}
+                            className="h-full w-full object-contain p-1"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-center text-[10px] font-semibold leading-tight text-[var(--color-primary-strong)]">
+                            {signatureFieldLabel(i)}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                 </div>
-              )}
-            </div>
-            {doc.signedAt && (
-              <div className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-[#D1FADF]/40 px-3 py-2 text-[12px] font-semibold text-[#027A48]">
-                <CheckIcon size={14} />
-                נחתם ב-{fmtDateTime(doc.signedAt)}
+                {doc.signedAt && (
+                  <div className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-[#D1FADF]/40 px-3 py-2 text-[12px] font-semibold text-[#027A48]">
+                    <CheckIcon size={14} />
+                    נחתם ב-{fmtDateTime(doc.signedAt)}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* Activity log — copy of Tasks' drawer pattern. Internally
-              scrolls so the composer stays anchored at the bottom of the
-              card. */}
-          <div className="flex flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-            <div className="flex shrink-0 items-center justify-start gap-2.5 px-4 pb-3 pt-4">
-              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
-                <ChatBubbleGlyph />
-              </span>
-              <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
-                תיעוד והיסטוריית מסמך
-              </h3>
-              {activities.length > 0 && (
-                <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[12px] font-bold text-[var(--color-fg-muted)]">
-                  {activities.length}
+          {/* Collapsible activity & documentation. Flows with the other
+              detail sections (no longer pinned to the bottom). Default
+              collapsed; expanding caps the card at 60vh with internal
+              scroll so the document details above stay reachable via the
+              outer drawer scroll. */}
+          <div
+            className={[
+              "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
+              actExpanded ? "flex h-[60vh] min-h-[300px] flex-col" : "",
+            ].join(" ")}
+          >
+            <button
+              type="button"
+              onClick={() => setActExpanded((v) => !v)}
+              aria-expanded={actExpanded}
+              className="flex w-full shrink-0 items-center justify-between gap-2.5 px-4 py-3 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <span className="flex items-center gap-2.5">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
+                  <ChatBubbleGlyph />
                 </span>
-              )}
-            </div>
+                <span className="flex items-center gap-2">
+                  <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+                    תיעוד והיסטוריית מסמך
+                  </h3>
+                  {activities.length > 0 && (
+                    <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                      {activities.length}
+                    </span>
+                  )}
+                </span>
+              </span>
+              <DocActivityChevronGlyph open={actExpanded} />
+            </button>
 
-            <div className="min-h-0 flex-1 px-4 pb-2">
+            {actExpanded && (
+            <>
+            <div
+              ref={activityListRef}
+              className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 pb-2"
+            >
               {actErr && (
                 <p className="mb-3 rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
                   {actErr}
@@ -556,7 +906,16 @@ export function DocumentDrawerPanel({
                             </span>
                           </div>
                           <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-                            {a.body}
+                            {renderActivityBody(a.body, mentionOptions, {
+                              onContactClick: (id) => {
+                                const found = linkableContacts.find(
+                                  (c) => c.id === id,
+                                );
+                                if (!found) return false;
+                                setOpenLinkedContact(found);
+                                return true;
+                              },
+                            })}
                           </p>
                           <div
                             dir="ltr"
@@ -610,11 +969,210 @@ export function DocumentDrawerPanel({
                 onAttach={attachFiles}
                 onSubmit={addActivity}
                 submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
+                mentionOptions={mentionOptions}
+                mentionHandlers={{
+                  onContactClick: (id) => {
+                    const found = linkableContacts.find((c) => c.id === id);
+                    if (!found) return false;
+                    setOpenLinkedContact(found);
+                    return true;
+                  },
+                }}
               />
             </div>
+            </>
+            )}
           </div>
         </div>
       </aside>
+
+      {/* Reset-Signatures double-confirm. Step 1 explains the action and
+          its scope; step 2 reads back the count and asks for explicit
+          confirmation by typing "אישור". Two steps for a destructive,
+          unrecoverable action that affects external recipients. */}
+      {resetStep === 1 && (
+        <ResetSignaturesFirstConfirm
+          signedCount={
+            doc.signatureFields.filter((f) => !!f.signedData).length +
+            (doc.signatureFields.length === 0 && doc.signedAt ? 1 : 0)
+          }
+          onCancel={() => setResetStep(0)}
+          onContinue={() => setResetStep(2)}
+        />
+      )}
+      {resetStep === 2 && (
+        <ResetSignaturesSecondConfirm
+          onCancel={() => setResetStep(0)}
+          onConfirm={async () => {
+            setResetStep(0);
+            await onResetSignatures(doc.id);
+          }}
+        />
+      )}
+
+      {/* Linked-contact overlay — opened when a contact mention in the
+          activity feed is clicked. Same full ContactDrawer used by the
+          Contacts view; lets the user keep working on the document
+          underneath. */}
+      {openLinkedContact && (
+        <ContactDrawer
+          contact={openLinkedContact}
+          allContacts={linkableContacts}
+          onClose={() => setOpenLinkedContact(null)}
+          onDelete={handleContactDelete}
+          onSave={handleContactSave}
+          onUploadFiles={handleContactUpload}
+          undoRef={contactUndoRef}
+          onSuccessToast={(msg) => onToast(msg)}
+          onErrorToast={(msg) => onToast(msg)}
+          childrenRefreshKey={0}
+        />
+      )}
+    </div>
+  );
+}
+
+/** First confirmation in the reset-signatures flow. Explains the scope
+ *  (how many signatures will be wiped) and what the post-reset state
+ *  looks like, then offers Cancel / Continue. */
+function ResetSignaturesFirstConfirm({
+  signedCount,
+  onCancel,
+  onContinue,
+}: {
+  signedCount: number;
+  onCancel: () => void;
+  onContinue: () => void;
+}) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+      className="dialog-anim-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card flex w-full max-w-[440px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="flex items-start gap-3 px-6 py-5">
+          <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#FFE0E2] text-[#FF2056]">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 9v4M12 17h.01M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+            </svg>
+          </span>
+          <div className="min-w-0 flex-1 text-right">
+            <h2 className="text-[17px] font-bold text-[var(--color-fg)]">
+              איפוס חתימות
+            </h2>
+            <p className="mt-2 text-[13px] leading-6 text-[var(--color-fg-muted)]">
+              פעולה זו תמחק {signedCount > 0 ? `${signedCount} חתימות שכבר נחתמו ` : ""}ותחזיר את המסמך למצב &quot;ממתין לחתימה&quot;. הקישור הקיים יישאר פעיל והנמען יוכל לחתום שוב.
+            </p>
+            <p className="mt-2 text-[12px] font-medium text-[#FF2056]">
+              פעולה זו אינה ניתנת לביטול.
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center justify-end gap-3 bg-[var(--color-bg-soft)]/60 px-6 py-4">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-10 rounded-xl border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            ביטול
+          </button>
+          <button
+            type="button"
+            onClick={onContinue}
+            className="h-10 rounded-xl bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            המשך
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Second confirmation — type-to-confirm. Requires the user to type
+ *  "אישור" (the Hebrew word for "confirmation") into a text input. This
+ *  catches accidental double-clicks and forces a moment of intent. */
+function ResetSignaturesSecondConfirm({
+  onCancel,
+  onConfirm,
+}: {
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const REQUIRED = "אישור";
+  const [typed, setTyped] = React.useState("");
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onCancel();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  const match = typed.trim() === REQUIRED;
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onCancel();
+      }}
+      className="dialog-anim-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card flex w-full max-w-[440px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="px-6 py-5 text-right">
+          <h2 className="text-[17px] font-bold text-[var(--color-fg)]">
+            אישור סופי
+          </h2>
+          <p className="mt-2 text-[13px] leading-6 text-[var(--color-fg-muted)]">
+            כדי להמשיך הקלידו את המילה{" "}
+            <span className="font-bold text-[var(--color-fg)]">{REQUIRED}</span>{" "}
+            בתיבה למטה.
+          </p>
+          <input
+            autoFocus
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            placeholder={REQUIRED}
+            className="mt-3 h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+          />
+        </div>
+        <div className="flex items-center justify-end gap-3 bg-[var(--color-bg-soft)]/60 px-6 py-4">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="h-10 rounded-xl border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            ביטול
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            disabled={!match}
+            className="h-10 rounded-xl bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            איפוס חתימות
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -819,10 +1377,27 @@ function RecipientChipRow({
                     <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
                       {c.fullName}
                     </span>
-                    <span className="block truncate text-[11px] text-[var(--color-fg-muted)]">
-                      {c.company ? `${c.company} · ` : ""}
-                      {c.phone || c.email}
-                    </span>
+                    {c.company && (
+                      <span className="block truncate text-[11px] text-[var(--color-fg-muted)]">
+                        {c.company}
+                      </span>
+                    )}
+                    {c.phone && (
+                      <span
+                        dir="ltr"
+                        className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                      >
+                        {c.phone}
+                      </span>
+                    )}
+                    {c.email && (
+                      <span
+                        dir="ltr"
+                        className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                      >
+                        {c.email}
+                      </span>
+                    )}
                   </span>
                 </button>
               );
@@ -1049,6 +1624,28 @@ function ChatBubbleGlyph() {
       aria-hidden="true"
     >
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function DocActivityChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={[
+        "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+        open ? "rotate-180" : "",
+      ].join(" ")}
+    >
+      <path d="m6 9 6 6 6-6" />
     </svg>
   );
 }

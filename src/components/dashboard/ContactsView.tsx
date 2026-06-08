@@ -47,6 +47,9 @@ import {
   contactMatchesTextSearch,
   isContactType,
 } from "@/lib/db/contact-types";
+import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
+import type { Task } from "@/lib/db/task-types";
+import { buildMentionOptions } from "@/lib/task-mentions";
 import {
   createContactAction,
   updateContactAction,
@@ -76,16 +79,27 @@ import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
 import {
-  FILTER_OPERATORS,
-  type FilterConditionBase,
-  type FilterLogic,
-  type FilterOp,
+  addConditionToGroup,
+  addGroupToGroup,
+  countConditions,
   computeAutofitWidth,
+  emptyTree,
   highlightMatch,
   normalizeFilters as normalizeFiltersShared,
+  removeNode,
+  updateCondition as updateConditionInTree,
+  updateGroupLogic as updateGroupLogicInTree,
+  type FilterColumnDef,
+  type FilterColumnType,
+  type FilterCondition as FilterConditionT,
+  type FilterTree,
 } from "@/lib/dashboard-utils";
-import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
+import {
+  DrawerResizeHandle,
+  useDrawerResize,
+} from "@/lib/use-drawer-resize";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
 import {
   fetchContactsViewPreferences,
@@ -174,11 +188,9 @@ const MAX_COL_WIDTH = 640;
 // fields are added dynamically in the picker.
 const GROUPABLE = ["status", "createdAt", "birthday"] as const;
 
-type FilterCondition = FilterConditionBase<string>;
-
 type SavedSegment = {
   name: string;
-  filters: FilterCondition[];
+  filters: FilterTree<string>;
   hiddenCols: string[];
   groupKey: string | null;
   sortKey: string | null;
@@ -187,8 +199,60 @@ type SavedSegment = {
   customFields: CustomFieldDef[];
 };
 
-const normalizeFilters = (raw: unknown): FilterCondition[] =>
-  normalizeFiltersShared<string>(raw, "fullName");
+// Most contact columns are free text. Map known date / dropdown / user
+// columns explicitly; everything else falls back to "text" so the panel
+// shows the text-operator catalog.
+const CONTACT_COLUMN_TYPES: Record<string, FilterColumnType> = {
+  createdAt: "date",
+  birthday: "date",
+  status: "dropdown",
+  type: "dropdown",
+};
+
+const contactColumnType = (
+  key: string,
+  customFields: CustomFieldDef[],
+): FilterColumnType => {
+  const cf = customFields.find((f) => f.id === key);
+  if (cf) {
+    // CustomFieldType only emits "text" / "number" / "date" today;
+    // map them onto the filter type union directly.
+    if (cf.type === "date") return "date";
+    if (cf.type === "number") return "number";
+    return "text";
+  }
+  return CONTACT_COLUMN_TYPES[key] ?? "text";
+};
+
+/** Recursively prune any leaf condition whose `column` matches the given
+ *  key. Used when a custom field is deleted — we don't want orphan
+ *  conditions referencing a vanished column. */
+function dropConditionsByColumn(
+  tree: FilterTree<string>,
+  column: string,
+): FilterTree<string> {
+  type Node = import("@/lib/dashboard-utils").FilterNode<string>;
+  const walk = (node: Node): Node | null => {
+    if (node.kind === "condition") return node.column === column ? null : node;
+    const kids = node.children
+      .map(walk)
+      .filter((c): c is Node => c !== null);
+    return { ...node, children: kids };
+  };
+  const result = walk(tree);
+  return (result as FilterTree<string>) ?? emptyTree<string>();
+}
+
+const normalizeFilters = (
+  raw: unknown,
+  customFields: CustomFieldDef[] = [],
+): FilterTree<string> => {
+  const types: Record<string, FilterColumnType> = { ...CONTACT_COLUMN_TYPES };
+  for (const cf of customFields) {
+    types[cf.id] = contactColumnType(cf.id, customFields);
+  }
+  return normalizeFiltersShared<string>(raw, "fullName", types);
+};
 
 function segmentPrefsFromStorage(
   stored: ReturnType<typeof loadSegments>,
@@ -257,9 +321,18 @@ const SCROLL_THRESHOLD = 280;
 
 export function ContactsView({
   initialContacts = [],
+  pipelines = [],
+  opportunities = [],
+  tasks = [],
   userId = "",
 }: {
   initialContacts?: Contact[];
+  /** Pipelines available for filter dropdowns / entity-link fields. */
+  pipelines?: Pipeline[];
+  /** Real PipelineItem rows surfaced as @-mention candidates. */
+  opportunities?: PipelineItem[];
+  /** Real Task rows surfaced as @-mention candidates. */
+  tasks?: Task[];
   userId?: string;
 }) {
   const [activeTab, setActiveTab] = React.useState<Tab>("הכל");
@@ -401,7 +474,9 @@ export function ContactsView({
       setSortDir("asc");
     }
   };
-  const [filters, setFilters] = React.useState<FilterCondition[]>([]);
+  const [filters, setFilters] = React.useState<FilterTree<string>>(() =>
+    emptyTree<string>(),
+  );
   const [resolvedUserId, setResolvedUserId] = React.useState(userId);
   const [customFields, setCustomFields] = React.useState<CustomFieldDef[]>([]);
   const [addFieldOpen, setAddFieldOpen] = React.useState(false);
@@ -425,6 +500,26 @@ export function ContactsView({
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
   const [openContact, setOpenContact] = React.useState<Contact | null>(null);
+  // Auto-open the drawer when arriving via an `@mention` link from
+  // another view: the URL carries `?openContact=<id>`. We resolve the id
+  // against the current contacts list and open its drawer once. Subsequent
+  // changes to the contact list (e.g. live edits) don't re-trigger.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("openContact");
+    if (!targetId) return;
+    const match = contacts.find((c) => c.id === targetId);
+    if (match) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setOpenContact(match);
+    }
+    // Strip the param so a refresh doesn't keep re-opening the drawer.
+    const url = new URL(window.location.href);
+    url.searchParams.delete("openContact");
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Which cell is being edited inline: { id: contact id, col: column key }.
   const [editingCell, setEditingCell] = React.useState<{
     id: string;
@@ -506,7 +601,7 @@ export function ContactsView({
   const buildEmptySegmentSnapshot = React.useCallback(
     (name: string): SavedSegment => ({
       name,
-      filters: [],
+      filters: emptyTree<string>(),
       hiddenCols: Array.from(DEFAULT_HIDDEN_COLUMNS),
       groupKey: null,
       sortKey: null,
@@ -520,14 +615,14 @@ export function ContactsView({
   const applySegmentState = React.useCallback(
     (seg: SavedSegment | undefined) => {
       if (!seg) {
-        setFilters([]);
+        setFilters(emptyTree<string>());
         setHiddenCols(new Set(DEFAULT_HIDDEN_COLUMNS));
         setGroupKey(null);
         setSortKey(null);
         setSortDir("asc");
         return;
       }
-      setFilters(normalizeFilters(seg.filters));
+      setFilters(normalizeFilters(seg.filters, customFields));
       setHiddenCols(new Set(seg.hiddenCols ?? []));
       setGroupKey(seg.groupKey ?? null);
       setSortKey(seg.sortKey ?? null);
@@ -559,7 +654,7 @@ export function ContactsView({
       const activeName = stored.segments[stored.activeSegment];
       const activeSeg = activeName ? saved[activeName] : undefined;
       if (activeSeg) {
-        setFilters(normalizeFilters(activeSeg.filters));
+        setFilters(normalizeFilters(activeSeg.filters, customFields));
         setHiddenCols(new Set(activeSeg.hiddenCols ?? []));
         setGroupKey(activeSeg.groupKey ?? null);
         setSortKey(activeSeg.sortKey ?? null);
@@ -995,30 +1090,30 @@ export function ContactsView({
     });
   };
 
-  const addFilter = () => {
-    setFilters((prev) => [
-      ...prev,
-      {
-        // Not crypto.randomUUID() — that throws in non-secure contexts
-        // (HTTP over a LAN IP), which would silently abort this handler
-        // and the filter would never get added.
-        id: `f_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        column: "fullName",
-        op: "מכיל",
-        value: "",
-        logic: "AND",
-      },
-    ]);
-  };
-
-  const updateFilter = (id: string, patch: Partial<FilterCondition>) => {
+  // Tree manipulators — each takes a node id (group or condition) and
+  // returns a brand-new tree via the immutable helpers in dashboard-utils.
+  const handleAddCondition = (groupId: string, column: string) => {
     setFilters((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+      addConditionToGroup(prev, groupId, column, contactColumnType(column, customFields)),
     );
   };
-
-  const removeFilter = (id: string) => {
-    setFilters((prev) => prev.filter((f) => f.id !== id));
+  const handleAddGroup = (groupId: string) => {
+    setFilters((prev) => addGroupToGroup(prev, groupId));
+  };
+  const handleUpdateCondition = (
+    conditionId: string,
+    patch: Partial<FilterConditionT<string>>,
+  ) => {
+    setFilters((prev) => updateConditionInTree(prev, conditionId, patch));
+  };
+  const handleUpdateGroupLogic = (
+    groupId: string,
+    logic: "AND" | "OR",
+  ) => {
+    setFilters((prev) => updateGroupLogicInTree(prev, groupId, logic));
+  };
+  const handleRemoveNode = (nodeId: string) => {
+    setFilters((prev) => removeNode(prev, nodeId));
   };
 
   const addCustomField = (label: string, type: CustomFieldType) => {
@@ -1052,7 +1147,10 @@ export function ContactsView({
       next.delete(id);
       return next;
     });
-    setFilters((prev) => prev.filter((f) => f.column !== id));
+    // Custom field deletion: drop any condition referencing the removed id.
+    // The recursive `removeNode` works fine since each condition uses its
+    // own node id, so we walk and rebuild the tree manually here.
+    setFilters((prev) => dropConditionsByColumn(prev, id));
     if (groupKey === id) setGroupKey(null);
     if (sortKey === id) setSortKey(null);
     persistCustomView(nextFields, nextOrder);
@@ -1090,7 +1188,7 @@ export function ContactsView({
     const cur = buildSegmentSnapshot(name ?? "");
     if (!saved) {
       return (
-        cur.filters.length > 0 ||
+        countConditions(cur.filters) > 0 ||
         cur.hiddenCols.length > 0 ||
         cur.groupKey !== null ||
         cur.sortKey !== null ||
@@ -1144,25 +1242,8 @@ export function ContactsView({
   const valueOf = (c: Contact, key: string): string =>
     contactColumnValue(c, key, fmtIsoDate);
 
-  const matchesFilter = (c: Contact, f: FilterCondition) => {
-    const raw = valueOf(c, f.column);
-    const field = raw.toLowerCase();
-    const v = f.value.trim().toLowerCase();
-    switch (f.op) {
-      case "לא ריק":
-        return raw.trim().length > 0;
-      case "שווה ל":
-        return field === v;
-      case "מתחיל ב":
-        return field.startsWith(v);
-      case "מכיל":
-      default:
-        return v === "" ? true : field.includes(v);
-    }
-  };
-
   const matchesAllFilters = (c: Contact): boolean =>
-    evaluateFilterChain(filters, (f) => matchesFilter(c, f));
+    evaluateFilterTree(filters, c, (item, col) => valueOf(item, col), "");
 
   const filtered = contacts
     .filter((c) => {
@@ -1339,29 +1420,37 @@ export function ContactsView({
             width={280}
           >
             <FilterChainPanel<string>
-              filters={filters}
-              columnOptions={[
-                ...CONTACT_CORE_COLUMNS.map((c) => ({
+              tree={filters}
+              columnDefs={[
+                ...CONTACT_CORE_COLUMNS.map<FilterColumnDef<string>>((c) => ({
                   value: c.key,
                   label: c.label,
+                  type: contactColumnType(c.key, customFields),
                 })),
-                ...CONTACT_FORM_FIELD_COLUMNS.map((c) => ({
-                  value: c.key,
-                  label: c.label,
-                })),
+                ...CONTACT_FORM_FIELD_COLUMNS.map<FilterColumnDef<string>>(
+                  (c) => ({
+                    value: c.key,
+                    label: c.label,
+                    type: contactColumnType(c.key, customFields),
+                  }),
+                ),
                 {
                   value: BIRTHDAY_COLUMN_KEY,
                   label: CONTACT_BIRTHDAY_COLUMN.label,
+                  type: "date",
                 },
-                ...customFields.map((cf) => ({
+                ...customFields.map<FilterColumnDef<string>>((cf) => ({
                   value: cf.id,
                   label: cf.label,
+                  type: contactColumnType(cf.id, customFields),
                 })),
               ]}
-              onAdd={addFilter}
-              onUpdate={updateFilter}
-              onRemove={removeFilter}
-              onClear={() => setFilters([])}
+              onAddCondition={handleAddCondition}
+              onAddGroup={handleAddGroup}
+              onUpdateCondition={handleUpdateCondition}
+              onUpdateGroupLogic={handleUpdateGroupLogic}
+              onRemoveNode={handleRemoveNode}
+              onClear={() => setFilters(emptyTree<string>())}
             />
           </ToolbarPopover>
 
@@ -1383,6 +1472,8 @@ export function ContactsView({
               value={sortKey}
               onChange={setSortKey}
               onClose={() => setOpenTool(null)}
+              direction={sortDir}
+              onDirectionChange={setSortDir}
             />
           </ToolbarPopover>
 
@@ -1578,10 +1669,10 @@ export function ContactsView({
 
       {/* Active filters bar — only when there are filter conditions. */}
       <ActiveFiltersBar<string>
-        filters={filters}
+        tree={filters}
         labelOf={(k) => labelOf(k)}
-        onRemove={removeFilter}
-        onClear={() => setFilters([])}
+        onRemove={handleRemoveNode}
+        onClear={() => setFilters(emptyTree<string>())}
         onSave={saveCurrentSegment}
         onSaveAs={saveAsNewSegment}
         saveDisabled={!isDirty}
@@ -1965,11 +2056,21 @@ export function ContactsView({
         <ContactDrawer
           contact={openContact}
           allContacts={contacts}
+          pipelines={pipelines}
           customFields={customFields}
           undoRef={undoRef}
           onSuccessToast={showToast}
           onErrorToast={setErrorToast}
           childrenRefreshKey={drawerChildrenRefresh}
+          onMentionContactClick={(id) => {
+            // Single-stack swap: replace the currently-open contact
+            // with the clicked one. Avoids stacking two contact drawers
+            // when the user mentions one contact from inside another.
+            const found = contacts.find((c) => c.id === id);
+            if (!found) return false;
+            setOpenContact(found);
+            return true;
+          }}
           onClose={() => setOpenContact(null)}
           onDelete={() => {
             deleteContactsById([openContact.id]);
@@ -3252,9 +3353,15 @@ function CustomFieldInput({
   );
 }
 
-function ContactDrawer({
+/** Exported so other views (PipelinesView, DocumentsView, TasksView)
+ *  can mount the same full contact drawer as an overlay on top of their
+ *  own page, instead of navigating to the contacts route. */
+export function ContactDrawer({
   contact,
   allContacts = [],
+  pipelines = [],
+  opportunities = [],
+  tasks = [],
   customFields = [],
   onClose,
   onDelete,
@@ -3264,9 +3371,13 @@ function ContactDrawer({
   onSuccessToast,
   onErrorToast,
   childrenRefreshKey,
+  onMentionContactClick,
 }: {
   contact: Contact;
   allContacts?: Contact[];
+  pipelines?: Pipeline[];
+  opportunities?: PipelineItem[];
+  tasks?: Task[];
   customFields?: CustomFieldDef[];
   onClose: () => void;
   onDelete: () => void;
@@ -3276,12 +3387,16 @@ function ContactDrawer({
   onSuccessToast: (message: string, undoable?: boolean) => void;
   onErrorToast: (message: string) => void;
   childrenRefreshKey: number;
+  onMentionContactClick?: (id: string) => boolean | void;
 }) {
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
   // Strip everything but digits/leading '+' so tel:/wa.me get clean values.
   const cleanPhone = contact.phone.replace(/[^0-9+]/g, "");
   const waPhone = contact.phone.replace(/[^0-9]/g, "");
+
+  // User-controlled drawer width. Resets to default per open by design.
+  const { width: drawerWidth, startResize } = useDrawerResize();
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -3305,8 +3420,10 @@ function ContactDrawer({
       <div
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="drawer-anim-left absolute left-0 top-0 flex h-full w-full max-w-[560px] flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+        style={{ width: drawerWidth }}
+        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
       >
+        <DrawerResizeHandle onPointerDown={startResize} />
         {/* Header */}
         <div className="shrink-0 bg-white px-5 pb-4 pt-5">
           <div className="flex items-start justify-between gap-3">
@@ -3460,15 +3577,16 @@ function ContactDrawer({
             customFields={customFields}
             onSave={onSave}
             onEdit={() => setEditing(true)}
-            mentionOptions={allContacts.map((c) => ({
-              id: c.id,
-              label: c.fullName,
-              kind: contactTypeLabel(c.type),
-            }))}
+            mentionOptions={buildMentionOptions({
+              contacts: allContacts,
+              opportunities,
+              tasks,
+            })}
             undoRef={undoRef}
             onSuccessToast={onSuccessToast}
             onErrorToast={onErrorToast}
             childrenRefreshKey={childrenRefreshKey}
+            onMentionContactClick={onMentionContactClick}
           />
 
         </div>

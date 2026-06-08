@@ -42,6 +42,17 @@ import {
   deleteTaskActivityAction,
 } from "@/app/dashboard/tasks/actions";
 import { ActivityComposer } from "@/components/dashboard/ActivityComposer";
+import { renderActivityBody } from "@/lib/render-mentions";
+// Aliased because this file has its own (copy-pasted from ContactsView)
+// local component called `ContactDrawer` which is actually the TASK
+// drawer. The real contact drawer needs a distinct name to avoid clash.
+import { ContactDrawer as ContactOverlayDrawer } from "@/components/dashboard/ContactsView";
+import {
+  updateContactAction,
+  deleteContactsAction,
+} from "@/app/dashboard/contacts/actions";
+import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
+import type { ContactInput as CrmContactInput } from "@/lib/db/contact-types";
 import {
   TaskDrawerEntityLink,
   DRAWER_COMM_BTN_CLS,
@@ -66,18 +77,25 @@ import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
-import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import {
-  FILTER_OPERATORS,
-  type FilterConditionBase,
-  type FilterLogic,
-  type FilterOp,
+  addConditionToGroup,
+  addGroupToGroup,
+  countConditions,
   computeAutofitWidth,
+  emptyTree,
   fmtDate,
   fmtDateTime,
   fmtDateWithTime,
   highlightMatch,
   normalizeFilters as normalizeFiltersShared,
+  removeNode,
+  updateCondition as updateConditionInTree,
+  updateGroupLogic as updateGroupLogicInTree,
+  type FilterColumnDef,
+  type FilterColumnType,
+  type FilterCondition as FilterConditionT,
+  type FilterTree,
 } from "@/lib/dashboard-utils";
 import {
   type CustomFieldDef,
@@ -85,11 +103,17 @@ import {
 } from "@/lib/contacts-view-prefs";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
 import {
+  buildMentionOptions,
   buildTaskMentionOptions,
   taskMatchesTextSearch,
   TASK_ASSIGNEE_OPTIONS,
 } from "@/lib/task-mentions";
+import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
 import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
+import {
+  DrawerResizeHandle,
+  useDrawerResize,
+} from "@/lib/use-drawer-resize";
 
 // Task types are imported from the data layer (@/lib/db/tasks) — single
 // source of truth shared with the server actions and Supabase row mapping.
@@ -121,11 +145,17 @@ const PRIORITY_CONFIG: Record<
   TaskPriority,
   { bg: string; fg: string; dot: string }
 > = {
+  קריטית: { bg: "#FEE2E2", fg: "#991B1B", dot: "#DC2626" },
   גבוהה: { bg: "#FFE4EC", fg: "#C81E4E", dot: "#F0357E" },
   בינונית: { bg: "#FFF0E0", fg: "#0F1115", dot: "#F59E0B" },
   נמוכה: { bg: "#EEF0FF", fg: "#475467", dot: "#8B9BFF" },
 };
-const PRIORITIES: TaskPriority[] = ["גבוהה", "בינונית", "נמוכה"];
+const PRIORITIES: TaskPriority[] = [
+  "קריטית",
+  "גבוהה",
+  "בינונית",
+  "נמוכה",
+];
 
 const TABS = ["הכל", "היום", "מחר", "השבוע", "באיחור"] as const;
 type Tab = (typeof TABS)[number];
@@ -144,7 +174,7 @@ type ColKey =
 const COLUMNS: { key: ColKey; label: string }[] = [
   { key: "title", label: "כותרת משימה" },
   { key: "description", label: "תיאור משימה" },
-  { key: "dueDate", label: "תאריך יעד" },
+  { key: "dueDate", label: "תאריך לביצוע" },
   { key: "reminderAt", label: "תזכורת" },
   { key: "createdAt", label: "תאריך יצירה" },
   { key: "status", label: "סטטוס משימה" },
@@ -257,11 +287,9 @@ function dueBucket(
   return null;
 }
 
-type FilterCondition = FilterConditionBase<ColKey>;
-
 type SavedSegment = {
   name: string;
-  filters: FilterCondition[];
+  filters: FilterTree<ColKey>;
   hiddenCols: string[];
   groupKey: string | null;
   sortKey: string | null;
@@ -269,8 +297,53 @@ type SavedSegment = {
   columnOrder: string[];
 };
 
-const normalizeFilters = (raw: unknown): FilterCondition[] =>
-  normalizeFiltersShared<ColKey>(raw, "title");
+const TASK_COLUMN_TYPES: Record<ColKey, FilterColumnType> = {
+  title: "text",
+  description: "text",
+  dueDate: "date",
+  reminderAt: "date",
+  createdAt: "date",
+  status: "dropdown",
+  priority: "dropdown",
+  assignee: "user",
+  linkedEntity: "text",
+};
+
+const taskColumnType = (
+  key: string,
+  customFields: CustomFieldDef[] = [],
+): FilterColumnType => {
+  const cf = customFields.find((f) => f.id === key);
+  if (cf) {
+    if (cf.type === "date") return "date";
+    if (cf.type === "number") return "number";
+    return "text";
+  }
+  return TASK_COLUMN_TYPES[key as ColKey] ?? "text";
+};
+
+const normalizeFilters = (
+  raw: unknown,
+  customFields: CustomFieldDef[] = [],
+): FilterTree<ColKey> => {
+  const types: Record<string, FilterColumnType> = { ...TASK_COLUMN_TYPES };
+  for (const cf of customFields) types[cf.id] = taskColumnType(cf.id, customFields);
+  return normalizeFiltersShared<ColKey>(raw, "title", types);
+};
+
+function dropConditionsByColumn(
+  tree: FilterTree<ColKey>,
+  column: string,
+): FilterTree<ColKey> {
+  type Node = import("@/lib/dashboard-utils").FilterNode<ColKey>;
+  const walk = (node: Node): Node | null => {
+    if (node.kind === "condition") return node.column === column ? null : node;
+    const kids = node.children.map(walk).filter((c): c is Node => c !== null);
+    return { ...node, children: kids };
+  };
+  const result = walk(tree);
+  return (result as FilterTree<ColKey>) ?? emptyTree<ColKey>();
+}
 
 type OpenTool = SharedOpenTool;
 
@@ -284,10 +357,16 @@ const SCROLL_THRESHOLD = 280;
 export function TasksView({
   initialTasks = [],
   linkableContacts = [],
+  pipelines = [],
+  opportunities = [],
   currentUser = "אני",
 }: {
   initialTasks?: Task[];
   linkableContacts?: CrmContact[];
+  /** Pipelines available for filter dropdowns + entity-link fields. */
+  pipelines?: Pipeline[];
+  /** Real PipelineItem rows surfaced as @-mention candidates. */
+  opportunities?: PipelineItem[];
   currentUser?: string;
 }) {
   // Local aliases let the rest of this file — copied verbatim from
@@ -425,7 +504,9 @@ export function TasksView({
       setSortDir("asc");
     }
   };
-  const [filters, setFilters] = React.useState<FilterCondition[]>([]);
+  const [filters, setFilters] = React.useState<FilterTree<ColKey>>(() =>
+    emptyTree<ColKey>(),
+  );
   const [columnOrder, setColumnOrder] =
     React.useState<string[]>(DEFAULT_COLUMN_ORDER);
   const [customFields, setCustomFields] = React.useState<CustomFieldDef[]>([]);
@@ -438,6 +519,25 @@ export function TasksView({
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
   const [openContact, setOpenContact] = React.useState<Contact | null>(null);
+  // Auto-open the task drawer when arriving via an @mention link from
+  // another view: the URL carries `?openTask=<id>`. We resolve the id
+  // against the current task list and open its drawer once. Subsequent
+  // changes to the list don't re-trigger.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("openTask");
+    if (!targetId) return;
+    const match = contacts.find((t) => t.id === targetId);
+    if (match) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setOpenContact(match);
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete("openTask");
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Which cell is being edited inline: { id: task id, col: column key }.
   const [editingCell, setEditingCell] = React.useState<{
     id: string;
@@ -705,7 +805,7 @@ export function TasksView({
   const buildEmptySegmentSnapshot = React.useCallback(
     (name: string): SavedSegment => ({
       name,
-      filters: [],
+      filters: emptyTree<ColKey>(),
       hiddenCols: [],
       groupKey: null,
       sortKey: null,
@@ -724,14 +824,14 @@ export function TasksView({
 
   const applySegmentState = React.useCallback((seg: SavedSegment | undefined) => {
     if (!seg) {
-      setFilters([]);
+      setFilters(emptyTree<ColKey>());
       setHiddenCols(new Set());
       setGroupKey(null);
       setSortKey(null);
       setSortDir("asc");
       return;
     }
-    setFilters(normalizeFilters(seg.filters));
+    setFilters(normalizeFilters(seg.filters, customFieldsRef.current));
     setHiddenCols(new Set(seg.hiddenCols ?? []));
     setGroupKey(seg.groupKey ?? null);
     setSortKey(seg.sortKey ?? null);
@@ -910,26 +1010,25 @@ export function TasksView({
       next.delete(id);
       return next;
     });
-    setFilters((prev) => prev.filter((f) => f.column !== id));
+    setFilters((prev) => dropConditionsByColumn(prev, id));
     if (groupKey === id) setGroupKey(null);
     if (sortKey === id) setSortKey(null);
     saveTaskCustomFields(nextFields);
   };
 
-  const addFilter = () => {
-    setFilters((prev) => [
-      ...prev,
-      {
-        // Not crypto.randomUUID() — that throws in non-secure contexts
-        // (HTTP over a LAN IP), which would silently abort this handler
-        // and the filter would never get added.
-        id: `f_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        column: "title",
-        op: "מכיל",
-        value: "",
-        logic: "AND",
-      },
-    ]);
+  const handleAddCondition = (groupId: string, column: ColKey) => {
+    setFilters((prev) =>
+      addConditionToGroup(prev, groupId, column, taskColumnType(column, customFields)),
+    );
+  };
+  const handleAddGroup = (groupId: string) => {
+    setFilters((prev) => addGroupToGroup(prev, groupId));
+  };
+  const handleUpdateGroupLogic = (groupId: string, logic: "AND" | "OR") => {
+    setFilters((prev) => updateGroupLogicInTree(prev, groupId, logic));
+  };
+  const handleRemoveNode = (nodeId: string) => {
+    setFilters((prev) => removeNode(prev, nodeId));
   };
 
   const [confirmBulkDelete, setConfirmBulkDelete] = React.useState(false);
@@ -967,7 +1066,7 @@ export function TasksView({
     if (!saved) {
       // No snapshot yet — dirty if any view state is non-default.
       return (
-        cur.filters.length > 0 ||
+        countConditions(cur.filters) > 0 ||
         cur.hiddenCols.length > 0 ||
         cur.groupKey !== null ||
         cur.sortKey !== null ||
@@ -997,14 +1096,11 @@ export function TasksView({
     persistSegmentsToStorage(segments, index, savedSegments);
   };
 
-  const updateFilter = (id: string, patch: Partial<FilterCondition>) => {
-    setFilters((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, ...patch } : f)),
-    );
-  };
-
-  const removeFilter = (id: string) => {
-    setFilters((prev) => prev.filter((f) => f.id !== id));
+  const handleUpdateCondition = (
+    conditionId: string,
+    patch: Partial<FilterConditionT<ColKey>>,
+  ) => {
+    setFilters((prev) => updateConditionInTree(prev, conditionId, patch));
   };
 
   const handleScroll = React.useCallback(() => {
@@ -1051,25 +1147,13 @@ export function TasksView({
     return String((c as Record<string, unknown>)[key] ?? "");
   };
 
-  const matchesFilter = (c: Contact, f: FilterCondition) => {
-    const raw = taskValueOf(c, f.column);
-    const field = raw.toLowerCase();
-    const v = f.value.trim().toLowerCase();
-    switch (f.op) {
-      case "לא ריק":
-        return raw.trim().length > 0;
-      case "שווה ל":
-        return field === v;
-      case "מתחיל ב":
-        return field.startsWith(v);
-      case "מכיל":
-      default:
-        return v === "" ? true : field.includes(v);
-    }
-  };
-
   const matchesAllFilters = (c: Contact): boolean =>
-    evaluateFilterChain(filters, (f) => matchesFilter(c, f));
+    evaluateFilterTree(
+      filters,
+      c,
+      (item, col) => taskValueOf(item, col),
+      currentUser,
+    );
 
   const filtered = contacts
     .filter((c) => {
@@ -1259,21 +1343,37 @@ export function TasksView({
             width={280}
           >
             <FilterChainPanel<ColKey>
-              filters={filters}
-              columnOptions={[
-                ...COLUMNS.map((c) => ({
-                  value: c.key as string,
+              tree={filters}
+              currentUserName={currentUser}
+              columnDefs={[
+                ...COLUMNS.map<FilterColumnDef<ColKey>>((c) => ({
+                  value: c.key,
                   label: c.label,
+                  type: taskColumnType(c.key, customFields),
+                  options:
+                    c.key === "status"
+                      ? STATUS_MENU.map((o) => ({
+                          value: o.value,
+                          label: o.label,
+                        }))
+                      : c.key === "priority"
+                        ? PRIORITIES.map((p) => ({ value: p, label: p }))
+                        : undefined,
                 })),
-                ...customFields.map((cf) => ({
-                  value: cf.id,
+                ...customFields.map<FilterColumnDef<ColKey>>((cf) => ({
+                  value: cf.id as ColKey,
                   label: cf.label,
+                  type: taskColumnType(cf.id, customFields),
                 })),
               ]}
-              onAdd={addFilter}
-              onUpdate={updateFilter}
-              onRemove={removeFilter}
-              onClear={() => setFilters([])}
+              onAddCondition={(gid, col) =>
+                handleAddCondition(gid, col as ColKey)
+              }
+              onAddGroup={handleAddGroup}
+              onUpdateCondition={handleUpdateCondition}
+              onUpdateGroupLogic={handleUpdateGroupLogic}
+              onRemoveNode={handleRemoveNode}
+              onClear={() => setFilters(emptyTree<ColKey>())}
             />
           </ToolbarPopover>
 
@@ -1295,6 +1395,8 @@ export function TasksView({
               value={sortKey}
               onChange={(k) => setSortKey(k as typeof sortKey)}
               onClose={() => setOpenTool(null)}
+              direction={sortDir}
+              onDirectionChange={setSortDir}
             />
           </ToolbarPopover>
 
@@ -1453,10 +1555,10 @@ export function TasksView({
 
       {/* Active filters bar — only when there are filter conditions. */}
       <ActiveFiltersBar<ColKey>
-        filters={filters}
+        tree={filters}
         labelOf={(k) => labelOf(k as string)}
-        onRemove={removeFilter}
-        onClear={() => setFilters([])}
+        onRemove={handleRemoveNode}
+        onClear={() => setFilters(emptyTree<ColKey>())}
         onSave={saveCurrentSegment}
         onSaveAs={saveAsNewSegment}
         saveDisabled={!isDirty}
@@ -1879,6 +1981,8 @@ export function TasksView({
           contact={openContact}
           linkableContacts={linkableContacts}
           allTasks={contacts}
+          pipelines={pipelines}
+          opportunities={opportunities}
           currentUser={currentUser}
           undoRef={undoRef}
           onSuccessToast={showToast}
@@ -2368,7 +2472,7 @@ export function TaskFormDialog({
               />
             </NTField>
 
-            <NTField label="תאריך יעד">
+            <NTField label="תאריך לביצוע">
               <button
                 ref={dateTriggerRef}
                 type="button"
@@ -2691,6 +2795,8 @@ function ContactDrawer({
   contact: task,
   linkableContacts = [],
   allTasks = [],
+  pipelines = [],
+  opportunities = [],
   currentUser = "אני",
   undoRef,
   onSuccessToast,
@@ -2701,6 +2807,8 @@ function ContactDrawer({
   contact: Contact;
   linkableContacts?: CrmContact[];
   allTasks?: Task[];
+  pipelines?: Pipeline[];
+  opportunities?: PipelineItem[];
   currentUser?: string;
   undoRef: React.MutableRefObject<(() => void) | null>;
   onSuccessToast: (msg: string, undoable?: boolean) => void;
@@ -2712,11 +2820,65 @@ function ContactDrawer({
   const [acts, setActs] = React.useState<TaskActivity[] | null>(null);
   const [draft, setDraft] = React.useState("");
   const [actAt, setActAt] = React.useState(() => new Date().toISOString());
+  // User-controlled drawer width (resets to default per open).
+  const { width: drawerWidth, startResize } = useDrawerResize();
   const [editingActId, setEditingActId] = React.useState<string | null>(null);
   const [confirmDeleteActId, setConfirmDeleteActId] = React.useState<
     string | null
   >(null);
   const [actErr, setActErr] = React.useState<string | null>(null);
+  // Ref to the activity list's scroll container. After adding a new
+  // entry we reset to top so the newest item (the list is newest-first)
+  // is immediately visible.
+  const activityListRef = React.useRef<HTMLDivElement | null>(null);
+  // Activity & documentation collapsed by default — see spec. Expanding
+  // grows the card to 60vh with internal scroll; details remain visible
+  // above and reachable via the outer drawer scroll.
+  const [actExpanded, setActExpanded] = React.useState(false);
+  // Clicked @-mention contact opens here as an overlay so the user stays
+  // on the tasks page instead of navigating to /dashboard/contacts.
+  const [openLinkedContact, setOpenLinkedContact] =
+    React.useState<CrmContact | null>(null);
+  const contactUndoRef = React.useRef<(() => void) | null>(null);
+  const handleContactSave = (patch: Partial<CrmContactInput>) => {
+    if (!openLinkedContact) return;
+    const id = openLinkedContact.id;
+    void updateContactAction(id, patch).then((res) => {
+      if (res.error) {
+        onSuccessToast(res.error);
+        return;
+      }
+      if (res.data) setOpenLinkedContact(res.data);
+    });
+  };
+  const handleContactDelete = () => {
+    if (!openLinkedContact) return;
+    const id = openLinkedContact.id;
+    void deleteContactsAction([id]).then((res) => {
+      if (res.error) {
+        onSuccessToast(res.error);
+        return;
+      }
+      setOpenLinkedContact(null);
+      onSuccessToast("איש הקשר נמחק");
+    });
+  };
+  const handleContactUpload = async (
+    contactId: string,
+    files: File[],
+  ): Promise<boolean> => {
+    let allOk = true;
+    for (const f of files) {
+      const fd = new FormData();
+      fd.set("file", f);
+      const r = await uploadContactDocumentAction(contactId, fd);
+      if (r.error) {
+        onSuccessToast(r.error);
+        allOk = false;
+      }
+    }
+    return allOk;
+  };
   const pendingActivityDeleteRef = React.useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
@@ -2769,8 +2931,22 @@ function ContactDrawer({
   };
 
   const mentionOptions = React.useMemo(
-    () => buildTaskMentionOptions(linkableContacts, allTasks),
-    [linkableContacts, allTasks],
+    () => {
+      // Prefer real PipelineItem rows when we have them (they carry real
+      // ids so the renderer can route clicks to
+      // /dashboard/pipeline?openItem=<id>). Fall back to the task-derived
+      // synthetic entries when no opportunity list is in scope. Either
+      // path includes tasks themselves so a task can @-mention another.
+      if (opportunities.length > 0) {
+        return buildMentionOptions({
+          contacts: linkableContacts,
+          opportunities,
+          tasks: allTasks,
+        });
+      }
+      return buildTaskMentionOptions(linkableContacts, allTasks);
+    },
+    [linkableContacts, allTasks, opportunities],
   );
 
   const linkedContact = React.useMemo(
@@ -2842,6 +3018,7 @@ function ContactDrawer({
       }
       setActs((p) => [r.data!, ...(p ?? [])]);
       setActAt(new Date().toISOString());
+      if (activityListRef.current) activityListRef.current.scrollTop = 0;
     });
   };
   const restoreActivity = React.useCallback((activity: TaskActivity) => {
@@ -2925,8 +3102,10 @@ function ContactDrawer({
         <div
           dir="rtl"
           onClick={(e) => e.stopPropagation()}
-          className="drawer-anim-left absolute left-0 top-0 flex h-full w-full max-w-[640px] flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+          style={{ width: drawerWidth }}
+          className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
         >
+          <DrawerResizeHandle onPointerDown={startResize} />
           {/* Header */}
           <div className="shrink-0 bg-white px-5 pb-4 pt-5">
             <div className="flex items-start justify-between gap-3">
@@ -3049,9 +3228,12 @@ function ContactDrawer({
             </div>
           </div>
 
-          {/* Body — fixed frame; only the activity feed inside scrolls. */}
-          <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4">
-            <div className="shrink-0 space-y-4">
+          {/* Body — single outer scroll. Details flow naturally; the
+              activity card at the bottom is collapsible (default closed),
+              so when it's open it caps at 60vh and scrolls internally
+              without shoving the task details off-screen. */}
+          <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+            <div className="space-y-4">
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-2 text-[15px] font-bold text-[var(--color-fg)]">
@@ -3104,7 +3286,7 @@ function ContactDrawer({
               <div className="mt-5 grid grid-cols-2 gap-x-10 gap-y-7 border-t border-[var(--color-border-soft)] pt-5">
                 <TaskDrawerMeta
                   icon={<ClockGlyph />}
-                  label="דדליין"
+                  label="תאריך לביצוע"
                   value={
                     <button
                       ref={dueTriggerRef}
@@ -3328,23 +3510,43 @@ function ContactDrawer({
 
             </div>
 
-            {/* Activity log — scrolls internally; the card frame stays fixed. */}
-            <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-              <div className="flex shrink-0 items-center justify-start gap-2.5 px-4 pb-3 pt-4">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
-                  <ChatGlyph />
-                </span>
-                <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
-                  תיעוד ופעילויות
-                </h3>
-                {(acts?.length ?? 0) > 0 && (
-                  <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[12px] font-bold text-[var(--color-fg-muted)]">
-                    {acts?.length}
+            {/* Collapsible activity & documentation. Default closed. */}
+            <div
+              className={[
+                "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
+                actExpanded ? "flex max-h-[60vh] flex-col" : "",
+              ].join(" ")}
+            >
+              <button
+                type="button"
+                onClick={() => setActExpanded((v) => !v)}
+                aria-expanded={actExpanded}
+                className="flex w-full shrink-0 items-center justify-between gap-2.5 px-4 py-3 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
+                    <ChatGlyph />
                   </span>
-                )}
-              </div>
+                  <span className="flex items-center gap-2">
+                    <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+                      תיעוד ופעילויות
+                    </h3>
+                    {(acts?.length ?? 0) > 0 && (
+                      <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                        {acts?.length}
+                      </span>
+                    )}
+                  </span>
+                </span>
+                <ActivityChevronGlyph open={actExpanded} />
+              </button>
 
-              <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 pb-2">
+              {actExpanded && (
+              <>
+              <div
+                ref={activityListRef}
+                className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 pb-2"
+              >
               {actErr && (
                 <p className="mb-3 rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
                   {actErr}
@@ -3401,7 +3603,16 @@ function ContactDrawer({
                             </span>
                           </div>
                           <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-                            {a.body}
+                            {renderActivityBody(a.body, mentionOptions, {
+                              onContactClick: (id) => {
+                                const found = linkableContacts.find(
+                                  (c) => c.id === id,
+                                );
+                                if (!found) return false;
+                                setOpenLinkedContact(found);
+                                return true;
+                              },
+                            })}
                           </p>
                           <div
                             dir="ltr"
@@ -3453,16 +3664,43 @@ function ContactDrawer({
                   occurredAt={actAt}
                   onOccurredAtChange={setActAt}
                   mentionOptions={mentionOptions}
+                  mentionHandlers={{
+                    onContactClick: (id) => {
+                      const found = linkableContacts.find((c) => c.id === id);
+                      if (!found) return false;
+                      setOpenLinkedContact(found);
+                      return true;
+                    },
+                  }}
                   onAttach={attachFiles}
                   onSubmit={addActivity}
                   submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
                 />
               </div>
+              </>
+              )}
             </div>
           </div>
         </div>
       </div>
 
+      {/* Linked-contact overlay opened when a contact @-mention in the
+          activity feed is clicked. Stays mounted on top of the task
+          drawer so the user keeps their place. */}
+      {openLinkedContact && (
+        <ContactOverlayDrawer
+          contact={openLinkedContact}
+          allContacts={linkableContacts}
+          onClose={() => setOpenLinkedContact(null)}
+          onDelete={handleContactDelete}
+          onSave={handleContactSave}
+          onUploadFiles={handleContactUpload}
+          undoRef={contactUndoRef}
+          onSuccessToast={(msg: string) => onSuccessToast(msg)}
+          onErrorToast={(msg: string) => onSuccessToast(msg)}
+          childrenRefreshKey={0}
+        />
+      )}
     </>
   );
 }
@@ -3645,6 +3883,28 @@ function GearGlyph() {
     >
       <circle cx="12" cy="12" r="3" />
       <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+    </svg>
+  );
+}
+
+function ActivityChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={[
+        "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+        open ? "rotate-180" : "",
+      ].join(" ")}
+    >
+      <path d="m6 9 6 6 6-6" />
     </svg>
   );
 }
@@ -4895,7 +5155,7 @@ function WhatsappGlyph({ circle = false }: { circle?: boolean }) {
   );
 }
 
-function ConfirmDeleteDialog({
+export function ConfirmDeleteDialog({
   title,
   message,
   onCancel,

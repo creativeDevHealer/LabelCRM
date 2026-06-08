@@ -6,10 +6,17 @@ import {
   ActivityComposer,
   type MentionOption,
 } from "@/components/dashboard/ActivityComposer";
+import { renderActivityBody } from "@/lib/render-mentions";
 import type { Contact, ContactInput } from "@/lib/db/contact-types";
 import type { TaskInput } from "@/lib/db/task-types";
 import type { CustomFieldDef } from "@/lib/contacts-view-prefs";
-import { ContactDetailsForm } from "@/components/dashboard/ContactDetailsForm";
+import {
+  ContactAddressForm,
+  ContactBankDetailsForm,
+  ContactCustomFieldsForm,
+  ContactMarketingForm,
+  MainContactDetailsForm,
+} from "@/components/dashboard/ContactDetailsForm";
 import type {
   ContactActivity,
   ContactChildren,
@@ -24,9 +31,23 @@ import {
   updateContactActivityAction,
   deleteContactActivityAction,
   uploadContactDocumentAction,
+  deleteContactProcessRowAction,
+  deleteContactMeetingRowAction,
+  deleteContactLinkedProcessRowAction,
+  deleteContactDocumentRowAction,
 } from "@/app/dashboard/contacts/children-actions";
-import { createTaskAction } from "@/app/dashboard/tasks/actions";
+import {
+  createTaskAction,
+  updateTaskAction,
+} from "@/app/dashboard/tasks/actions";
 import { TaskFormDialog } from "@/components/dashboard/TasksView";
+
+/** Compact byte-count formatter: 1024 → "1 KB", 1500000 → "1.4 MB". */
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function fmtDateTime(iso: string): string {
   const d = new Date(iso);
@@ -41,6 +62,7 @@ function DrawerSection({
   icon,
   iconBg,
   defaultOpen = false,
+  alwaysOpen = false,
   emptyCta,
   children,
 }: {
@@ -49,28 +71,61 @@ function DrawerSection({
   icon: React.ReactNode;
   iconBg: string;
   defaultOpen?: boolean;
+  /** Hides the collapse chevron and pins the section open. Used by
+   *  "Main Details" which the spec says must always be visible. */
+  alwaysOpen?: boolean;
+  /** "+ Label" pill rendered next to the chevron. Same styled pill is
+   *  used regardless of whether the section is empty or not — the user
+   *  always has the same affordance to add a new item. */
   emptyCta?: { label: string; onClick: () => void };
   children: React.ReactNode;
 }) {
-  const [open, setOpen] = React.useState(defaultOpen);
-  const isEmpty = count === 0;
+  const [open, setOpen] = React.useState(alwaysOpen || defaultOpen);
+  const isOpen = alwaysOpen || open;
 
-  const toggle = () => setOpen((o) => !o);
+  const toggle = () => {
+    if (alwaysOpen) return;
+    setOpen((o) => !o);
+  };
+
+  // The whole header row is the toggle target. Implemented as a div with
+  // role="button" rather than a real <button> because the row contains
+  // its own clickable children (icon, "+ add" pill, chevron); nesting
+  // <button>s is invalid HTML. Children that have their own action
+  // stopPropagation so they don't ALSO fire the toggle.
+  const headerProps = alwaysOpen
+    ? {}
+    : {
+        role: "button" as const,
+        tabIndex: 0,
+        "aria-expanded": isOpen,
+        onClick: toggle,
+        onKeyDown: (e: React.KeyboardEvent) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            toggle();
+          }
+        },
+      };
 
   return (
     <div className="overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-      <div className="flex w-full items-center justify-between gap-3 px-4 py-3.5">
+      <div
+        {...headerProps}
+        className={[
+          "flex w-full select-none items-center justify-between gap-3 px-4 py-3.5 transition-colors",
+          alwaysOpen ? "" : "cursor-pointer hover:bg-[var(--color-bg-soft)]",
+        ].join(" ")}
+      >
         {/* RTL start: icon + title + count */}
         <div className="flex min-w-0 items-center gap-2.5 text-right">
-          <button
-            type="button"
-            onClick={toggle}
-            aria-label={title}
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-[var(--color-primary-strong)] transition-colors hover:opacity-90"
+          <span
+            aria-hidden="true"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-[var(--color-primary-strong)]"
             style={{ backgroundColor: iconBg }}
           >
             {icon}
-          </button>
+          </span>
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[15px] font-bold text-[var(--color-fg)]">
               {title}
@@ -83,31 +138,34 @@ function DrawerSection({
           </div>
         </div>
 
-        {/* RTL end: empty CTA + chevron */}
+        {/* RTL end: add pill + chevron */}
         <div className="flex shrink-0 items-center gap-2">
-          {isEmpty && emptyCta && (
+          {emptyCta && (
             <button
               type="button"
-              onClick={() => {
+              onClick={(e) => {
+                // Don't let the click bubble up and toggle the section.
+                e.stopPropagation();
                 setOpen(true);
                 emptyCta.onClick();
               }}
-              className="text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:underline"
+              className="inline-flex items-center gap-1 rounded-full bg-[var(--color-primary-bg)] px-2.5 py-1 text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary)] hover:text-white"
             >
-              + {emptyCta.label}
+              <span aria-hidden="true">+</span>
+              <span>{emptyCta.label}</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={toggle}
-            aria-label={open ? "סגור" : "פתח"}
-            className="grid h-7 w-7 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
-          >
-            <ChevronGlyph open={open} />
-          </button>
+          {!alwaysOpen && (
+            <span
+              aria-hidden="true"
+              className="grid h-7 w-7 place-items-center rounded-lg text-[var(--color-fg-muted)]"
+            >
+              <ChevronGlyph open={open} />
+            </span>
+          )}
         </div>
       </div>
-      {open && (
+      {isOpen && (
         <div className="border-t border-[var(--color-border-soft)] px-4 pb-4 pt-3">
           {children}
         </div>
@@ -116,15 +174,54 @@ function DrawerSection({
   );
 }
 
+/**
+ * Single item card used by every section inside the contact drawer
+ * (Tasks / Processes / Quotes / Documents / Meetings). Same surface, same
+ * action affordances — making the section list look uniform regardless of
+ * what kind of entity sits inside it.
+ *
+ * When `onClick` is provided the card renders as a role="button" div with
+ * Enter/Space keyboard activation. A real `<button>` isn't used because
+ * EntityCard renders its own settings + chevron buttons inside; nesting
+ * <button>s is invalid HTML.
+ */
 function EntityCard({
   title,
   subtitle,
+  onClick,
+  onUnlink,
 }: {
   title: string;
   subtitle?: string;
+  onClick?: () => void;
+  /** Called when the user clicks the inline-end unlink button. The card
+   *  is expected to vanish from the section after a successful unlink —
+   *  the caller handles the refetch / optimistic remove. When omitted
+   *  the button is hidden (since there's nothing to unlink from). */
+  onUnlink?: () => void;
 }) {
+  const interactive = !!onClick;
+  const baseCls =
+    "flex items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-3";
+  const interactiveCls = interactive
+    ? "cursor-pointer transition-colors hover:bg-[var(--color-bg-soft)]"
+    : "";
+  const handleKey = (e: React.KeyboardEvent) => {
+    if (!onClick) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick();
+    }
+  };
+
   return (
-    <div className="flex items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-3">
+    <div
+      role={interactive ? "button" : undefined}
+      tabIndex={interactive ? 0 : undefined}
+      onClick={onClick}
+      onKeyDown={interactive ? handleKey : undefined}
+      className={`${baseCls} ${interactiveCls}`}
+    >
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-right">
         <span className="truncate text-[14px] font-bold text-[var(--color-primary-strong)]">
           {title}
@@ -136,13 +233,21 @@ function EntityCard({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1.5 text-[var(--color-fg-subtle)]">
-        <button
-          type="button"
-          aria-label="הגדרות"
-          className="grid h-7 w-7 place-items-center rounded-lg transition-colors hover:bg-[var(--color-bg-soft)]"
-        >
-          <GearGlyph />
-        </button>
+        {onUnlink && (
+          <button
+            type="button"
+            aria-label="נתק קישור"
+            onClick={(e) => {
+              // Stop propagation so the card-level onClick (open detail)
+              // doesn't fire alongside the detach action.
+              e.stopPropagation();
+              onUnlink();
+            }}
+            className="grid h-7 w-7 place-items-center rounded-lg transition-colors hover:bg-[#FFE0E2] hover:text-[#FF2056]"
+          >
+            <UnlinkGlyph />
+          </button>
+        )}
         <span className="grid h-7 w-7 place-items-center">
           <ChevronGlyph open={false} />
         </span>
@@ -151,24 +256,26 @@ function EntityCard({
   );
 }
 
-function LinkedProcessChip({ name }: { name: string }) {
+function LinkedProcessChip({
+  name,
+  onUnlink,
+}: {
+  name: string;
+  onUnlink?: () => void;
+}) {
   return (
     <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-3 py-1.5 text-[12px] font-medium text-[var(--color-fg)]">
       {name}
-      <button
-        type="button"
-        aria-label="ערוך"
-        className="text-[var(--color-fg-subtle)] hover:text-[var(--color-fg)]"
-      >
-        <PencilTinyGlyph />
-      </button>
-      <button
-        type="button"
-        aria-label="מחק"
-        className="text-[var(--color-fg-subtle)] hover:text-[#FF2056]"
-      >
-        <TrashTinyGlyph />
-      </button>
+      {onUnlink && (
+        <button
+          type="button"
+          aria-label="נתק קישור"
+          onClick={onUnlink}
+          className="text-[var(--color-fg-subtle)] hover:text-[#FF2056]"
+        >
+          <UnlinkGlyph />
+        </button>
+      )}
     </span>
   );
 }
@@ -183,6 +290,11 @@ type Props = {
   onSuccessToast: (message: string, undoable?: boolean) => void;
   onErrorToast: (message: string) => void;
   childrenRefreshKey?: number;
+  /** Called when a contact @-mention in the activity feed is clicked.
+   *  Receives the mentioned contact's id. Returning `true` cancels the
+   *  default navigation so the parent can swap the open contact in
+   *  place (single-stack behavior). */
+  onMentionContactClick?: (id: string) => boolean | void;
 };
 
 export function ContactDrawerPanel({
@@ -195,6 +307,7 @@ export function ContactDrawerPanel({
   onSuccessToast,
   onErrorToast,
   childrenRefreshKey = 0,
+  onMentionContactClick,
 }: Props) {
   const [data, setData] = React.useState<ContactChildren | null>(null);
   const [loadErr, setLoadErr] = React.useState<string | null>(null);
@@ -207,6 +320,19 @@ export function ContactDrawerPanel({
   const [promptValue, setPromptValue] = React.useState("");
   const [promptSubtitle, setPromptSubtitle] = React.useState("");
   const [actDraft, setActDraft] = React.useState("");
+  // Activity & documentation section starts collapsed by design. The user
+  // expands it on demand; the rest of the contact details remain fully
+  // visible while it's closed, and when opened the list scrolls inside
+  // its own bounded area (max-h-[60vh]) so the details above aren't
+  // shoved off-screen.
+  const [actExpanded, setActExpanded] = React.useState(false);
+  // Ref to the scrollable activity list inside the activity card. After
+  // adding/updating an entry we reset scroll to the top so the newest
+  // entry (the list is sorted newest-first) is immediately visible.
+  const activityListRef = React.useRef<HTMLDivElement | null>(null);
+  const resetActivityScroll = () => {
+    if (activityListRef.current) activityListRef.current.scrollTop = 0;
+  };
   const [actAt, setActAt] = React.useState(() => new Date().toISOString());
   const [editingActId, setEditingActId] = React.useState<string | null>(null);
   const [confirmDeleteActId, setConfirmDeleteActId] = React.useState<
@@ -316,55 +442,119 @@ export function ContactDrawerPanel({
   }, []);
 
   const uploadFiles = async (files: FileList | File[]) => {
+    let anyError = false;
     for (const f of Array.from(files)) {
       const fd = new FormData();
       fd.set("file", f);
       const r = await uploadContactDocumentAction(contact.id, fd);
-      if (r.error) setLoadErr(r.error);
-      else if (r.data) appendDocument(r.data);
+      if (r.error) {
+        setLoadErr(r.error);
+        anyError = true;
+      } else if (r.data) {
+        appendDocument(r.data);
+      }
     }
-    reload();
+    // Only refetch if something went wrong — successful uploads are already
+    // reflected via the optimistic `appendDocument` patches above. Skipping
+    // the reload keeps scroll position and avoids the flash of stale data.
+    if (anyError) reload();
   };
 
   const submitPrompt = async () => {
     const v = promptValue.trim();
     if (!v || !prompt) return;
+    const kind = prompt;
+    const detail = promptSubtitle;
     setPrompt(null);
     setPromptValue("");
     setPromptSubtitle("");
-    if (prompt === "process") {
-      const r = await createContactProcessAction(contact.id, v, promptSubtitle);
-      if (r.error) setLoadErr(r.error);
-    } else if (prompt === "meeting") {
-      const r = await createContactMeetingAction(contact.id, v, promptSubtitle);
-      if (r.error) setLoadErr(r.error);
+    if (kind === "process") {
+      const r = await createContactProcessAction(contact.id, v, detail);
+      if (r.error) {
+        setLoadErr(r.error);
+        reload();
+        return;
+      }
+      const created = r.data;
+      if (created) {
+        setData((prev) => {
+          const base: ContactChildren = prev ?? {
+            tasks: [],
+            processes: [],
+            linkedProcesses: [],
+            documents: [],
+            activities: [],
+            meetings: [],
+          };
+          return { ...base, processes: [created, ...base.processes] };
+        });
+      }
+    } else if (kind === "meeting") {
+      const r = await createContactMeetingAction(contact.id, v, detail);
+      if (r.error) {
+        setLoadErr(r.error);
+        reload();
+        return;
+      }
+      const created = r.data;
+      if (created) {
+        setData((prev) => {
+          const base: ContactChildren = prev ?? {
+            tasks: [],
+            processes: [],
+            linkedProcesses: [],
+            documents: [],
+            activities: [],
+            meetings: [],
+          };
+          return { ...base, meetings: [created, ...base.meetings] };
+        });
+      }
     }
-    reload();
   };
 
   const submitNewTask = async (input: TaskInput) => {
     setTaskDialogOpen(false);
     const r = await createTaskAction(input);
-    if (r.error) setLoadErr(r.error);
-    else {
-      onSuccessToast("הפעולה בוצעה בהצלחה");
-      reload();
+    if (r.error) {
+      setLoadErr(r.error);
+      return;
     }
+    onSuccessToast("הפעולה בוצעה בהצלחה");
+    // Created task lives in the global tasks domain; the contact-children
+    // view derives its task list from a server-side join, so we still need
+    // to refetch to surface the new row here.
+    reload();
   };
 
   const addActivity = async () => {
     const body = actDraft.trim();
     if (!body) return;
     if (editingActId) {
-      const r = await updateContactActivityAction(editingActId, {
+      const editingId = editingActId;
+      const r = await updateContactActivityAction(editingId, {
         body,
         occurredAt: actAt,
       });
-      if (r.error) setLoadErr(r.error);
-      else {
-        setEditingActId(null);
-        setActDraft("");
+      if (r.error) {
+        setLoadErr(r.error);
         reload();
+        return;
+      }
+      setEditingActId(null);
+      setActDraft("");
+      const updated = r.data;
+      if (updated) {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                activities: prev.activities.map((a) =>
+                  a.id === editingId ? updated : a,
+                ),
+              }
+            : prev,
+        );
       }
       return;
     }
@@ -375,11 +565,32 @@ export function ContactDrawerPanel({
       "מנהל צוות",
       actAt,
     );
-    if (r.error) setLoadErr(r.error);
-    else {
-      setActDraft("");
-      setActAt(new Date().toISOString());
+    if (r.error) {
+      setLoadErr(r.error);
       reload();
+      return;
+    }
+    setActDraft("");
+    setActAt(new Date().toISOString());
+    const created = r.data;
+    if (created) {
+      setData((prev) => {
+        const base: ContactChildren = prev ?? {
+          tasks: [],
+          processes: [],
+          linkedProcesses: [],
+          documents: [],
+          activities: [],
+          meetings: [],
+        };
+        const activities = [created, ...base.activities].sort(
+          (a, b) =>
+            new Date(b.occurredAt).getTime() -
+            new Date(a.occurredAt).getTime(),
+        );
+        return { ...base, activities };
+      });
+      resetActivityScroll();
     }
   };
 
@@ -388,10 +599,29 @@ export function ContactDrawerPanel({
       ? contact.linkedProcesses.split(",").map((s) => s.trim()).filter(Boolean)
       : [];
 
-  const linkedNames = [
-    ...(data?.linkedProcesses.map((p) => p.name) ?? []),
-    ...linkedFromContact,
-  ].filter((v, i, a) => a.indexOf(v) === i);
+  // Build a unified linked-processes list that carries enough info to
+  // distinguish row-based entries (have an id; unlink = delete row) from
+  // contact-string entries (no id; unlink = rewrite contact.linkedProcesses
+  // minus this name). De-duped by name so a single name appearing in both
+  // sources doesn't render twice.
+  type LinkedEntry =
+    | { kind: "row"; id: string; name: string }
+    | { kind: "string"; name: string };
+  const linkedEntries: LinkedEntry[] = (() => {
+    const seen = new Set<string>();
+    const out: LinkedEntry[] = [];
+    for (const p of data?.linkedProcesses ?? []) {
+      if (seen.has(p.name)) continue;
+      seen.add(p.name);
+      out.push({ kind: "row", id: p.id, name: p.name });
+    }
+    for (const n of linkedFromContact) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+      out.push({ kind: "string", name: n });
+    }
+    return out;
+  })();
 
   const documents = data?.documents ?? [];
   const fileCount = documents.length;
@@ -406,14 +636,23 @@ export function ContactDrawerPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {/* Upper sections — scroll within a capped area so the activity feed
-          below always keeps its own room. */}
-      <div className="scrollbar-modern max-h-[42%] shrink-0 space-y-3 overflow-y-auto pe-1">
+      {/* Single outer scroll container — details flow naturally with the
+          collapsible activity card at the bottom. When activity is
+          collapsed the details get the whole drawer; when expanded the
+          card caps at 60vh and scrolls internally so details above stay
+          reachable by scrolling the outer container. */}
+      <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pe-1">
+      <div className="space-y-3">
       {loadErr && (
         <p className="rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px]">{loadErr}</p>
       )}
 
-      {/* Quick actions */}
+      {/* Quick actions — each opens the corresponding module's FULL
+          creation flow (not a simplified one). The opportunity / document
+          buttons navigate to their module's page with `?new=1&contactId=`
+          so the receiving view auto-opens its real new-X dialog with the
+          current contact pre-selected. Add Task opens the same
+          TaskFormDialog used by the tasks module, inline. */}
       <div className="grid grid-cols-4 gap-2">
         {[
           {
@@ -422,19 +661,28 @@ export function ContactDrawerPanel({
             action: () => setTaskDialogOpen(true),
           },
           {
-            label: "הוסף תהליך",
+            label: "הוסף הזדמנות",
             icon: <LayersIcon size={18} />,
-            action: () => setPrompt("process"),
+            action: () =>
+              window.location.assign(
+                `/dashboard/pipeline?new=1&contactId=${encodeURIComponent(contact.id)}`,
+              ),
           },
           {
             label: "תאום פגישה",
             icon: <CalGlyph />,
-            action: () => setPrompt("meeting"),
+            action: () =>
+              window.location.assign(
+                `/dashboard/calendar?new=1&linkedContactName=${encodeURIComponent(contact.fullName)}`,
+              ),
           },
           {
             label: "הפק מסמך",
             icon: <FileTextGlyph />,
-            action: onEdit,
+            action: () =>
+              window.location.assign(
+                `/dashboard/documents?new=1&contactId=${encodeURIComponent(contact.id)}`,
+              ),
           },
         ].map((a) => (
           <button
@@ -453,33 +701,54 @@ export function ContactDrawerPanel({
         ))}
       </div>
 
-      {/* Details — every contact field, editable inline */}
+      {/* Main details — always expanded per spec. No collapse chevron. */}
       <DrawerSection
-        title="פרטים"
-        icon={
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="4" width="18" height="16" rx="2" />
-            <path d="M7 9h6M7 13h10M7 17h4" />
-          </svg>
-        }
+        title="פרטים עיקריים"
+        icon={<DetailsGlyph />}
         iconBg="#E8F0FF"
-        defaultOpen
+        alwaysOpen
       >
-        <ContactDetailsForm
+        <MainContactDetailsForm contact={contact} onSave={onSave} />
+      </DrawerSection>
+
+      {/* Custom fields — birthday counted as a custom field. */}
+      <DrawerSection
+        title="שדות מותאמים אישית"
+        icon={<DetailsGlyph />}
+        iconBg="#FFF4D6"
+      >
+        <ContactCustomFieldsForm
           contact={contact}
           customFields={customFields}
           onSave={onSave}
         />
+      </DrawerSection>
+
+      {/* Address */}
+      <DrawerSection
+        title="כתובת"
+        icon={<MapPinGlyph />}
+        iconBg="#FEE4E2"
+      >
+        <ContactAddressForm contact={contact} onSave={onSave} />
+      </DrawerSection>
+
+      {/* Bank details */}
+      <DrawerSection
+        title="פרטי חשבון בנק"
+        icon={<BankGlyph />}
+        iconBg="#D1FADF"
+      >
+        <ContactBankDetailsForm contact={contact} onSave={onSave} />
+      </DrawerSection>
+
+      {/* Marketing (UTM) */}
+      <DrawerSection
+        title="שיווק (UTM)"
+        icon={<MegaphoneGlyph />}
+        iconBg="#FDE2F3"
+      >
+        <ContactMarketingForm contact={contact} onSave={onSave} />
       </DrawerSection>
 
       {/* Tasks */}
@@ -488,11 +757,46 @@ export function ContactDrawerPanel({
         count={counts.tasks}
         icon={<CheckIcon size={16} />}
         iconBg="#DEF56A"
-        emptyCta={{ label: "משימה ראשונה", onClick: () => setTaskDialogOpen(true) }}
+        emptyCta={{
+          label: "הוסף משימה",
+          onClick: () => setTaskDialogOpen(true),
+        }}
       >
         <div className="space-y-2">
           {data?.tasks.map((t) => (
-            <EntityCard key={t.id} title={t.title} subtitle={t.subtitle} />
+            <EntityCard
+              key={t.id}
+              title={t.title}
+              subtitle={t.subtitle}
+              onClick={() =>
+                window.location.assign(
+                  `/dashboard/tasks?openTask=${encodeURIComponent(t.id)}`,
+                )
+              }
+              onUnlink={() => {
+                // Optimistically drop the card and detach the task from
+                // the contact in the global tasks table. The drawer's
+                // existing reload() refetches after the action settles
+                // so any error rolls back to the server's truth.
+                setData((prev) =>
+                  prev
+                    ? { ...prev, tasks: prev.tasks.filter((x) => x.id !== t.id) }
+                    : prev,
+                );
+                void updateTaskAction(t.id, {
+                  linkedContactId: null,
+                  linkedEntity: "",
+                  linkedEntityType: "",
+                }).then((res) => {
+                  if (res.error) {
+                    setLoadErr(res.error);
+                    reload();
+                    return;
+                  }
+                  onSuccessToast("המשימה נותקה מאיש הקשר", true);
+                });
+              }}
+            />
           ))}
           {counts.tasks === 0 && (
             <EmptyDashedCta
@@ -510,7 +814,7 @@ export function ContactDrawerPanel({
         icon={<LayersIcon size={16} />}
         iconBg="#E8E8FF"
         emptyCta={{
-          label: "תהליך ראשון",
+          label: "הוסף תהליך",
           onClick: () => setPrompt("process"),
         }}
       >
@@ -522,7 +826,31 @@ export function ContactDrawerPanel({
             />
           ) : (
             data?.processes.map((p) => (
-              <EntityCard key={p.id} title={p.title} subtitle={p.subtitle} />
+              <EntityCard
+                key={p.id}
+                title={p.title}
+                subtitle={p.subtitle}
+                onUnlink={() => {
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          processes: prev.processes.filter(
+                            (x) => x.id !== p.id,
+                          ),
+                        }
+                      : prev,
+                  );
+                  void deleteContactProcessRowAction(p.id).then((res) => {
+                    if (res.error) {
+                      setLoadErr(res.error);
+                      reload();
+                      return;
+                    }
+                    onSuccessToast("התהליך נותק מאיש הקשר", true);
+                  });
+                }}
+              />
             ))
           )}
 
@@ -539,10 +867,46 @@ export function ContactDrawerPanel({
                 + הוספה
               </button>
             </div>
-            {linkedNames.length > 0 ? (
+            {linkedEntries.length > 0 ? (
               <div className="flex flex-wrap gap-2">
-                {linkedNames.map((name) => (
-                  <LinkedProcessChip key={name} name={name} />
+                {linkedEntries.map((entry) => (
+                  <LinkedProcessChip
+                    key={`${entry.kind}-${entry.name}`}
+                    name={entry.name}
+                    onUnlink={() => {
+                      if (entry.kind === "row") {
+                        // DB-backed link: optimistically remove + delete row.
+                        setData((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                linkedProcesses: prev.linkedProcesses.filter(
+                                  (x) => x.id !== entry.id,
+                                ),
+                              }
+                            : prev,
+                        );
+                        void deleteContactLinkedProcessRowAction(
+                          entry.id,
+                        ).then((res) => {
+                          if (res.error) {
+                            setLoadErr(res.error);
+                            reload();
+                            return;
+                          }
+                          onSuccessToast("התהליך נותק מאיש הקשר", true);
+                        });
+                      } else {
+                        // String-based link: rewrite contact.linkedProcesses
+                        // without this name and save back.
+                        const next = linkedFromContact
+                          .filter((n) => n !== entry.name)
+                          .join(", ");
+                        onSave({ linkedProcesses: next });
+                        onSuccessToast("התהליך נותק מאיש הקשר", true);
+                      }
+                    }}
+                  />
                 ))}
               </div>
             ) : (
@@ -575,22 +939,58 @@ export function ContactDrawerPanel({
         icon={<PaperclipGlyph />}
         iconBg="#F3F4F6"
         emptyCta={{
-          label: "קובץ ראשון",
+          label: "הוסף קובץ",
           onClick: () => fileRef.current?.click(),
         }}
       >
         <div className="space-y-3">
-          {documents.map((d) => (
-            <div
-              key={d.id}
-              className="flex items-center gap-2 rounded-xl border border-[var(--color-border-soft)] px-3 py-2.5 text-[13px]"
-            >
-              <FileTextGlyph />
-              <span className="flex-1 truncate text-right font-medium">
-                {d.fileName || d.filePath.split("/").pop() || "קובץ"}
-              </span>
-            </div>
-          ))}
+          {documents.map((d) => {
+            // Subtitle: size + created date, mirroring the "meta-line"
+            // pattern used by all other section item cards. Each piece is
+            // independently optional so a doc with no recorded size or
+            // date still renders cleanly.
+            const meta: string[] = [];
+            if (d.sizeBytes > 0) meta.push(formatFileSize(d.sizeBytes));
+            if (d.createdAt) {
+              const dt = new Date(d.createdAt);
+              if (!Number.isNaN(dt.getTime())) {
+                meta.push(
+                  `${String(dt.getDate()).padStart(2, "0")}/${String(
+                    dt.getMonth() + 1,
+                  ).padStart(2, "0")}/${dt.getFullYear()}`,
+                );
+              }
+            }
+            return (
+              <EntityCard
+                key={d.id}
+                title={
+                  d.fileName || d.filePath.split("/").pop() || "קובץ"
+                }
+                subtitle={meta.join(" · ")}
+                onUnlink={() => {
+                  setData((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          documents: prev.documents.filter(
+                            (x) => x.id !== d.id,
+                          ),
+                        }
+                      : prev,
+                  );
+                  void deleteContactDocumentRowAction(d.id).then((res) => {
+                    if (res.error) {
+                      setLoadErr(res.error);
+                      reload();
+                      return;
+                    }
+                    onSuccessToast("המסמך נותק מאיש הקשר", true);
+                  });
+                }}
+              />
+            );
+          })}
 
           {fileCount === 0 ? (
             <div
@@ -661,10 +1061,36 @@ export function ContactDrawerPanel({
         count={counts.meetings}
         icon={<CalGlyph />}
         iconBg="#D4F5E9"
+        emptyCta={{
+          label: "תיאום פגישה",
+          onClick: () => setPrompt("meeting"),
+        }}
       >
         <div className="space-y-2">
           {data?.meetings.map((m) => (
-            <EntityCard key={m.id} title={m.title} subtitle={m.detail} />
+            <EntityCard
+              key={m.id}
+              title={m.title}
+              subtitle={m.detail}
+              onUnlink={() => {
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        meetings: prev.meetings.filter((x) => x.id !== m.id),
+                      }
+                    : prev,
+                );
+                void deleteContactMeetingRowAction(m.id).then((res) => {
+                  if (res.error) {
+                    setLoadErr(res.error);
+                    reload();
+                    return;
+                  }
+                  onSuccessToast("הפגישה נותקה מאיש הקשר", true);
+                });
+              }}
+            />
           ))}
           {counts.meetings === 0 && (
             <EmptyDashedCta
@@ -676,18 +1102,45 @@ export function ContactDrawerPanel({
       </DrawerSection>
       </div>
 
-      {/* Activity feed — scrolls internally; the card frame stays fixed. */}
-      <div className="flex min-h-0 flex-1 flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-        <div className="flex w-full shrink-0 items-center justify-start gap-2.5 px-4 pb-3 pt-4">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
-            <ChatGlyph />
+      {/* Collapsible activity & documentation. Default collapsed; the
+          card grows in place when the user expands it but is capped to
+          ~60vh so the contact details above remain visible. */}
+      <div
+        className={[
+          "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
+          actExpanded ? "flex max-h-[60vh] flex-col" : "",
+        ].join(" ")}
+      >
+        <button
+          type="button"
+          onClick={() => setActExpanded((v) => !v)}
+          aria-expanded={actExpanded}
+          className="flex w-full shrink-0 items-center justify-between gap-2.5 px-4 py-3 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+        >
+          <span className="flex items-center gap-2.5">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
+              <ChatGlyph />
+            </span>
+            <span className="flex items-center gap-2">
+              <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+                תיעוד ופעילויות
+              </h3>
+              {(data?.activities.length ?? 0) > 0 && (
+                <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                  {data?.activities.length}
+                </span>
+              )}
+            </span>
           </span>
-          <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
-            תיעוד ופעילויות
-          </h3>
-        </div>
+          <ChevronToggleGlyph open={actExpanded} />
+        </button>
 
-        <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4">
+        {actExpanded && (
+        <>
+        <div
+          ref={activityListRef}
+          className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4"
+        >
         {(data?.activities.length ?? 0) > 0 && (
           <div className="relative space-y-4 pb-2">
             <div
@@ -720,7 +1173,17 @@ export function ContactDrawerPanel({
                     </span>
                   </div>
                   <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-                    {a.body}
+                    {renderActivityBody(a.body, mentionOptions, {
+                      onContactClick: (id) => {
+                        // Same-page swap: clicking a contact mention
+                        // replaces the currently-open contact with the
+                        // mentioned one, instead of opening a stacked
+                        // overlay. Parent (ContactsView) drives the
+                        // swap via setOpenContact.
+                        if (!onMentionContactClick) return false;
+                        return onMentionContactClick(id) ?? false;
+                      },
+                    })}
                   </p>
                   <div
                     dir="ltr"
@@ -771,11 +1234,20 @@ export function ContactDrawerPanel({
             occurredAt={actAt}
             onOccurredAtChange={setActAt}
             mentionOptions={mentionOptions}
+            mentionHandlers={{
+              onContactClick: (id) => {
+                if (!onMentionContactClick) return false;
+                return onMentionContactClick(id) ?? false;
+              },
+            }}
             onSubmit={() => void addActivity()}
             submitLabel={editingActId ? "שמירת עריכה" : "הוספת תיעוד"}
             onAttach={(files) => void uploadFiles(files)}
           />
         </div>
+        </>
+        )}
+      </div>
       </div>
 
       {prompt && (
@@ -941,6 +1413,30 @@ function GearGlyph() {
   );
 }
 
+function UnlinkGlyph() {
+  // Lucide "unlink-2" — two facing chain halves with a clear gap. The
+  // two short ticks at the inside ends visually communicate "detached"
+  // more strongly than a single curve.
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+    >
+      <path d="M15 7h2a5 5 0 0 1 0 10h-2" />
+      <path d="M9 17H7A5 5 0 0 1 7 7h2" />
+      <line x1="8" y1="12" x2="9.5" y2="12" />
+      <line x1="14.5" y1="12" x2="16" y2="12" />
+    </svg>
+  );
+}
+
 function PencilTinyGlyph() {
   return (
     <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
@@ -992,6 +1488,44 @@ function PaperclipGlyph() {
   );
 }
 
+function DetailsGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M7 9h6M7 13h10M7 17h4" />
+    </svg>
+  );
+}
+
+function MapPinGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z" />
+      <circle cx="12" cy="10" r="3" />
+    </svg>
+  );
+}
+
+function BankGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 21h18" />
+      <path d="M3 10h18" />
+      <path d="m12 3 9 5H3z" />
+      <path d="M6 14v4M10 14v4M14 14v4M18 14v4" />
+    </svg>
+  );
+}
+
+function MegaphoneGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 11v3a2 2 0 0 0 2 2h2l5 4V5l-5 4H5a2 2 0 0 0-2 2z" />
+      <path d="M16 8a4 4 0 0 1 0 8" />
+    </svg>
+  );
+}
+
 function UploadCloudGlyph() {
   return (
     <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-[var(--color-fg-subtle)]" aria-hidden>
@@ -1006,6 +1540,28 @@ function ChatGlyph({ small = false }: { small?: boolean }) {
   return (
     <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
       <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function ChevronToggleGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={[
+        "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+        open ? "rotate-180" : "",
+      ].join(" ")}
+    >
+      <path d="m6 9 6 6 6-6" />
     </svg>
   );
 }

@@ -32,9 +32,29 @@ const EMPTY_LINK: EntityLinkValue = {
   linkedEntity: "",
 };
 
-function contactSubtitle(c: Contact): string {
+// Compact two-line subtitle for the search list: company on top (if set),
+// phone + email beneath. Phone and email each render on their own line so
+// long values don't get truncated together.
+function ContactSubtitle({ c }: { c: Contact }) {
   const phone = c.phone?.trim();
-  return phone ? `${c.company} • ${phone}` : c.company;
+  const email = c.email?.trim();
+  const company = c.company?.trim();
+  if (!company && !phone && !email) return null;
+  return (
+    <span className="mt-0.5 block text-[12px] text-[#8E9AAF]">
+      {company && <span className="block truncate">{company}</span>}
+      {phone && (
+        <span dir="ltr" className="block truncate text-right">
+          {phone}
+        </span>
+      )}
+      {email && (
+        <span dir="ltr" className="block truncate text-right">
+          {email}
+        </span>
+      )}
+    </span>
+  );
 }
 
 function avatarInitials(name: string): string {
@@ -177,9 +197,7 @@ function SearchHitRow({
             <span className="block truncate text-[14px] font-bold text-[var(--color-fg)]">
               {c.fullName}
             </span>
-            <span className="mt-0.5 block truncate text-[12px] text-[#8E9AAF]">
-              {contactSubtitle(c)}
-            </span>
+            <ContactSubtitle c={c} />
           </span>
         </button>
       </li>

@@ -1,6 +1,10 @@
 export type SegmentViewState = {
   name: string;
-  filters: unknown[];
+  // Filters used to be a flat array of conditions. New views persist a
+  // tree (FilterGroup) under the same field name; `unknown` keeps the
+  // storage layer agnostic to the per-view shape and the consumer view
+  // runs it through `normalizeFilters` which accepts either shape.
+  filters: unknown;
   hiddenCols: string[];
   groupKey: string | null;
   sortKey: string | null;

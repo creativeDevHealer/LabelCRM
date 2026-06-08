@@ -54,12 +54,14 @@ type ItemRow = {
   contact_phone: string;
   contact_email: string;
   source: string;
+  assignee_id: string | null;
   assignee: string;
   priority: PipelineItemPriority;
   value_amount: number | null;
   deadline: string | null;
   follow_up_at: string | null;
   reminder_at: string | null;
+  last_stage_change_at: string;
   last_status_change_at: string;
   position: number;
   custom_fields: Record<string, DynamicFieldValue> | null;
@@ -80,7 +82,7 @@ type AttachmentRow = {
 const PIPELINE_SELECT =
   "id, name, description, stages, statuses, field_defs, position, created_at";
 const ITEM_SELECT =
-  "id, pipeline_id, title, description, stage_key, status_key, contact_id, contact_name, contact_phone, contact_email, source, assignee, priority, value_amount, deadline, follow_up_at, reminder_at, last_status_change_at, position, custom_fields, created_by, created_at";
+  "id, pipeline_id, title, description, stage_key, status_key, contact_id, contact_name, contact_phone, contact_email, source, assignee_id, assignee, priority, value_amount, deadline, follow_up_at, reminder_at, last_stage_change_at, last_status_change_at, position, custom_fields, created_by, created_at";
 
 function rowToPipeline(r: PipelineRow): Pipeline {
   return {
@@ -108,12 +110,14 @@ function rowToItem(r: ItemRow): PipelineItem {
     contactPhone: r.contact_phone,
     contactEmail: r.contact_email,
     source: r.source,
+    assigneeId: r.assignee_id,
     assignee: r.assignee,
     priority: r.priority,
     valueAmount: r.value_amount,
     deadline: r.deadline,
     followUpAt: r.follow_up_at,
     reminderAt: r.reminder_at,
+    lastStageChangeAt: r.last_stage_change_at,
     lastStatusChangeAt: r.last_status_change_at,
     position: r.position,
     customFields: r.custom_fields ?? {},
@@ -280,6 +284,7 @@ export async function createPipelineItem(
       contact_phone: input.contactPhone ?? "",
       contact_email: input.contactEmail ?? "",
       source: input.source ?? "",
+      assignee_id: input.assigneeId ?? null,
       assignee: input.assignee ?? "",
       priority: input.priority ?? "בינונית",
       value_amount: input.valueAmount ?? null,
@@ -312,6 +317,7 @@ export async function updatePipelineItem(
   if (patch.contactPhone !== undefined) row.contact_phone = patch.contactPhone;
   if (patch.contactEmail !== undefined) row.contact_email = patch.contactEmail;
   if (patch.source !== undefined) row.source = patch.source;
+  if (patch.assigneeId !== undefined) row.assignee_id = patch.assigneeId;
   if (patch.assignee !== undefined) row.assignee = patch.assignee;
   if (patch.priority !== undefined) row.priority = patch.priority;
   if (patch.valueAmount !== undefined) row.value_amount = patch.valueAmount;

@@ -1,7 +1,7 @@
 /** Client-safe task types (no server imports). */
 
 export type TaskStatus = "פתוח" | "בתהליך" | "הושלם" | "בוטל";
-export type TaskPriority = "גבוהה" | "בינונית" | "נמוכה";
+export type TaskPriority = "קריטית" | "גבוהה" | "בינונית" | "נמוכה";
 export type LinkedEntityType = "" | "contact" | "pipeline";
 
 /** User-defined custom-column value (mirrors the contacts custom fields). */

@@ -17,6 +17,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { LayersIcon, SearchIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 import type { Contact } from "@/lib/db/contact-types";
+import type { Task } from "@/lib/db/task-types";
 import {
   type DynamicFieldDef,
   type DynamicFieldType,
@@ -44,7 +45,9 @@ import {
   stageColor,
   statusLabel,
 } from "@/lib/db/pipeline-types";
-import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
+import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
+import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import {
   InlineEditCell,
   type EditKind,
@@ -57,21 +60,55 @@ import {
   SortGlyph,
 } from "@/components/dashboard/Toolbar";
 import {
+  addConditionToGroup,
+  addGroupToGroup,
+  countConditions,
   computeAutofitWidth,
+  emptyTree,
   fmtDate,
   fmtDateWithTime,
+  normalizeFilters as normalizeFiltersShared,
+  removeNode,
+  updateCondition as updateConditionInTree,
+  updateGroupLogic as updateGroupLogicInTree,
+  type FilterColumnDef,
+  type FilterColumnType,
+  type FilterCondition as FilterConditionT,
+  type FilterTree,
 } from "@/lib/dashboard-utils";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
 
-const FILTER_OPERATORS = ["מכיל", "שווה ל", "מתחיל ב", "לא ריק"] as const;
-type FilterOp = (typeof FILTER_OPERATORS)[number];
-type FilterLogic = "AND" | "OR";
-type FilterCondition = {
-  id: string;
-  column: PipelineColKey;
-  op: FilterOp;
-  value: string;
-  logic: FilterLogic;
+const PIPELINE_COLUMN_TYPES: Record<string, FilterColumnType> = {
+  title: "text",
+  stage: "dropdown",
+  status: "dropdown",
+  contact: "text",
+  assignee: "user",
+  value: "number",
+  priority: "dropdown",
+  source: "text",
+  deadline: "date",
+  followUpAt: "date",
+  reminderAt: "date",
+  lastStatusChangeAt: "date",
+  description: "text",
+  createdAt: "date",
+};
+
+const pipelineColumnType = (
+  key: string,
+  pipeline: Pipeline | null,
+): FilterColumnType => {
+  if (key.startsWith("dyn:")) {
+    const dk = key.slice(4);
+    const def = pipeline?.fieldDefs.find((f) => f.key === dk);
+    if (!def) return "text";
+    if (def.type === "date") return "date";
+    if (def.type === "number" || def.type === "currency") return "number";
+    if (def.type === "dropdown" || def.type === "multi") return "dropdown";
+    return "text";
+  }
+  return PIPELINE_COLUMN_TYPES[key] ?? "text";
 };
 const DEFAULT_COLUMN_ORDER: PipelineColKey[] = PIPELINE_COLUMNS.map(
   (c) => c.key,
@@ -87,6 +124,7 @@ import {
   updatePipelineItemAction,
 } from "@/app/dashboard/pipeline/actions";
 import { PipelineItemDrawer } from "@/components/dashboard/PipelineItemDrawer";
+import { buildMentionOptions } from "@/lib/task-mentions";
 import { NewPipelineItemDialog } from "@/components/dashboard/NewPipelineItemDialog";
 import { PipelineConfigDialog } from "@/components/dashboard/PipelineConfigDialog";
 
@@ -110,6 +148,7 @@ const COLUMN_ORDER_STORAGE_KEY = "labelcrm-pipeline-column-order";
 const FILTERS_STORAGE_KEY = "labelcrm-pipeline-filters";
 const SORT_STORAGE_KEY = "labelcrm-pipeline-sort";
 const GROUP_STORAGE_KEY = "labelcrm-pipeline-group";
+const HIDDEN_STAGES_STORAGE_KEY = "labelcrm-pipeline-hidden-stages";
 const SEGMENT_STATES_STORAGE_KEY = "labelcrm-pipeline-segment-states";
 const COLWIDTHS_STORAGE_KEY = "labelcrm-pipeline-col-widths";
 const WRAP_STORAGE_KEY = "labelcrm-pipeline-wrap-text";
@@ -286,7 +325,12 @@ function buildPipelineItemPatch(
       return { valueAmount: n };
     }
     case "assignee":
-      return { assignee: raw.trim() };
+      // Free-text inline-edit cannot pick a real contact — when the user
+      // types into this column, also drop any previously linked assigneeId
+      // so the row doesn't keep a stale FK that disagrees with the visible
+      // name. To re-link, open the drawer / new-opportunity dialog and use
+      // the contact picker there.
+      return { assigneeId: null, assignee: raw.trim() };
     case "source":
       return { source: raw.trim() };
     case "priority":
@@ -307,8 +351,10 @@ function buildPipelineItemPatch(
 
 /** Per-segment view state: what "Save" persists and "switch" restores. */
 type SegmentState = {
-  filters: FilterCondition[];
-  sortKey: PipelineSortKey | "none";
+  filters: FilterTree<PipelineColKey>;
+  // sortKey is widened to string so header-cycle selections (any
+  // PipelineColKey) round-trip through segment save / restore.
+  sortKey: string;
   sortDir: SortDirection;
   groupKey: PipelineGroupKey;
   hiddenCols: string[];
@@ -351,11 +397,14 @@ export function PipelinesView({
   initialPipelines = [],
   initialItems = [],
   linkableContacts = [],
+  tasks = [],
   currentUser = "אני",
 }: {
   initialPipelines?: Pipeline[];
   initialItems?: PipelineItem[];
   linkableContacts?: Contact[];
+  /** Real Task rows surfaced as @-mention candidates. */
+  tasks?: Task[];
   currentUser?: string;
 }) {
   const [pipelines, setPipelines] =
@@ -369,8 +418,47 @@ export function PipelinesView({
   const [query, setQuery] = React.useState("");
   const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
   const [openItem, setOpenItem] = React.useState<PipelineItem | null>(null);
+  // Auto-open the item drawer when arriving via an `@mention` link from
+  // another view (URL carries `?openItem=<id>`). Strip the param after
+  // applying so a refresh doesn't keep re-opening.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("openItem");
+    if (!targetId) return;
+    const match = items.find((i) => i.id === targetId);
+    if (match) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setOpenItem(match);
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete("openItem");
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [newItemOpen, setNewItemOpen] = React.useState(false);
   const [newItemStage, setNewItemStage] = React.useState<string | undefined>();
+  // Pre-selected contact for the new-opportunity dialog. Set by the
+  // `?new=1&contactId=<id>` URL param coming from a Contact drawer's
+  // "Add Opportunity" quick action.
+  const [newItemContactId, setNewItemContactId] = React.useState<string | undefined>();
+  // Auto-open the new-opportunity dialog when arriving from a Contact
+  // drawer's quick action. Reads ?new=1 (+ optional contactId) once and
+  // strips the params so refreshes don't keep re-opening the dialog.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") !== "1") return;
+    const cid = params.get("contactId") ?? undefined;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (cid) setNewItemContactId(cid);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNewItemOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("new");
+    url.searchParams.delete("contactId");
+    window.history.replaceState({}, "", url.toString());
+  }, []);
   const [pipelinePickerOpen, setPipelinePickerOpen] = React.useState(false);
   const [pipelineConfigPipeline, setPipelineConfigPipeline] =
     React.useState<Pipeline | null>(null);
@@ -388,13 +476,26 @@ export function PipelinesView({
   const [columnOrder, setColumnOrder] =
     React.useState<PipelineColKey[]>(DEFAULT_COLUMN_ORDER);
   // Multi-condition filter chain — opened via "סינון נתונים".
-  const [filters, setFilters] = React.useState<FilterCondition[]>([]);
-  const [sortKey, setSortKey] = React.useState<PipelineSortKey | "none">("none");
+  const [filters, setFilters] = React.useState<FilterTree<PipelineColKey>>(() =>
+    emptyTree<PipelineColKey>(),
+  );
+  // `sortKey` accepts any PipelineColKey *or* one of the typed PipelineSortKey
+  // values *or* "none". The toolbar "sort by" menu only emits the typed keys
+  // (PIPELINE_SORT_KEYS); the table header cycle below can pick any column.
+  // The comparator handles both paths — typed comparators for the known six,
+  // generic text comparison via pipelineColumnValue for everything else.
+  const [sortKey, setSortKey] = React.useState<string>("none");
   const [sortDir, setSortDir] = React.useState<SortDirection>("desc");
   const [groupKey, setGroupKey] = React.useState<PipelineGroupKey>("none");
+  // Per-pipeline set of stage keys the user has hidden in kanban view.
+  // Persisted to localStorage so the column visibility sticks across
+  // reloads. Empty set = all stages visible (default).
+  const [hiddenStages, setHiddenStages] = React.useState<Set<string>>(
+    new Set(),
+  );
   // Which toolbar popover is open (mutually-exclusive).
   const [openTool, setOpenTool] = React.useState<
-    "filter" | "columns" | "sort" | "group" | null
+    "filter" | "columns" | "sort" | "group" | "stages" | null
   >(null);
 
   // Bottom segment tabs (mirror of Tasks/Contacts/Documents). Each segment is
@@ -493,8 +594,18 @@ export function PipelinesView({
       }
       const filtersRaw = localStorage.getItem(FILTERS_STORAGE_KEY);
       if (filtersRaw) {
-        const parsed = JSON.parse(filtersRaw);
-        if (Array.isArray(parsed)) setFilters(parsed as FilterCondition[]);
+        try {
+          const parsed = JSON.parse(filtersRaw);
+          setFilters(
+            normalizeFiltersShared<PipelineColKey>(
+              parsed,
+              "title",
+              PIPELINE_COLUMN_TYPES,
+            ),
+          );
+        } catch {
+          /* corrupt persisted filters — ignore */
+        }
       }
       const sortRaw = localStorage.getItem(SORT_STORAGE_KEY);
       if (sortRaw) {
@@ -503,7 +614,7 @@ export function PipelinesView({
             key?: string;
             dir?: string;
           };
-          if (parsed.key) setSortKey(parsed.key as PipelineSortKey | "none");
+          if (parsed.key) setSortKey(parsed.key);
           if (parsed.dir === "asc" || parsed.dir === "desc")
             setSortDir(parsed.dir);
         } catch {
@@ -512,6 +623,15 @@ export function PipelinesView({
       }
       const groupRaw = localStorage.getItem(GROUP_STORAGE_KEY);
       if (groupRaw) setGroupKey(groupRaw as PipelineGroupKey);
+      const hiddenStagesRaw = localStorage.getItem(HIDDEN_STAGES_STORAGE_KEY);
+      if (hiddenStagesRaw) {
+        try {
+          const parsed = JSON.parse(hiddenStagesRaw) as string[];
+          if (Array.isArray(parsed)) setHiddenStages(new Set(parsed));
+        } catch {
+          /* ignore */
+        }
+      }
       const segRaw = localStorage.getItem(SEGMENTS_STORAGE_KEY);
       if (segRaw) {
         const parsed = JSON.parse(segRaw) as {
@@ -576,7 +696,7 @@ export function PipelinesView({
     }
   };
 
-  const persistFilters = (next: FilterCondition[]) => {
+  const persistFilters = (next: FilterTree<PipelineColKey>) => {
     try {
       localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(next));
     } catch {
@@ -584,10 +704,7 @@ export function PipelinesView({
     }
   };
 
-  const persistSort = (
-    nextKey: PipelineSortKey | "none",
-    nextDir: SortDirection,
-  ) => {
+  const persistSort = (nextKey: string, nextDir: SortDirection) => {
     try {
       localStorage.setItem(
         SORT_STORAGE_KEY,
@@ -667,11 +784,24 @@ export function PipelinesView({
     }
   };
 
-  const setSort = (key: PipelineSortKey | "none", dir?: SortDirection) => {
+  const setSort = (key: string, dir?: SortDirection) => {
     const nextDir = dir ?? sortDir;
     setSortKey(key);
     if (dir) setSortDir(dir);
     persistSort(key, nextDir);
+  };
+
+  // Header click cycle: unsorted → asc on the new column → desc → unsorted.
+  // Matches the contacts/tasks/documents behaviour so the four modules feel
+  // identical when a user clicks a column header.
+  const cycleSortByCol = (key: string) => {
+    if (sortKey !== key) {
+      setSort(key, "asc");
+    } else if (sortDir === "asc") {
+      setSort(key, "desc");
+    } else {
+      setSort("none", "asc");
+    }
   };
 
   const setGroup = (key: PipelineGroupKey) => {
@@ -679,39 +809,76 @@ export function PipelinesView({
     persistGroup(key);
   };
 
-  const addFilter = () =>
+  /* ---------------- Kanban stage visibility ---------------- */
+  const persistHiddenStages = (next: Set<string>) => {
+    try {
+      localStorage.setItem(
+        HIDDEN_STAGES_STORAGE_KEY,
+        JSON.stringify(Array.from(next)),
+      );
+    } catch {
+      /* ignore quota / private mode */
+    }
+  };
+
+  const toggleStageHidden = (stageKey: string) => {
+    setHiddenStages((prev) => {
+      const next = new Set(prev);
+      if (next.has(stageKey)) next.delete(stageKey);
+      else next.add(stageKey);
+      persistHiddenStages(next);
+      return next;
+    });
+  };
+
+  const showAllStages = () => {
+    const empty = new Set<string>();
+    setHiddenStages(empty);
+    persistHiddenStages(empty);
+  };
+
+  const handleAddCondition = (groupId: string, column: PipelineColKey) =>
     setFilters((prev) => {
-      const next: FilterCondition[] = [
-        ...prev,
-        {
-          id: `f_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-          column: "title",
-          op: "מכיל",
-          value: "",
-          logic: "AND",
-        },
-      ];
+      const next = addConditionToGroup(
+        prev,
+        groupId,
+        column,
+        pipelineColumnType(column, activePipeline),
+      );
       persistFilters(next);
       return next;
     });
-
-  const updateFilter = (id: string, patch: Partial<FilterCondition>) =>
+  const handleAddGroup = (groupId: string) =>
     setFilters((prev) => {
-      const next = prev.map((f) => (f.id === id ? { ...f, ...patch } : f));
+      const next = addGroupToGroup(prev, groupId);
       persistFilters(next);
       return next;
     });
-
-  const removeFilter = (id: string) =>
+  const handleUpdateCondition = (
+    conditionId: string,
+    patch: Partial<FilterConditionT<PipelineColKey>>,
+  ) =>
     setFilters((prev) => {
-      const next = prev.filter((f) => f.id !== id);
+      const next = updateConditionInTree(prev, conditionId, patch);
       persistFilters(next);
       return next;
     });
-
+  const handleUpdateGroupLogic = (groupId: string, logic: "AND" | "OR") =>
+    setFilters((prev) => {
+      const next = updateGroupLogicInTree(prev, groupId, logic);
+      persistFilters(next);
+      return next;
+    });
+  const handleRemoveNode = (nodeId: string) =>
+    setFilters((prev) => {
+      const next = removeNode(prev, nodeId);
+      persistFilters(next);
+      return next;
+    });
   const clearFilters = () => {
-    setFilters([]);
-    persistFilters([]);
+    const next = emptyTree<PipelineColKey>();
+    setFilters(next);
+    persistFilters(next);
   };
 
   const toggleColumn = (key: string) =>
@@ -767,8 +934,13 @@ export function PipelinesView({
   };
 
   const applySegmentState = (state: SegmentState) => {
-    setFilters(state.filters);
-    persistFilters(state.filters);
+    const normalised = normalizeFiltersShared<PipelineColKey>(
+      state.filters,
+      "title",
+      PIPELINE_COLUMN_TYPES,
+    );
+    setFilters(normalised);
+    persistFilters(normalised);
     setSortKey(state.sortKey);
     setSortDir(state.sortDir);
     persistSort(state.sortKey, state.sortDir);
@@ -1030,16 +1202,15 @@ export function PipelinesView({
     if (activeTab !== "all") {
       rows = rows.filter((it) => followUpBucket(it) === activeTab);
     }
-    if (filters.length > 0) {
+    if (countConditions(filters) > 0) {
       rows = rows.filter((it) =>
-        evaluateFilterChain(filters, (f) => {
-          const v = pipelineColumnValue(it, f.column, activePipeline, fmtDate).toLowerCase();
-          const needle = (f.value ?? "").toLowerCase();
-          if (f.op === "לא ריק") return v.trim().length > 0;
-          if (f.op === "שווה ל") return v === needle;
-          if (f.op === "מתחיל ב") return v.startsWith(needle);
-          return v.includes(needle);
-        }),
+        evaluateFilterTree(
+          filters,
+          it,
+          (item, col) =>
+            pipelineColumnValue(item, col, activePipeline, fmtDate),
+          currentUser,
+        ),
       );
     }
     if (sortKey !== "none") {
@@ -1060,6 +1231,7 @@ export function PipelinesView({
               dir
             );
           case "updatedAt":
+          case "lastStatusChangeAt":
             return (
               (new Date(a.lastStatusChangeAt).getTime() -
                 new Date(b.lastStatusChangeAt).getTime()) *
@@ -1076,7 +1248,29 @@ export function PipelinesView({
             return (at - bt) * dir;
           }
         }
-        return 0;
+        // Generic fallback: any PipelineColKey not handled above (stage,
+        // status, contact, assignee, source, priority, reminderAt,
+        // description, dyn:*) goes through pipelineColumnValue → text and
+        // a locale-aware Hebrew compare. Empty values are pushed to the end
+        // regardless of direction so blanks don't dominate one extreme.
+        const av = pipelineColumnValue(
+          a,
+          sortKey as PipelineColKey,
+          activePipeline,
+          fmtDate,
+        );
+        const bv = pipelineColumnValue(
+          b,
+          sortKey as PipelineColKey,
+          activePipeline,
+          fmtDate,
+        );
+        const ae = !av.trim();
+        const be = !bv.trim();
+        if (ae && be) return 0;
+        if (ae) return 1;
+        if (be) return -1;
+        return av.localeCompare(bv, "he", { numeric: true }) * dir;
       };
       rows = [...rows].sort(cmp);
     }
@@ -1175,29 +1369,34 @@ export function PipelinesView({
     // are not. Capture previous values for the undoable cases BEFORE we hit
     // the server.
     const prev = items.find((i) => i.id === id);
+    if (!prev) return null;
     const isStatusChange =
-      patch.statusKey !== undefined &&
-      prev &&
-      patch.statusKey !== prev.statusKey;
+      patch.statusKey !== undefined && patch.statusKey !== prev.statusKey;
     const isStageChange =
-      patch.stageKey !== undefined &&
-      prev &&
-      patch.stageKey !== prev.stageKey;
+      patch.stageKey !== undefined && patch.stageKey !== prev.stageKey;
+
+    // Optimistic update — apply the patch locally first so the UI reflects
+    // the change immediately. Server round-trip can be 200ms-2s; without
+    // this, chip pickers, drag results, and field edits would visually lag.
+    setItems((p) =>
+      p.map((i) => (i.id === id ? ({ ...i, ...patch } as PipelineItem) : i)),
+    );
 
     const res = await updatePipelineItemAction(id, patch);
     if (res.error || !res.data) {
+      setItems((p) => p.map((i) => (i.id === id ? prev : i)));
       showToast(res.error ?? "שמירה נכשלה");
       return null;
     }
     setItems((p) => p.map((i) => (i.id === id ? res.data! : i)));
 
-    if (isStatusChange && prev) {
+    if (isStatusChange) {
       const oldKey = prev.statusKey;
       showUndoToast("הסטטוס עודכן", async () => {
         const r = await updatePipelineItemAction(id, { statusKey: oldKey });
         if (r.data) setItems((p) => p.map((i) => (i.id === id ? r.data! : i)));
       });
-    } else if (isStageChange && prev) {
+    } else if (isStageChange) {
       const oldKey = prev.stageKey;
       showUndoToast("השלב עודכן", async () => {
         const r = await updatePipelineItemAction(id, { stageKey: oldKey });
@@ -1296,6 +1495,7 @@ export function PipelinesView({
     }
     setPipelines((prev) => prev.map((p) => (p.id === id ? res.data! : p)));
     setPipelineConfigPipeline(res.data);
+    showToast("נשמר בהצלחה");
   };
 
   const handleDuplicatePipeline = async (id: string) => {
@@ -1457,27 +1657,53 @@ export function PipelinesView({
           open={openTool === "filter"}
           onOpenChange={(o) => setOpenTool(o ? "filter" : null)}
           pipeline={activePipeline}
-          filters={filters}
-          onAdd={addFilter}
-          onUpdate={updateFilter}
-          onRemove={removeFilter}
+          tree={filters}
+          currentUserName={currentUser}
+          onAddCondition={handleAddCondition}
+          onAddGroup={handleAddGroup}
+          onUpdateCondition={handleUpdateCondition}
+          onUpdateGroupLogic={handleUpdateGroupLogic}
+          onRemoveNode={handleRemoveNode}
           onClear={clearFilters}
         />
 
         <SortMenuButton
           open={openTool === "sort"}
           onOpenChange={(o) => setOpenTool(o ? "sort" : null)}
-          value={sortKey}
+          // The toolbar menu only surfaces the typed PIPELINE_SORT_KEYS. If
+          // the header-click cycle picked a column outside that set, show
+          // the menu as "none" so it doesn't try to highlight an entry it
+          // doesn't render.
+          value={
+            PIPELINE_SORT_KEYS.some((s) => s.key === sortKey)
+              ? (sortKey as PipelineSortKey)
+              : "none"
+          }
           direction={sortDir}
           onChange={(k, d) => setSort(k, d)}
         />
 
-        <GroupMenuButton
-          open={openTool === "group"}
-          onOpenChange={(o) => setOpenTool(o ? "group" : null)}
-          value={groupKey}
-          onChange={setGroup}
-        />
+        {/* In kanban view "group by" makes no sense — the columns ARE
+            the stages — so we swap it for a "show/hide stage" picker
+            that lets the user collapse columns they don't want to see.
+            In list view, the original group-by button is kept. */}
+        {view === "kanban" ? (
+          <StageVisibilityButton
+            open={openTool === "stages"}
+            onOpenChange={(o) => setOpenTool(o ? "stages" : null)}
+            stages={activePipeline?.stages ?? []}
+            hidden={hiddenStages}
+            onToggle={toggleStageHidden}
+            onShowAll={showAllStages}
+          />
+        ) : (
+          <GroupMenuButton
+            open={openTool === "group"}
+            onOpenChange={(o) => setOpenTool(o ? "group" : null)}
+            value={groupKey}
+            onChange={setGroup}
+          />
+        )}
 
         <HideColumnsButton
           open={openTool === "columns"}
@@ -1539,18 +1765,6 @@ export function PipelinesView({
           </button>
         </div>
 
-        {/* View-mode pill — label reflects the active view. Clicking it
-            flips kanban ↔ list (same effect as the toggle, surfaced as a
-            larger affordance). */}
-        <button
-          type="button"
-          onClick={() => switchView(view === "kanban" ? "list" : "kanban")}
-          className="inline-flex h-9 items-center gap-2 rounded-full bg-[var(--color-bg-soft)] px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]/80"
-        >
-          <span>{view === "kanban" ? "תצוגה כרטיסיה" : "תצוגת רשימה"}</span>
-          <SlidersTinyGlyph />
-        </button>
-
         {/* RTL-end cluster — wrap-text toggle + Excel import/export, both
             matching the Tasks/Contacts pattern. */}
         <div className="ms-auto flex items-center gap-1">
@@ -1609,66 +1823,13 @@ export function PipelinesView({
         </div>
       </div>
 
-      {/* Active filters bar — same chip layout as Tasks/Documents. */}
-      {filters.length > 0 && (
-        <div className="flex items-center gap-3 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/50 px-8 py-3">
-          <span className="shrink-0 text-[13px] font-medium text-[var(--color-fg-muted)]">
-            סינונים פעילים:
-          </span>
-          <div className="scrollbar-modern -my-1 flex min-w-0 items-center gap-2.5 overflow-x-auto py-2">
-            {filters.map((f, idx) => (
-              <React.Fragment key={f.id}>
-                {idx > 0 && (
-                  <span className="shrink-0 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-1 text-[11px] font-bold text-[var(--color-fg-muted)]">
-                    {f.logic === "AND" ? "וגם" : "או"}
-                  </span>
-                )}
-                <span className="flex shrink-0 items-stretch overflow-hidden rounded-[12px] bg-white text-[13px] shadow-[0px_1px_3px_rgba(0,0,0,0.1),0px_1px_2px_-1px_rgba(0,0,0,0.1)]">
-                  <span className="flex items-center bg-[#EBEEF3] px-4 py-2 font-bold text-[var(--color-fg-muted)]">
-                    {labelOf(f.column)}
-                  </span>
-                  <span className="flex items-center gap-1 px-3">
-                    <span className="font-bold text-[var(--color-fg)]">
-                      {f.op}
-                    </span>
-                    {f.op !== "לא ריק" && (
-                      <span className="font-bold text-[var(--color-primary-strong)]">
-                        &quot;{f.value || "..."}&quot;
-                      </span>
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => removeFilter(f.id)}
-                    aria-label="הסר סינון"
-                    className="flex items-center pl-3 pr-1 text-[var(--color-fg-subtle)] transition-colors hover:text-[var(--color-fg)]"
-                  >
-                    <svg
-                      width="11"
-                      height="11"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2.5"
-                      strokeLinecap="round"
-                      aria-hidden="true"
-                    >
-                      <path d="M18 6 6 18M6 6l12 12" />
-                    </svg>
-                  </button>
-                </span>
-              </React.Fragment>
-            ))}
-          </div>
-          <button
-            type="button"
-            onClick={clearFilters}
-            className="shrink-0 text-[13px] font-medium text-[var(--color-primary-strong)] hover:underline"
-          >
-            נקה הכל
-          </button>
-        </div>
-      )}
+      {/* Active filters bar — shared chip layout with Tasks/Documents/Contacts. */}
+      <ActiveFiltersBar<PipelineColKey>
+        tree={filters}
+        labelOf={labelOf as (k: PipelineColKey) => string}
+        onRemove={handleRemoveNode}
+        onClear={clearFilters}
+      />
 
       {/* Body — kanban or list */}
       <div className="flex-1 overflow-hidden border-t border-[var(--color-border-soft)]">
@@ -1680,6 +1841,7 @@ export function PipelinesView({
           <KanbanBoard
             pipeline={activePipeline}
             items={filtered}
+            hiddenStages={hiddenStages}
             onOpen={setOpenItem}
             onAdd={(stageKey) => {
               setNewItemStage(stageKey);
@@ -1701,6 +1863,9 @@ export function PipelinesView({
             cellEdit={cellEdit}
             linkableContacts={linkableContacts}
             wrapText={wrapText}
+            sortKey={sortKey}
+            sortDir={sortDir}
+            onCycleSort={cycleSortByCol}
             onOpen={setOpenItem}
             onAdd={() => {
               setNewItemStage(undefined);
@@ -1996,8 +2161,12 @@ export function PipelinesView({
         <NewPipelineItemDialog
           pipeline={activePipeline}
           initialStageKey={newItemStage}
+          initialContactId={newItemContactId}
           linkableContacts={linkableContacts}
-          onClose={() => setNewItemOpen(false)}
+          onClose={() => {
+            setNewItemOpen(false);
+            setNewItemContactId(undefined);
+          }}
           onSave={handleCreateItem}
         />
       )}
@@ -2012,6 +2181,16 @@ export function PipelinesView({
           onUpdate={handleUpdateItem}
           onDelete={() => handleDeleteItem(openItemLive.id)}
           onToast={showToast}
+          mentionOptions={buildMentionOptions({
+            contacts: linkableContacts,
+            // Every PipelineItem from every Pipeline is an
+            // @-mentionable opportunity here. We pull from `items`
+            // (the full set the parent loaded) rather than the
+            // currently-filtered list so mentions aren't constrained
+            // by the active tab / filters.
+            opportunities: items,
+            tasks,
+          })}
         />
       )}
 
@@ -2876,14 +3055,59 @@ function SortMenuButton({
             style={{ top: coords.top, left: coords.left }}
             className="fixed z-[85] w-[220px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
-            {/* Same shape as Contacts/Tasks/Documents: title-only header,
-                column list, no direction rail. Clicking the active key
-                cycles its sort direction (asc → desc → off); clicking a
-                different key picks it up with the current direction. */}
+            {/* Title header + explicit asc/desc segmented control, mirroring
+                the shared SortPanel chrome used in Contacts/Tasks/Documents.
+                Clicking a column picks it (or unpicks when re-clicked);
+                flipping the direction is a separate action that survives
+                the column choice. */}
             <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
               <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
                 בחר עמודה למיון
               </h4>
+            </div>
+            <div className="border-b border-[var(--color-border-soft)] px-3 py-2">
+              <div
+                role="radiogroup"
+                aria-label="כיוון מיון"
+                className="grid grid-cols-2 overflow-hidden rounded-lg bg-[var(--color-bg-soft)] p-0.5"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={direction === "asc"}
+                  onClick={() => {
+                    if (value !== "none") onChange(value, "asc");
+                    else onChange("none", "asc");
+                  }}
+                  className={[
+                    "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[12.5px] font-medium transition-colors",
+                    direction === "asc"
+                      ? "bg-white text-[var(--color-fg)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
+                      : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  <SortDirAscGlyph />
+                  <span>סדר עולה</span>
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={direction === "desc"}
+                  onClick={() => {
+                    if (value !== "none") onChange(value, "desc");
+                    else onChange("none", "desc");
+                  }}
+                  className={[
+                    "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[12.5px] font-medium transition-colors",
+                    direction === "desc"
+                      ? "bg-white text-[var(--color-fg)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
+                      : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  <SortDirDescGlyph />
+                  <span>סדר יורד</span>
+                </button>
+              </div>
             </div>
             <div className="py-1.5">
               {PIPELINE_SORT_KEYS.map((s) => (
@@ -2891,13 +3115,10 @@ function SortMenuButton({
                   key={s.key}
                   type="button"
                   onClick={() => {
-                    if (value === s.key) {
-                      if (direction === "asc")
-                        onChange(s.key, "desc");
-                      else onChange("none", direction);
-                    } else {
-                      onChange(s.key, direction);
-                    }
+                    // Pure pick / unpick. The direction toggle lives in the
+                    // rail above and is independent of column choice.
+                    if (value === s.key) onChange("none", direction);
+                    else onChange(s.key, direction);
                     onOpenChange(false);
                   }}
                   className={[
@@ -2916,6 +3137,189 @@ function SortMenuButton({
           document.body,
         )}
     </>
+  );
+}
+
+/**
+ * Kanban-only toolbar control — hide/show individual stages. Chrome
+ * deliberately mirrors `HideColumnsButton` so the two surfaces look
+ * and feel identical (different content, same shell): same trigger
+ * styling with the count badge, same 260px portalled menu with header
+ * + `הצג הכל` action, and rows that use the same `SortableColumnRow`-
+ * style chrome (visibility circle on the RTL start + clickable label
+ * filling the rest of the row).
+ */
+function StageVisibilityButton({
+  open,
+  onOpenChange,
+  stages,
+  hidden,
+  onToggle,
+  onShowAll,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  stages: Pipeline["stages"];
+  hidden: Set<string>;
+  onToggle: (key: string) => void;
+  onShowAll: () => void;
+}) {
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const menuRef = React.useRef<HTMLDivElement>(null);
+  const [coords, setCoords] = React.useState<{
+    top: number;
+    left: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!open) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setCoords(null);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
+    const onPointer = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (triggerRef.current?.contains(t)) return;
+      if (menuRef.current?.contains(t)) return;
+      onOpenChange(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onOpenChange(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, onOpenChange]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => onOpenChange(!open)}
+        aria-expanded={open}
+        className={[
+          "inline-flex items-center gap-2 px-2 text-[13px] font-medium transition-colors",
+          open || hidden.size > 0
+            ? "text-[var(--color-primary-strong)]"
+            : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+        ].join(" ")}
+      >
+        <LayersIcon size={16} />
+        <span>הצג/הסתר שלבים</span>
+        {hidden.size > 0 && (
+          <span
+            aria-hidden="true"
+            className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[10px] font-bold text-white"
+          >
+            {hidden.size}
+          </span>
+        )}
+      </button>
+
+      {open && coords &&
+        createPortal(
+          <div
+            ref={menuRef}
+            dir="rtl"
+            role="dialog"
+            style={{ top: coords.top, left: coords.left }}
+            className="fixed z-[80] w-[260px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
+              <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
+                שלבים פעילים
+              </h4>
+              <button
+                type="button"
+                onClick={onShowAll}
+                className="text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
+              >
+                הצג הכל
+              </button>
+            </div>
+            <div className="max-h-[360px] overflow-y-auto py-1.5">
+              {stages.length === 0 ? (
+                <p className="px-4 py-4 text-center text-[12.5px] text-[var(--color-fg-muted)]">
+                  אין שלבים מוגדרים
+                </p>
+              ) : (
+                stages.map((s) => (
+                  <StageVisibilityRow
+                    key={s.key}
+                    label={s.label}
+                    visible={!hidden.has(s.key)}
+                    onToggle={() => onToggle(s.key)}
+                  />
+                ))
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+/**
+ * Single row inside the stage-visibility menu. Matches the layout of
+ * `SortableColumnRow` minus the drag handle (stage order is governed
+ * by the pipeline-settings dialog, not by this toggle).
+ */
+function StageVisibilityRow({
+  label,
+  visible,
+  onToggle,
+}: {
+  label: string;
+  visible: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-3 bg-white px-4 py-2.5 text-[14px]">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-label={visible ? "הסתר שלב" : "הצג שלב"}
+        aria-pressed={visible}
+        className="shrink-0"
+      >
+        <span
+          aria-hidden="true"
+          className={[
+            "grid h-[18px] w-[18px] place-items-center rounded-full transition-colors",
+            visible
+              ? "bg-[var(--color-primary)] text-white"
+              : "border border-[var(--color-border)] bg-white",
+          ].join(" ")}
+        >
+          {visible && (
+            <svg width="10" height="10" viewBox="0 0 12 12" fill="none">
+              <path
+                d="M2.5 6.3 4.8 8.6 9.5 3.4"
+                stroke="white"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex-1 truncate text-right text-[var(--color-fg)]"
+      >
+        {label}
+      </button>
+    </div>
   );
 }
 
@@ -3056,23 +3460,128 @@ function CheckTinyGlyph() {
   );
 }
 
+function SortDirAscGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 20V4M3 8l4-4 4 4M15 7h6M15 12h4M15 17h2" />
+    </svg>
+  );
+}
+
+function SortDirDescGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4v16M3 16l4 4 4-4M15 7h2M15 12h4M15 17h6" />
+    </svg>
+  );
+}
+
+// Same shape, stroke, and viewBox as the SortArrowsGlyph in ContactsView /
+// TasksView / DocumentsView — copied verbatim so the four table modules
+// render an identical sort indicator. Active asc/desc shows a single bold
+// arrow; idle shows the stacked double-arrow.
+function PipelineSortArrowsGlyph({
+  dir,
+}: {
+  dir: "asc" | "desc" | null;
+}) {
+  if (dir === "asc") {
+    return (
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 19V5M5 12l7-7 7 7" />
+      </svg>
+    );
+  }
+  if (dir === "desc") {
+    return (
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M12 5v14M19 12l-7 7-7-7" />
+      </svg>
+    );
+  }
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4v16M3 8l4-4 4 4M17 20V4M21 16l-4 4-4-4" />
+    </svg>
+  );
+}
+
 function FilterButton({
   open,
   onOpenChange,
   pipeline,
-  filters,
-  onAdd,
-  onUpdate,
-  onRemove,
+  tree,
+  currentUserName,
+  onAddCondition,
+  onAddGroup,
+  onUpdateCondition,
+  onUpdateGroupLogic,
+  onRemoveNode,
   onClear,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
   pipeline: Pipeline | null;
-  filters: FilterCondition[];
-  onAdd: () => void;
-  onUpdate: (id: string, patch: Partial<FilterCondition>) => void;
-  onRemove: (id: string) => void;
+  tree: FilterTree<PipelineColKey>;
+  currentUserName: string;
+  onAddCondition: (groupId: string, column: PipelineColKey) => void;
+  onAddGroup: (groupId: string) => void;
+  onUpdateCondition: (
+    conditionId: string,
+    patch: Partial<FilterConditionT<PipelineColKey>>,
+  ) => void;
+  onUpdateGroupLogic: (groupId: string, logic: "AND" | "OR") => void;
+  onRemoveNode: (nodeId: string) => void;
   onClear: () => void;
 }) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
@@ -3107,7 +3616,40 @@ function FilterButton({
     };
   }, [open, onOpenChange]);
 
-  const active = filters.length > 0;
+  const conditionCount = countConditions(tree);
+  const active = conditionCount > 0;
+  const columnDefs: FilterColumnDef<PipelineColKey>[] = [
+    ...PIPELINE_COLUMNS.map<FilterColumnDef<PipelineColKey>>((c) => ({
+      value: c.key,
+      label: c.label,
+      type: pipelineColumnType(c.key, pipeline),
+      options:
+        c.key === "stage"
+          ? (pipeline?.stages ?? []).map((s) => ({
+              value: s.key,
+              label: s.label,
+            }))
+          : c.key === "status"
+            ? (pipeline?.statuses ?? []).map((s) => ({
+                value: s.key,
+                label: s.label,
+              }))
+            : c.key === "priority"
+              ? PIPELINE_PRIORITIES.map((p) => ({ value: p, label: p }))
+              : undefined,
+    })),
+    ...((pipeline?.fieldDefs ?? []).map<FilterColumnDef<PipelineColKey>>(
+      (d) => ({
+        value: `dyn:${d.key}` as PipelineColKey,
+        label: d.label,
+        type: pipelineColumnType(`dyn:${d.key}`, pipeline),
+        options:
+          d.type === "dropdown" || d.type === "multi"
+            ? (d.options ?? []).map((o) => ({ value: o, label: o }))
+            : undefined,
+      }),
+    )),
+  ];
 
   return (
     <>
@@ -3130,7 +3672,7 @@ function FilterButton({
             aria-hidden="true"
             className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[10px] font-bold text-white"
           >
-            {filters.length}
+            {conditionCount}
           </span>
         )}
       </button>
@@ -3142,126 +3684,23 @@ function FilterButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[80] w-[280px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[80] w-[300px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
-            <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
-              <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
-                סינון נתונים
-              </h4>
-              <button
-                type="button"
-                onClick={onClear}
-                className="text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
-              >
-                נקה הכל
-              </button>
-            </div>
-            <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto p-3">
-              {filters.length === 0 && (
-                <p className="px-1 py-2 text-center text-[13px] text-[var(--color-fg-muted)]">
-                  אין תנאי סינון פעיל
-                </p>
-              )}
-              {filters.map((f, idx) => (
-                <React.Fragment key={f.id}>
-                  {idx > 0 && (
-                    <div className="flex justify-center">
-                      <div className="inline-flex rounded-full bg-[var(--color-bg-soft)] p-0.5">
-                        {(["AND", "OR"] as FilterLogic[]).map((l) => (
-                          <button
-                            key={l}
-                            type="button"
-                            onClick={() => onUpdate(f.id, { logic: l })}
-                            className={[
-                              "rounded-full px-3 py-1 text-[11px] font-bold transition-colors",
-                              f.logic === l
-                                ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_2px_rgba(15,17,21,0.08)]"
-                                : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-                            ].join(" ")}
-                          >
-                            {l === "AND" ? "וגם" : "או"}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  <div className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 p-3">
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="text-[12px] font-semibold text-[var(--color-fg-muted)]">
-                        תנאי {idx + 1}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onRemove(f.id)}
-                        aria-label="הסר תנאי"
-                        className="grid h-5 w-5 place-items-center rounded-full text-[#FF2056] transition-colors hover:bg-[#FF2056]/10"
-                      >
-                        <svg
-                          width="11"
-                          height="11"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.5"
-                          strokeLinecap="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M18 6 6 18M6 6l12 12" />
-                        </svg>
-                      </button>
-                    </div>
-                    <div className="flex flex-col gap-2">
-                      <Dropdown
-                        value={f.column}
-                        onChange={(v) =>
-                          onUpdate(f.id, { column: v as PipelineColKey })
-                        }
-                        options={[
-                          ...PIPELINE_COLUMNS.map((c) => ({
-                            value: c.key,
-                            label: c.label,
-                          })),
-                          ...(pipeline?.fieldDefs ?? []).map((d) => ({
-                            value: `dyn:${d.key}`,
-                            label: d.label,
-                          })),
-                        ]}
-                        size="sm"
-                        className="border border-[var(--color-border-soft)] !bg-white"
-                      />
-                      <Dropdown
-                        value={f.op}
-                        onChange={(v) =>
-                          onUpdate(f.id, { op: v as FilterOp })
-                        }
-                        options={FILTER_OPERATORS.map((o) => ({
-                          value: o,
-                          label: o,
-                        }))}
-                        size="sm"
-                        className="border border-[var(--color-border-soft)] !bg-white"
-                      />
-                      <input
-                        value={f.value ?? ""}
-                        onChange={(e) =>
-                          onUpdate(f.id, { value: e.target.value })
-                        }
-                        placeholder="ערך לסינון..."
-                        disabled={f.op === "לא ריק"}
-                        className="h-9 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-50"
-                      />
-                    </div>
-                  </div>
-                </React.Fragment>
-              ))}
-              <button
-                type="button"
-                onClick={onAdd}
-                className="h-10 rounded-xl border border-dashed border-[var(--color-border)] text-[13px] font-medium text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
-              >
-                + הוסף תנאי חדש
-              </button>
-            </div>
+            {/* All filter UI now lives in the shared FilterChainPanel —
+                operator catalog per column type, range / multi / dynamic-
+                date value editors, and recursive AND/OR groups. The
+                button here is just the trigger + portal positioning. */}
+            <FilterChainPanel<PipelineColKey>
+              tree={tree}
+              columnDefs={columnDefs}
+              currentUserName={currentUserName}
+              onAddCondition={(gid, col) => onAddCondition(gid, col as PipelineColKey)}
+              onAddGroup={onAddGroup}
+              onUpdateCondition={onUpdateCondition}
+              onUpdateGroupLogic={onUpdateGroupLogic}
+              onRemoveNode={onRemoveNode}
+              onClear={onClear}
+            />
           </div>,
           document.body,
         )}
@@ -3413,6 +3852,7 @@ function PipelinePicker({
 function KanbanBoard({
   pipeline,
   items,
+  hiddenStages,
   onOpen,
   onAdd,
   onMove,
@@ -3420,6 +3860,10 @@ function KanbanBoard({
 }: {
   pipeline: Pipeline;
   items: PipelineItem[];
+  /** Stage keys the user has hidden via the toolbar's stage-visibility
+   *  menu. Hidden stages don't render as columns; cards still exist
+   *  inside them and reappear once the stage is unhidden. */
+  hiddenStages: Set<string>;
   onOpen: (item: PipelineItem) => void;
   onAdd: (stageKey: string) => void;
   onMove: (itemId: string, stageKey: string) => void;
@@ -3438,10 +3882,15 @@ function KanbanBoard({
     return map;
   }, [pipeline.stages, items]);
 
+  const visibleStages = React.useMemo(
+    () => pipeline.stages.filter((s) => !hiddenStages.has(s.key)),
+    [pipeline.stages, hiddenStages],
+  );
+
   return (
     <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
       <div className="flex h-full gap-4 px-8 py-6">
-        {pipeline.stages.map((stage) => (
+        {visibleStages.map((stage) => (
           <KanbanColumn
             key={stage.key}
             stage={stage}
@@ -3463,6 +3912,7 @@ function KanbanColumn({
   pipeline,
   items,
   onOpen,
+  onAdd,
   onDrop,
   onInlineUpdate,
 }: {
@@ -3600,11 +4050,39 @@ function KanbanColumn({
                 onInlineUpdate={onInlineUpdate}
               />
             ))}
-            {items.length === 0 && (
-              <div className="rounded-xl border border-dashed border-[var(--color-border)] py-6 text-center text-[12px] text-[var(--color-fg-subtle)]">
-                אין הזדמנויות
-              </div>
-            )}
+            {/* Add-opportunity affordance — always rendered, regardless of
+                whether the column has cards. When the column is empty it
+                grows vertically with a friendly "+ icon + label" stack so
+                it doubles as the empty-state placeholder. When the column
+                has cards, it appears as a compact pill below the last card
+                so the user can keep adding without scrolling back to the
+                header. */}
+            <button
+              type="button"
+              onClick={onAdd}
+              className={[
+                "group/empty flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-fg-subtle)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-bg)] hover:text-[var(--color-primary-strong)]",
+                items.length === 0 ? "flex-col py-6" : "py-2.5",
+              ].join(" ")}
+            >
+              <span
+                aria-hidden="true"
+                className="grid h-6 w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors group-hover/empty:bg-[var(--color-primary)] group-hover/empty:text-white"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </span>
+              <span className="font-medium">הוסף הזדמנות</span>
+            </button>
           </div>
         </>
       )}
@@ -3798,6 +4276,9 @@ function ListBoard({
   cellEdit,
   linkableContacts,
   wrapText,
+  sortKey,
+  sortDir,
+  onCycleSort,
   onOpen,
   onAdd,
   onInlineUpdate,
@@ -3813,6 +4294,9 @@ function ListBoard({
   cellEdit: CellEdit;
   linkableContacts: Contact[];
   wrapText: boolean;
+  sortKey: string;
+  sortDir: SortDirection;
+  onCycleSort: (key: string) => void;
   onOpen: (i: PipelineItem) => void;
   onAdd: () => void;
   onInlineUpdate: (
@@ -3873,16 +4357,40 @@ function ListBoard({
         <thead className="sticky top-0 z-10">
           <tr className="text-[13px] font-semibold text-[var(--color-fg)]">
             <Th className="w-12 text-center">#</Th>
-            {visibleKeys.map((k) => (
-              <Th
-                key={k}
-                colKey={k}
-                onResize={(e) => onColResize(k, e)}
-                onAutoFit={() => onAutoFitColumn(k)}
-              >
-                {colHeaderLabel(k)}
-              </Th>
-            ))}
+            {visibleKeys.map((k) => {
+              const sorted = sortKey === k;
+              return (
+                <Th
+                  key={k}
+                  colKey={k}
+                  onResize={(e) => onColResize(k, e)}
+                  onAutoFit={() => onAutoFitColumn(k)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onCycleSort(k)}
+                    className="group/th flex w-full items-center justify-between gap-2"
+                  >
+                    <span className="min-w-0 truncate">
+                      {colHeaderLabel(k)}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className={[
+                        "grid h-5 w-5 shrink-0 place-items-center rounded-full transition-all",
+                        sorted
+                          ? "bg-[var(--color-primary)] text-white opacity-100"
+                          : "text-[var(--color-fg-subtle)] opacity-0 group-hover/th:opacity-100",
+                      ].join(" ")}
+                    >
+                      <PipelineSortArrowsGlyph
+                        dir={sorted ? sortDir : null}
+                      />
+                    </span>
+                  </button>
+                </Th>
+              );
+            })}
           </tr>
         </thead>
         <tbody>
@@ -4465,12 +4973,27 @@ function InlineContactCell({
                       <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
                         {c.fullName}
                       </span>
-                      <span
-                        dir="ltr"
-                        className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
-                      >
-                        {c.phone || c.email || (c.company ?? "")}
-                      </span>
+                      {c.phone && (
+                        <span
+                          dir="ltr"
+                          className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                        >
+                          {c.phone}
+                        </span>
+                      )}
+                      {c.email && (
+                        <span
+                          dir="ltr"
+                          className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                        >
+                          {c.email}
+                        </span>
+                      )}
+                      {!c.phone && !c.email && c.company && (
+                        <span className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]">
+                          {c.company}
+                        </span>
+                      )}
                     </span>
                   </button>
                 );
@@ -4998,30 +5521,6 @@ function PencilTinyGlyphInline() {
     </svg>
   );
 }
-
-function SlidersTinyGlyph() {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <line x1="4" y1="6" x2="20" y2="6" />
-      <line x1="4" y1="12" x2="20" y2="12" />
-      <line x1="4" y1="18" x2="20" y2="18" />
-      <circle cx="9" cy="6" r="2" fill="currentColor" />
-      <circle cx="15" cy="12" r="2" fill="currentColor" />
-      <circle cx="7" cy="18" r="2" fill="currentColor" />
-    </svg>
-  );
-}
-
 
 /** Two diagonal arrows pointing OUT to opposite corners — "expand" gesture
  *  (shown in the collapsed column header). */

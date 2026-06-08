@@ -17,6 +17,9 @@ import {
 type Props = {
   pipeline: Pipeline;
   initialStageKey?: string;
+  /** Pre-select a linked contact when opening (used by the contact
+   *  drawer's "Add Opportunity" quick action). */
+  initialContactId?: string;
   linkableContacts: Contact[];
   onClose: () => void;
   onSave: (input: PipelineItemInput) => void | Promise<void>;
@@ -25,6 +28,7 @@ type Props = {
 export function NewPipelineItemDialog({
   pipeline,
   initialStageKey,
+  initialContactId,
   linkableContacts,
   onClose,
   onSave,
@@ -37,9 +41,9 @@ export function NewPipelineItemDialog({
   const [statusKey, setStatusKey] = React.useState(
     pipeline.statuses[0]?.key ?? "new",
   );
-  const [contactId, setContactId] = React.useState("");
+  const [contactId, setContactId] = React.useState(initialContactId ?? "");
   const [source, setSource] = React.useState("");
-  const [assignee, setAssignee] = React.useState("");
+  const [assigneeId, setAssigneeId] = React.useState("");
   const [priority, setPriority] =
     React.useState<PipelineItemPriority>("בינונית");
   const [valueAmount, setValueAmount] = React.useState("");
@@ -65,6 +69,8 @@ export function NewPipelineItemDialog({
   const reminderRef = React.useRef<HTMLButtonElement>(null);
 
   const recipient = linkableContacts.find((c) => c.id === contactId) ?? null;
+  const assignedContact =
+    linkableContacts.find((c) => c.id === assigneeId) ?? null;
 
   const submit = async () => {
     if (!title.trim()) {
@@ -82,7 +88,8 @@ export function NewPipelineItemDialog({
       contactPhone: recipient?.phone ?? "",
       contactEmail: recipient?.email ?? "",
       source: source.trim(),
-      assignee: assignee.trim(),
+      assigneeId: assignedContact?.id ?? null,
+      assignee: assignedContact?.fullName ?? "",
       priority,
       valueAmount: valueAmount.trim() ? Number(valueAmount) : null,
       deadline,
@@ -183,11 +190,10 @@ export function NewPipelineItemDialog({
           </Field>
 
           <Field label="מטפל">
-            <input
-              value={assignee}
-              onChange={(e) => setAssignee(e.target.value)}
-              placeholder="—"
-              className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+            <ContactSelect
+              contacts={linkableContacts}
+              value={assigneeId}
+              onChange={setAssigneeId}
             />
           </Field>
 
@@ -208,7 +214,7 @@ export function NewPipelineItemDialog({
             />
           </Field>
 
-          <Field label="דדליין">
+          <Field label="תאריך לביצוע">
             <DatePickerButton
               btnRef={deadlineRef}
               value={deadline}
@@ -469,12 +475,27 @@ function ContactSelect({
                     <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
                       {c.fullName}
                     </span>
-                    <span
-                      dir="ltr"
-                      className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
-                    >
-                      {c.phone || c.email || (c.company ?? "")}
-                    </span>
+                    {c.phone && (
+                      <span
+                        dir="ltr"
+                        className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                      >
+                        {c.phone}
+                      </span>
+                    )}
+                    {c.email && (
+                      <span
+                        dir="ltr"
+                        className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                      >
+                        {c.email}
+                      </span>
+                    )}
+                    {!c.phone && !c.email && c.company && (
+                      <span className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]">
+                        {c.company}
+                      </span>
+                    )}
                   </span>
                 </button>
               );

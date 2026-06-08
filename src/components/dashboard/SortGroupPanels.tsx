@@ -14,6 +14,8 @@ export function SortPanel({
   value,
   onChange,
   onClose,
+  direction,
+  onDirectionChange,
 }: {
   columns: { key: string; label: string }[];
   /** `null` means "no sort selected". */
@@ -23,10 +25,57 @@ export function SortPanel({
   onChange: (next: string | null) => void;
   /** Closes the surrounding popover. Sort selection commits immediately. */
   onClose: () => void;
+  /** Optional — when both direction props are provided the panel shows an
+   *  explicit ascending / descending toggle above the column list and
+   *  lets the user flip direction without leaving the panel. Direction
+   *  changes are sticky: switching columns keeps the chosen direction. */
+  direction?: "asc" | "desc";
+  onDirectionChange?: (d: "asc" | "desc") => void;
 }) {
+  const showDir = direction !== undefined && onDirectionChange !== undefined;
   return (
     <>
       <PanelHeader title="בחר עמודה למיון" />
+      {showDir && (
+        <div className="border-b border-[var(--color-border-soft)] px-3 py-2">
+          <div
+            role="radiogroup"
+            aria-label="כיוון מיון"
+            className="grid grid-cols-2 overflow-hidden rounded-lg bg-[var(--color-bg-soft)] p-0.5"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={direction === "asc"}
+              onClick={() => onDirectionChange("asc")}
+              className={[
+                "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[12.5px] font-medium transition-colors",
+                direction === "asc"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <SortAscGlyph />
+              <span>סדר עולה</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={direction === "desc"}
+              onClick={() => onDirectionChange("desc")}
+              className={[
+                "inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[12.5px] font-medium transition-colors",
+                direction === "desc"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <SortDescGlyph />
+              <span>סדר יורד</span>
+            </button>
+          </div>
+        </div>
+      )}
       <div className="py-1.5">
         {columns.map((col) => (
           <PanelItem
@@ -42,6 +91,42 @@ export function SortPanel({
         ))}
       </div>
     </>
+  );
+}
+
+function SortAscGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 20V4M3 8l4-4 4 4M15 7h6M15 12h4M15 17h2" />
+    </svg>
+  );
+}
+
+function SortDescGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7 4v16M3 16l4 4 4-4M15 7h2M15 12h4M15 17h6" />
+    </svg>
   );
 }
 

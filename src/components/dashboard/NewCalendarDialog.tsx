@@ -18,7 +18,10 @@ export function NewCalendarDialog({
     name: string;
     color: string;
     teamLabel: string;
-  }) => void | Promise<void>;
+  }) =>
+    | Promise<{ error?: string } | void>
+    | { error?: string }
+    | void;
 }) {
   const [name, setName] = React.useState(initial?.name ?? "");
   const [color, setColor] = React.useState(
@@ -43,8 +46,16 @@ export function NewCalendarDialog({
       return;
     }
     setSubmitting(true);
-    await onSave({ name: trimmed, color, teamLabel: teamLabel.trim() });
+    setError(null);
+    const result = await onSave({
+      name: trimmed,
+      color,
+      teamLabel: teamLabel.trim(),
+    });
     setSubmitting(false);
+    if (result && "error" in result && result.error) {
+      setError(result.error);
+    }
   };
 
   return (

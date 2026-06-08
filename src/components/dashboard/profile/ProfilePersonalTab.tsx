@@ -1,0 +1,174 @@
+"use client";
+
+import * as React from "react";
+import { updateProfileAction } from "@/app/dashboard/profile/actions";
+import type { Profile } from "@/lib/db/profile";
+
+type Draft = {
+  fullName: string;
+  role: string;
+  phone: string;
+  email: string;
+};
+
+function profileToDraft(p: Profile | null, authEmail: string): Draft {
+  return {
+    fullName: p?.full_name ?? "",
+    role: p?.role ?? p?.occupation ?? "",
+    phone: p?.phone ?? "",
+    // Email cascade: the profile's cached email column → auth email →
+    // empty. We prefer the auth address because that's the canonical
+    // login email and the profiles.email column is just a snapshot.
+    email: p?.email?.trim() || authEmail,
+  };
+}
+
+export function ProfilePersonalTab({
+  initial,
+  authEmail,
+  onProfileChange,
+}: {
+  initial: Profile | null;
+  authEmail: string;
+  onProfileChange: (next: Profile) => void;
+}) {
+  const [draft, setDraft] = React.useState<Draft>(() =>
+    profileToDraft(initial, authEmail),
+  );
+  const [saved, setSaved] = React.useState<Draft>(draft);
+  const [saving, setSaving] = React.useState(false);
+  const [savedAt, setSavedAt] = React.useState<number | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+
+  // Two status pills mirror the design — they're decorative read-only
+  // markers in this personal-profile context; actual active/suspended
+  // state lives on team_members for the user-management module.
+  const dirty = React.useMemo(
+    () => JSON.stringify(draft) !== JSON.stringify(saved),
+    [draft, saved],
+  );
+
+  const set = (patch: Partial<Draft>) => setDraft((d) => ({ ...d, ...patch }));
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    const res = await updateProfileAction({
+      full_name: draft.fullName.trim(),
+      role: draft.role.trim(),
+      phone: draft.phone.trim(),
+      email: draft.email.trim(),
+    });
+    setSaving(false);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    setSaved(draft);
+    setSavedAt(Date.now());
+    if (initial) {
+      onProfileChange({
+        ...initial,
+        full_name: draft.fullName,
+        role: draft.role,
+        phone: draft.phone,
+        email: draft.email,
+      });
+    }
+  };
+
+  return (
+    <div className="space-y-6 p-8">
+      <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
+        <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
+          פרטים אישיים
+        </h2>
+      </header>
+
+      <div className="rounded-2xl border border-[var(--color-border-soft)] p-6">
+        <h3 className="mb-4 text-right text-[15px] font-bold text-[var(--color-fg)]">
+          פרטי העסק בסיסיים
+        </h3>
+        <div className="grid grid-cols-2 gap-4">
+          <Field label="שם מלא">
+            <input
+              value={draft.fullName}
+              onChange={(e) => set({ fullName: e.target.value })}
+              placeholder="החברה שלי בע״מ"
+              className={INPUT_CLS}
+            />
+          </Field>
+          <Field label="תפקיד">
+            <input
+              value={draft.role}
+              onChange={(e) => set({ role: e.target.value })}
+              placeholder="שירות לקוחות"
+              className={INPUT_CLS}
+            />
+          </Field>
+          <Field label="טלפון">
+            <input
+              dir="ltr"
+              value={draft.phone}
+              onChange={(e) => set({ phone: e.target.value })}
+              placeholder="05X-XXXXXXX"
+              className={INPUT_CLS}
+            />
+          </Field>
+          <Field label="מייל">
+            <input
+              dir="ltr"
+              value={draft.email}
+              onChange={(e) => set({ email: e.target.value })}
+              placeholder="mymail@mail.com"
+              className={INPUT_CLS}
+            />
+          </Field>
+        </div>
+
+      </div>
+
+      {/* Save row */}
+      <div className="flex items-center justify-between">
+        {error ? (
+          <span className="text-[13px] font-medium text-[#FF2056]">{error}</span>
+        ) : savedAt && !dirty ? (
+          <span className="text-[13px] font-medium text-[var(--color-primary-strong)]">
+            השינויים נשמרו
+          </span>
+        ) : (
+          <span />
+        )}
+        <button
+          type="button"
+          onClick={() => void handleSave()}
+          disabled={saving || !dirty}
+          className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {saving ? "שומר…" : "שמירת שינויים"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const INPUT_CLS =
+  "h-11 w-full rounded-xl bg-white px-4 text-right text-[14px] outline-none ring-1 ring-[var(--color-border-soft)] placeholder:text-[var(--color-fg-subtle)] focus:ring-1 focus:ring-[var(--color-primary)]";
+
+function Field({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <label className="block text-right">
+      <span className="mb-1.5 block text-[12.5px] font-medium text-[var(--color-fg-muted)]">
+        {label}
+      </span>
+      {children}
+    </label>
+  );
+}
+

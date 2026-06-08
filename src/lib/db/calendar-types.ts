@@ -19,18 +19,37 @@ export type CalendarInput = {
   position?: number;
 };
 
+/** Whether an event blocks the user's time. "busy" is the default — the
+ *  historic implicit behavior. "free" leaves the slot open so an event
+ *  can co-exist with other scheduled work (vacation reminder, out-of-
+ *  office banner, etc). */
+export type EventAvailability = "busy" | "free";
+
+export const EVENT_AVAILABILITY_OPTIONS: {
+  value: EventAvailability;
+  label: string;
+}[] = [
+  { value: "busy", label: "תפוס" },
+  { value: "free", label: "פנוי" },
+];
+
 export type CalendarEvent = {
   id: string;
   calendarId: string;
   title: string;
   description: string;
   location: string;
-  /** ISO with timezone. */
+  /** ISO with timezone. For recurring events this is the FIRST occurrence;
+   *  subsequent occurrences are derived by `eventsOnDay`. */
   startsAt: string;
   endsAt: string;
   allDay: boolean;
   reminderMinutes: number;
   linkedEntity: string;
+  /** Repeat pattern. "none" = no recurrence (default). */
+  recurrence: RecurrencePreset;
+  /** Busy / Free indicator. Defaults to "busy" on legacy rows. */
+  availability: EventAvailability;
   createdAt: string;
 };
 
@@ -44,6 +63,8 @@ export type CalendarEventInput = {
   allDay?: boolean;
   reminderMinutes?: number;
   linkedEntity?: string;
+  recurrence?: RecurrencePreset;
+  availability?: EventAvailability;
 };
 
 /** Palette offered by the calendar-create dialog's color swatch row. Order
@@ -76,10 +97,11 @@ export const REMINDER_PRESETS: { value: number; label: string }[] = [
 /** Recurrence presets. Custom rule editing comes in a later iteration. */
 export const RECURRENCE_PRESETS = [
   { value: "none", label: "ללא חזרה" },
-  { value: "daily", label: "כל יום" },
-  { value: "weekly", label: "כל שבוע" },
-  { value: "monthly", label: "כל חודש" },
-  { value: "yearly", label: "כל שנה" },
+  { value: "daily", label: "יומי" },
+  { value: "weekly", label: "שבועי" },
+  { value: "monthly", label: "חודשי" },
+  { value: "yearly", label: "שנתי" },
+  { value: "custom", label: "מותאם אישית" },
 ] as const;
 
 export type RecurrencePreset = (typeof RECURRENCE_PRESETS)[number]["value"];
@@ -151,18 +173,66 @@ export function monthGridDays(year: number, month: number): Date[] {
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
 }
 
-/** Return all events that fall on `day` — i.e. their date range overlaps
- *  with the [startOfDay, endOfDay) interval. */
+/** Return all events that fall on `day`. A non-recurring event hits when
+ *  its literal `[startsAt, endsAt)` interval overlaps the day. A
+ *  recurring event hits when the day matches its recurrence pattern from
+ *  the first occurrence onwards:
+ *    - daily   → every day from the first occurrence's day forward
+ *    - weekly  → same day-of-week from the first occurrence forward
+ *    - monthly → same day-of-month (clamped to month length) from the
+ *                first occurrence forward
+ *    - yearly  → same month + day-of-month from the first occurrence
+ *                forward
+ *    - custom  → falls back to the literal interval (custom rule editing
+ *                is a follow-up; once the rule shape is decided, expand
+ *                the match here)
+ *  Recurrence has no end-date concept yet; events recur indefinitely.
+ */
 export function eventsOnDay(
   events: CalendarEvent[],
   day: Date,
 ): CalendarEvent[] {
-  const dayStart = startOfDay(day).getTime();
-  const dayEnd = addDays(startOfDay(day), 1).getTime();
+  const dayStart = startOfDay(day);
+  const dayStartMs = dayStart.getTime();
+  const dayEndMs = addDays(dayStart, 1).getTime();
   return events.filter((e) => {
-    const s = new Date(e.startsAt).getTime();
-    const en = new Date(e.endsAt).getTime();
-    return s < dayEnd && en > dayStart;
+    const first = new Date(e.startsAt);
+    const firstDay = startOfDay(first);
+    // Pre-rule: a recurrence never produces an occurrence before its
+    // first instance, regardless of pattern.
+    if (e.recurrence !== "none" && dayStart.getTime() < firstDay.getTime()) {
+      return false;
+    }
+    switch (e.recurrence) {
+      case "daily":
+        return true;
+      case "weekly":
+        return day.getDay() === first.getDay();
+      case "monthly": {
+        // Clamp the day-of-month to the queried month's last day so a
+        // 31st-of-month event still surfaces in shorter months on their
+        // last day. Without this clamp Feb / 30-day months would skip.
+        const targetDom = first.getDate();
+        const monthLen = new Date(
+          day.getFullYear(),
+          day.getMonth() + 1,
+          0,
+        ).getDate();
+        return day.getDate() === Math.min(targetDom, monthLen);
+      }
+      case "yearly":
+        return (
+          day.getDate() === first.getDate() &&
+          day.getMonth() === first.getMonth()
+        );
+      case "custom":
+      case "none":
+      default: {
+        const s = first.getTime();
+        const en = new Date(e.endsAt).getTime();
+        return s < dayEndMs && en > dayStartMs;
+      }
+    }
   });
 }
 

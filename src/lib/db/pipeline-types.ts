@@ -152,9 +152,14 @@ export type PipelineInput = {
   position?: number;
 };
 
-export type PipelineItemPriority = "גבוהה" | "בינונית" | "נמוכה";
+export type PipelineItemPriority =
+  | "קריטית"
+  | "גבוהה"
+  | "בינונית"
+  | "נמוכה";
 
 export const PIPELINE_PRIORITIES: PipelineItemPriority[] = [
+  "קריטית",
   "גבוהה",
   "בינונית",
   "נמוכה",
@@ -164,6 +169,9 @@ export const PRIORITY_CONFIG: Record<
   PipelineItemPriority,
   { bg: string; fg: string; dot: string }
 > = {
+  // קריטית sits above גבוהה — deeper red, white-readable foreground on the
+  // pill to stand apart at-a-glance from the lighter pink "high" tier.
+  קריטית: { bg: "#FEE2E2", fg: "#991B1B", dot: "#DC2626" },
   גבוהה: { bg: "#FFE4EC", fg: "#C81E4E", dot: "#F0357E" },
   בינונית: { bg: "#FFF0E0", fg: "#0F1115", dot: "#F59E0B" },
   נמוכה: { bg: "#EEF0FF", fg: "#475467", dot: "#8B9BFF" },
@@ -193,6 +201,7 @@ export type PipelineItem = {
   contactPhone: string;
   contactEmail: string;
   source: string;
+  assigneeId: string | null;
   assignee: string;
   priority: PipelineItemPriority;
   valueAmount: number | null;
@@ -200,6 +209,7 @@ export type PipelineItem = {
   deadline: string | null;
   followUpAt: string | null;
   reminderAt: string | null;
+  lastStageChangeAt: string;
   lastStatusChangeAt: string;
   position: number;
   customFields: Record<string, DynamicFieldValue>;
@@ -218,6 +228,7 @@ export type PipelineItemInput = {
   contactPhone?: string;
   contactEmail?: string;
   source?: string;
+  assigneeId?: string | null;
   assignee?: string;
   priority?: PipelineItemPriority;
   valueAmount?: number | null;
@@ -300,7 +311,7 @@ export const PIPELINE_COLUMNS: { key: PipelineColKey; label: string }[] = [
   { key: "priority", label: "דחיפות" },
   { key: "source", label: "מקור" },
   { key: "followUpAt", label: "תאריך פולו-אפ" },
-  { key: "deadline", label: "דדליין" },
+  { key: "deadline", label: "תאריך לביצוע" },
   { key: "reminderAt", label: "תזכורת" },
   { key: "lastStatusChangeAt", label: "שינוי סטטוס אחרון" },
   { key: "description", label: "תיאור" },
@@ -420,7 +431,7 @@ export const PIPELINE_SORT_KEYS: { key: PipelineSortKey; label: string }[] = [
   { key: "createdAt", label: "תאריך יצירה" },
   { key: "updatedAt", label: "תאריך עדכון" },
   { key: "followUpAt", label: "תאריך פולו-אפ" },
-  { key: "deadline", label: "דדליין" },
+  { key: "deadline", label: "תאריך לביצוע" },
   { key: "value", label: "שווי" },
 ];
 

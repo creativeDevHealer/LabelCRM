@@ -73,10 +73,16 @@ export async function getContactChildren(
   };
 
   const [tasks, processes, linked, docs, acts, meetings] = await Promise.all([
+    // Pull from the global `tasks` table where the task is linked to this
+    // contact. The historic `contact_tasks` table is no longer the source
+    // of truth — tasks created via the contact drawer's "Add Task" quick
+    // action (TaskFormDialog) write to `public.tasks` with
+    // `linked_contact_id`, so reading from contact_tasks made those new
+    // rows invisible here.
     supabase
-      .from("contact_tasks")
-      .select("id, title, subtitle, done, created_at")
-      .eq("contact_id", contactId)
+      .from("tasks")
+      .select("id, title, description, status, due_date, created_at")
+      .eq("linked_contact_id", contactId)
       .order("created_at", { ascending: false }),
     supabase
       .from("contact_processes")
@@ -106,13 +112,40 @@ export async function getContactChildren(
   ]);
 
   if (tasks.data) {
-    empty.tasks = tasks.data.map((r) => ({
-      id: r.id,
-      title: r.title,
-      subtitle: r.subtitle,
-      done: r.done,
-      createdAt: r.created_at,
-    }));
+    empty.tasks = tasks.data.map(
+      (r: {
+        id: string;
+        title: string;
+        description: string | null;
+        status: string | null;
+        due_date: string | null;
+        created_at: string;
+      }) => {
+        // Subtitle: prefer the due date (the most actionable info on a
+        // task card), fall back to status, fall back to a short prefix
+        // of the description so the card never looks blank.
+        const due = r.due_date ?? "";
+        const status = r.status ?? "";
+        const desc = (r.description ?? "").trim();
+        const subtitle = due
+          ? due.replace("T", " ")
+          : status
+            ? status
+            : desc.length > 60
+              ? `${desc.slice(0, 60)}…`
+              : desc;
+        return {
+          id: r.id,
+          title: r.title,
+          subtitle,
+          // Treat "הושלם" / "בוטל" as terminal; the EntityCard doesn't
+          // currently render this, but the field is required by the
+          // ContactTask type.
+          done: status === "הושלם" || status === "בוטל",
+          createdAt: r.created_at,
+        };
+      },
+    );
   }
   if (processes.data) {
     empty.processes = processes.data.map((r) => ({
@@ -343,4 +376,75 @@ export async function uploadContactDocument(
       createdAt: data.created_at,
     },
   };
+}
+
+/* ---------------- Unlink helpers ----------------
+ * Each of the contact_* tables exists solely to link an entity to a single
+ * contact, so "unlink" semantically equals "delete the row." Tasks live in
+ * the global `tasks` table and have their FK cleared via updateTaskAction
+ * instead — those use a different path on the caller side.
+ */
+
+export async function deleteContactProcessRow(
+  id: string,
+): Promise<{ error?: string }> {
+  const userId = await getUserId();
+  if (!userId) return { error: "לא מחובר" };
+  const supabase = await createClient();
+  const { error } = await supabase.from("contact_processes").delete().eq("id", id);
+  if (error) return { error: error.message };
+  return {};
+}
+
+export async function deleteContactMeetingRow(
+  id: string,
+): Promise<{ error?: string }> {
+  const userId = await getUserId();
+  if (!userId) return { error: "לא מחובר" };
+  const supabase = await createClient();
+  const { error } = await supabase.from("contact_meetings").delete().eq("id", id);
+  if (error) return { error: error.message };
+  return {};
+}
+
+export async function deleteContactLinkedProcessRow(
+  id: string,
+): Promise<{ error?: string }> {
+  const userId = await getUserId();
+  if (!userId) return { error: "לא מחובר" };
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("contact_linked_processes")
+    .delete()
+    .eq("id", id);
+  if (error) return { error: error.message };
+  return {};
+}
+
+/** Removes the contact-document row AND the underlying storage object.
+ *  Returns first error encountered (storage error is non-fatal — the row
+ *  is already gone). */
+export async function deleteContactDocumentRow(
+  id: string,
+): Promise<{ error?: string }> {
+  const userId = await getUserId();
+  if (!userId) return { error: "לא מחובר" };
+  const supabase = await createClient();
+  // Look up the file_path so we can also remove the storage object.
+  const { data: row } = await supabase
+    .from("contact_documents")
+    .select("file_path")
+    .eq("id", id)
+    .maybeSingle();
+  const { error } = await supabase
+    .from("contact_documents")
+    .delete()
+    .eq("id", id);
+  if (error) return { error: error.message };
+  if (row?.file_path) {
+    // Best-effort: don't surface storage-cleanup failures since the row
+    // is already gone and the orphan blob can be reaped later.
+    await supabase.storage.from("contact-documents").remove([row.file_path]);
+  }
+  return {};
 }

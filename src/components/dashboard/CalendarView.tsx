@@ -6,6 +6,8 @@ import {
   type Calendar,
   type CalendarEvent,
   type CalendarView as ViewMode,
+  type EventAvailability,
+  type RecurrencePreset,
   MONTHS_HE,
   WEEKDAYS_HE,
   WEEKDAYS_HE_SHORT,
@@ -24,7 +26,11 @@ import {
   deleteCalendarEventAction,
   updateCalendarAction,
 } from "@/app/dashboard/calendar/actions";
-import { NewEventDialog } from "@/components/dashboard/NewEventDialog";
+import { createTaskAction } from "@/app/dashboard/tasks/actions";
+import {
+  NewEventDialog,
+  type NewEventTaskInput,
+} from "@/components/dashboard/NewEventDialog";
 import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
 
 const VIEW_STORAGE_KEY = "labelcrm-calendar-view";
@@ -47,6 +53,27 @@ export function CalendarView({
     start: Date;
     allDay?: boolean;
   } | null>(null);
+  // Pre-filled "linked entity" name for the new-event dialog. Set when
+  // arriving from a Contact drawer's "Schedule Meeting" quick action via
+  // `?new=1&linkedContactName=<name>`.
+  const [newEventLinkedName, setNewEventLinkedName] = React.useState<string>("");
+  // Auto-open the new-event dialog when arriving from a Contact drawer.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") !== "1") return;
+    const linkedName = params.get("linkedContactName") ?? "";
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNewEventLinkedName(linkedName);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNewEventSeed({ start: new Date() });
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNewEventOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("new");
+    url.searchParams.delete("linkedContactName");
+    window.history.replaceState({}, "", url.toString());
+  }, []);
   const [newCalendarOpen, setNewCalendarOpen] = React.useState(false);
   const [editCalendar, setEditCalendar] = React.useState<Calendar | null>(null);
   const [calMenu, setCalMenu] = React.useState<{
@@ -56,6 +83,22 @@ export function CalendarView({
   } | null>(null);
   const [deleteCalConfirm, setDeleteCalConfirm] =
     React.useState<Calendar | null>(null);
+  // Lightweight transient error toast for failed deletes / non-dialog flows.
+  // Dialog-bound errors (create event / calendar) surface inline in the
+  // dialog itself via the {error?} return contract.
+  const [toast, setToast] = React.useState<string | null>(null);
+  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = React.useCallback((message: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToast(message);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
+  }, []);
+  React.useEffect(
+    () => () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    },
+    [],
+  );
 
   // Hydrate the saved view-mode preference post-mount so SSR markup matches
   // and we don't fight with hydration if the user previously picked week/day.
@@ -116,25 +159,40 @@ export function CalendarView({
     name: string;
     color: string;
     teamLabel: string;
-  }) => {
+  }): Promise<{ error?: string } | void> => {
     const res = await createCalendarAction(input);
-    if (res.data) setCalendars((p) => [...p, res.data!]);
+    if (res.error || !res.data) {
+      return { error: res.error ?? "יצירת היומן נכשלה" };
+    }
+    setCalendars((p) => [...p, res.data!]);
     setNewCalendarOpen(false);
   };
   const handleUpdateCalendar = async (
     id: string,
     patch: Partial<Calendar>,
   ) => {
+    // Optimistic: visibility toggles, renames, and color swatches should
+    // flip immediately. Roll back to `before` if the server rejects.
+    const before = calendars.find((c) => c.id === id);
+    if (!before) return;
+    setCalendars((p) =>
+      p.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    );
     const res = await updateCalendarAction(id, patch);
-    if (res.data)
-      setCalendars((p) => p.map((c) => (c.id === id ? res.data! : c)));
+    if (res.error || !res.data) {
+      setCalendars((p) => p.map((c) => (c.id === id ? before : c)));
+      return;
+    }
+    setCalendars((p) => p.map((c) => (c.id === id ? res.data! : c)));
   };
   const handleDeleteCalendar = async (id: string) => {
     const res = await deleteCalendarAction(id);
-    if (!res.error) {
-      setCalendars((p) => p.filter((c) => c.id !== id));
-      setEvents((p) => p.filter((e) => e.calendarId !== id));
+    if (res.error) {
+      showToast(res.error);
+      return;
     }
+    setCalendars((p) => p.filter((c) => c.id !== id));
+    setEvents((p) => p.filter((e) => e.calendarId !== id));
   };
   const handleCreateEvent = async (input: {
     calendarId: string;
@@ -146,18 +204,46 @@ export function CalendarView({
     reminderMinutes: number;
     linkedEntity: string;
     location: string;
-  }) => {
+    recurrence: RecurrencePreset;
+    availability: EventAvailability;
+  }): Promise<{ error?: string } | void> => {
     const res = await createCalendarEventAction(input);
-    if (res.data) setEvents((p) => [...p, res.data!]);
+    if (res.error || !res.data) {
+      return { error: res.error ?? "יצירת האירוע נכשלה" };
+    }
+    setEvents((p) => [...p, res.data!]);
     setNewEventOpen(false);
     setNewEventSeed(null);
   };
+  // Task creation from the same dialog (the "משימה" toggle). Routes to
+  // the global tasks store; no calendar event is created. The dialog's
+  // contract returns the same `{ error? } | void` shape so it can render
+  // the same error path.
+  const handleCreateTaskFromDialog = async (
+    input: NewEventTaskInput,
+  ): Promise<{ error?: string } | void> => {
+    const res = await createTaskAction({
+      title: input.title,
+      description: input.description,
+      dueDate: input.dueDate,
+      reminderAt: null,
+      linkedEntity: input.linkedEntity,
+    });
+    if (res.error || !res.data) {
+      return { error: res.error ?? "יצירת המשימה נכשלה" };
+    }
+    setNewEventOpen(false);
+    setNewEventSeed(null);
+  };
+
   const handleDeleteEvent = async (id: string) => {
     const res = await deleteCalendarEventAction(id);
-    if (!res.error) {
-      setEvents((p) => p.filter((e) => e.id !== id));
-      setOpenEvent(null);
+    if (res.error) {
+      showToast(res.error);
+      return;
     }
+    setEvents((p) => p.filter((e) => e.id !== id));
+    setOpenEvent(null);
   };
 
   /* ---------------- view-area header ---------------- */
@@ -440,11 +526,14 @@ export function CalendarView({
         <NewEventDialog
           calendars={calendars}
           initial={{ start: newEventSeed.start }}
+          initialLinkedEntity={newEventLinkedName}
           onClose={() => {
             setNewEventOpen(false);
             setNewEventSeed(null);
+            setNewEventLinkedName("");
           }}
           onSave={handleCreateEvent}
+          onSaveTask={handleCreateTaskFromDialog}
         />
       )}
 
@@ -478,6 +567,14 @@ export function CalendarView({
             await handleDeleteCalendar(id);
           }}
         />
+      )}
+
+      {toast && (
+        <div className="pointer-events-none fixed inset-x-0 top-20 z-[100] flex justify-center px-4">
+          <div className="pointer-events-auto rounded-xl bg-[#FF2056] px-5 py-3 text-[13px] font-medium text-white shadow-[0_12px_32px_rgba(15,17,21,0.18)]">
+            {toast}
+          </div>
+        </div>
       )}
 
       {calMenu &&

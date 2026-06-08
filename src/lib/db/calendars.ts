@@ -34,13 +34,15 @@ type EventRow = {
   all_day: boolean;
   reminder_minutes: number;
   linked_entity: string;
+  recurrence: string;
+  availability: string;
   created_at: string;
 };
 
 const CAL_SELECT =
   "id, name, color, team_label, is_visible, position, created_at";
 const EVENT_SELECT =
-  "id, calendar_id, title, description, location, starts_at, ends_at, all_day, reminder_minutes, linked_entity, created_at";
+  "id, calendar_id, title, description, location, starts_at, ends_at, all_day, reminder_minutes, linked_entity, recurrence, availability, created_at";
 
 function rowToCalendar(r: CalRow): Calendar {
   return {
@@ -55,6 +57,16 @@ function rowToCalendar(r: CalRow): Calendar {
 }
 
 function rowToEvent(r: EventRow): CalendarEvent {
+  // Coerce unknown legacy values into "none" so a row written before the
+  // CHECK constraint can't break consumers that switch on the preset.
+  const recurrence = (
+    ["none", "daily", "weekly", "monthly", "yearly", "custom"] as const
+  ).includes(r.recurrence as never)
+    ? (r.recurrence as CalendarEvent["recurrence"])
+    : "none";
+  // Legacy rows without the column default to "busy" (historic behavior).
+  const availability =
+    r.availability === "free" ? "free" : "busy";
   return {
     id: r.id,
     calendarId: r.calendar_id,
@@ -66,6 +78,8 @@ function rowToEvent(r: EventRow): CalendarEvent {
     allDay: r.all_day,
     reminderMinutes: r.reminder_minutes,
     linkedEntity: r.linked_entity,
+    recurrence,
+    availability,
     createdAt: r.created_at,
   };
 }
@@ -203,6 +217,8 @@ export async function createCalendarEvent(
       all_day: input.allDay ?? false,
       reminder_minutes: input.reminderMinutes ?? 30,
       linked_entity: input.linkedEntity ?? "",
+      recurrence: input.recurrence ?? "none",
+      availability: input.availability ?? "busy",
     })
     .select(EVENT_SELECT)
     .single();

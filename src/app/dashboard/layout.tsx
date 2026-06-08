@@ -31,13 +31,33 @@ export default async function DashboardLayout({
     email;
 
   return (
+    // Browser auto-translate is allowed on the dashboard tree (Chrome's
+    // "Translate this page" works). `suppressHydrationWarning` is set on
+    // the root because the translation extension rewrites text nodes
+    // after the server-rendered HTML reaches the client but before React
+    // hydrates — without the suppression React warns about a content
+    // mismatch on every translated string. Specific data that must NOT
+    // be translated (document numbers, brand identifiers, URLs) still
+    // opts out via per-element `translate="no"`.
     <div
       dir="rtl"
+      suppressHydrationWarning
       className="flex h-dvh overflow-hidden bg-[var(--color-bg-soft)]"
     >
       <Sidebar userId={userId} />
       <div className="flex flex-1 flex-col overflow-hidden">
-        <Header fullName={fullName} />
+        <Header
+          fullName={fullName}
+          // Role caption + avatar source come from the same profile row
+          // the /dashboard/profile page edits. Falling back to occupation
+          // (set during onboarding) when no explicit role was saved yet.
+          role={
+            profile?.role?.trim() ||
+            profile?.occupation?.trim() ||
+            undefined
+          }
+          avatarUrl={profile?.avatar_url || null}
+        />
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
           {children}
         </main>

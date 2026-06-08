@@ -1,0 +1,221 @@
+"use client";
+
+import * as React from "react";
+import {
+  INTEGRATION_CATEGORIES,
+  type CategoryIconKind,
+  type Integration,
+  type IntegrationCategory,
+} from "@/lib/db/integrations-catalog";
+import { IntegrationDetailDialog } from "@/components/dashboard/IntegrationDetailDialog";
+
+/**
+ * /dashboard/integrations — catalog of available integrations as cards
+ * filtered by category. Clicking a non-coming-soon card opens the
+ * IntegrationDetailDialog where the user configures and connects.
+ *
+ * Layout, reading right-to-left:
+ *   - Title + subtitle in the page header (RTL start)
+ *   - Filter pills row (active pill = black fill, matches the design)
+ *   - 3-column grid of integration cards
+ */
+export function IntegrationsView({
+  initial,
+}: {
+  initial: Integration[];
+}) {
+  const [items, setItems] = React.useState<Integration[]>(initial);
+  const [filter, setFilter] = React.useState<IntegrationCategory | "all">(
+    "all",
+  );
+  const [active, setActive] = React.useState<Integration | null>(null);
+
+  const visible = React.useMemo(
+    () =>
+      filter === "all"
+        ? items
+        : items.filter((i) => i.category === filter),
+    [items, filter],
+  );
+
+  // After a successful connect/disconnect, replace the integration in
+  // local state so the card re-renders immediately without needing a
+  // full router refresh.
+  const handleConnectionChange = (next: Integration) => {
+    setItems((prev) => prev.map((i) => (i.id === next.id ? next : i)));
+    setActive(next);
+  };
+
+  return (
+    <div className="flex h-full flex-col bg-white" dir="rtl">
+      <div className="px-8 pb-4 pt-8 text-right">
+        <h1 className="text-[24px] font-bold text-[var(--color-fg)]">
+          אינטגרציות ופלאגינים
+        </h1>
+        <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
+          הרחיבו את יכולות המערכת בעזרת חיבור לשירותים חיצוניים שאתה כבר אוהב
+        </p>
+      </div>
+
+      {/* Filter pills — `justify-start` in RTL flex clusters them at the
+          RTL start (visual RIGHT). DOM[0] = "הכל" sits flush against
+          the right edge, the rest of the pills flow leftward in order.
+          Each pill is `icon + label` reading right-to-left. */}
+      <div className="flex flex-wrap items-center justify-start gap-2.5 border-t border-[var(--color-border-soft)] px-8 py-5">
+        {INTEGRATION_CATEGORIES.map((c) => {
+          const active = c.id === filter;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setFilter(c.id)}
+              className={[
+                "inline-flex h-9 items-center gap-2 rounded-full px-5 text-[13px] font-semibold transition-colors",
+                active
+                  ? "bg-[#0F1115] text-white"
+                  : "border border-[var(--color-border)] bg-white text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+              ].join(" ")}
+            >
+              {/* DOM order: icon first (visual right edge of pill),
+                  label second (to its left), so the pill reads
+                  right-to-left as: [icon] [label]. */}
+              <CategoryGlyph kind={c.icon} />
+              <span>{c.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Cards grid */}
+      <div className="scrollbar-modern flex-1 overflow-y-auto px-8 pb-10">
+        <div className="grid grid-cols-3 gap-5">
+          {visible.map((i) => (
+            <IntegrationCard
+              key={i.id}
+              integration={i}
+              onClick={() => {
+                if (i.comingSoon) return;
+                setActive(i);
+              }}
+            />
+          ))}
+          {visible.length === 0 && (
+            <div className="col-span-3 py-12 text-center text-[14px] text-[var(--color-fg-muted)]">
+              אין אינטגרציות בקטגוריה זו
+            </div>
+          )}
+        </div>
+      </div>
+
+      {active && (
+        <IntegrationDetailDialog
+          integration={active}
+          onClose={() => setActive(null)}
+          onConnectionChange={handleConnectionChange}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Single card
+ * ========================================================================= */
+
+function IntegrationCard({
+  integration,
+  onClick,
+}: {
+  integration: Integration;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={integration.comingSoon}
+      className={[
+        "group relative flex flex-col items-center gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-white p-6 text-center transition-shadow",
+        integration.comingSoon
+          ? "cursor-not-allowed opacity-90"
+          : "hover:shadow-[0_8px_24px_rgba(15,17,21,0.08)]",
+      ].join(" ")}
+    >
+      {/* Status pill — top corner. DOM order is intentional: in RTL the
+          first absolutely-positioned element follows the parent's RTL
+          start. We pin the pill explicitly to the visual LEFT via the
+          `left-4` utility so it lands top-left regardless of direction. */}
+      <span className="absolute left-4 top-4">
+        <StatusPill state={integration.state} comingSoon={integration.comingSoon} />
+      </span>
+
+      {/* Icon tile — 56×56 square with brand color */}
+      <span
+        className="grid h-14 w-14 place-items-center rounded-full text-[22px] font-bold text-white"
+        style={{
+          backgroundColor: integration.iconBg,
+          color: integration.iconFg ?? "#FFFFFF",
+        }}
+      >
+        {integration.iconRender ? integration.iconRender() : integration.iconText}
+      </span>
+
+      <h3 className="mt-1 text-[18px] font-bold text-[var(--color-fg)]">
+        {integration.name}
+      </h3>
+      <p className="text-[12.5px] leading-relaxed text-[var(--color-fg-muted)]">
+        {integration.description}
+      </p>
+
+      {/* CTA pill at the bottom of the card. Hidden for coming-soon
+          integrations since they're non-interactive. */}
+      {!integration.comingSoon && (
+        <span className="mt-2 inline-flex h-9 items-center justify-center rounded-2xl bg-[var(--color-bg-soft)] px-5 text-[13px] font-semibold text-[var(--color-fg)] group-hover:bg-[var(--color-border-soft)]">
+          {ctaLabelFor(integration)}
+        </span>
+      )}
+    </button>
+  );
+}
+
+function ctaLabelFor(i: Integration): string {
+  if (i.state === "connected") return "מחובר · נהל הגדרות";
+  if (i.state === "waiting") return "השלם הגדרות";
+  return "חבר עכשיו";
+}
+
+function StatusPill({
+  state,
+  comingSoon,
+}: {
+  state: Integration["state"];
+  comingSoon?: boolean;
+}) {
+  if (comingSoon) {
+    return (
+      <span className="inline-flex items-center rounded-full bg-[#FFF4C8] px-2.5 py-1 text-[11px] font-semibold text-[#8A6500]">
+        בקרוב!
+      </span>
+    );
+  }
+  switch (state) {
+    case "connected":
+      return (
+        <span className="inline-flex items-center rounded-full bg-[#DEF56A] px-2.5 py-1 text-[11px] font-semibold text-[#3C5400]">
+          מחובר
+        </span>
+      );
+    case "waiting":
+      return (
+        <span className="inline-flex items-center rounded-full bg-[#FFE0E2] px-2.5 py-1 text-[11px] font-semibold text-[#9F1239]">
+          המתנה לחיבור
+        </span>
+      );
+    default:
+      return (
+        <span className="inline-flex items-center rounded-full bg-[var(--color-bg-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-fg-muted)]">
+          לא מחובר
+        </span>
+      );
+  }
+}

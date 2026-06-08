@@ -35,23 +35,31 @@ import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
 import {
-  FILTER_OPERATORS,
-  type FilterConditionBase,
-  type FilterLogic,
-  type FilterOp,
+  addConditionToGroup,
+  addGroupToGroup,
+  countConditions,
   computeAutofitWidth,
+  emptyTree,
   fmtDate,
   fmtDateWithTime,
   normalizeFilters as normalizeFiltersShared,
+  removeNode,
+  updateCondition as updateConditionInTree,
+  updateGroupLogic as updateGroupLogicInTree,
+  type FilterColumnDef,
+  type FilterColumnType,
+  type FilterCondition as FilterConditionT,
+  type FilterTree,
 } from "@/lib/dashboard-utils";
 import type { Contact } from "@/lib/db/contact-types";
 import {
   type CrmDocument,
   type DocColKey,
+  type DocumentDeliveryMethod,
   type DocumentInput,
   type DocumentRecipient,
   type DocumentStatus,
-  type SignatureBox,
+  type SignatureField,
   DOCUMENT_COLUMNS,
   DOCUMENT_STATUSES,
   DOCUMENT_STATUS_CONFIG,
@@ -59,10 +67,24 @@ import {
   documentMatchesTextSearch,
   documentRecipients,
 } from "@/lib/db/document-types";
-import { evaluateFilterChain } from "@/lib/evaluate-filter-chain";
+import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { saveSegments } from "@/lib/segments-storage";
 
-type FilterCondition = FilterConditionBase<DocColKey>;
+const DOC_COLUMN_TYPES: Record<DocColKey, FilterColumnType> = {
+  docNumber: "text",
+  status: "dropdown",
+  recipient: "text",
+  linkedPipeline: "text",
+  expiresAt: "date",
+  sentAt: "date",
+  signedAt: "date",
+  signatureProgress: "text",
+  createdAt: "date",
+  actions: "text",
+};
+
+const docColumnType = (key: string): FilterColumnType =>
+  DOC_COLUMN_TYPES[key as DocColKey] ?? "text";
 
 // Columns that group meaningfully. Everything else is too granular to bucket.
 const GROUPABLE: DocColKey[] = ["status", "expiresAt", "createdAt"];
@@ -73,14 +95,19 @@ import {
   setDocumentsStatusAction,
   uploadDocumentPdfAction,
   attachPdfToDocumentAction,
+  createDocumentActivityAction,
+  resetDocumentSignaturesAction,
 } from "@/app/dashboard/documents/actions";
 import { DocumentDrawerPanel } from "@/components/dashboard/DocumentDrawerPanel";
+import { buildMentionOptions } from "@/lib/task-mentions";
+import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
+import type { Task } from "@/lib/db/task-types";
 import { NewDocumentDialog } from "@/components/dashboard/NewDocumentDialog";
+import { ConfirmDeleteDialog } from "@/components/dashboard/TasksView";
 
 const TABS: { value: "הכל" | DocumentStatus; label: string }[] = [
   { value: "הכל", label: "הכל" },
   { value: "טיוטה", label: "טיוטה" },
-  { value: "נשלח ללקוח", label: "נשלח" },
   { value: "ממתין לחתימה", label: "ממתין לחתימה" },
   { value: "חתום", label: "חתום" },
 ];
@@ -91,7 +118,11 @@ const DEFAULT_COL_WIDTH: Record<DocColKey, number> = {
   recipient: 220,
   linkedPipeline: 200,
   expiresAt: 170,
+  sentAt: 160,
+  signedAt: 160,
+  signatureProgress: 120,
   createdAt: 160,
+  actions: 160,
 };
 const FALLBACK_COL_WIDTH = 170;
 const MIN_COL_WIDTH = 64;
@@ -107,7 +138,7 @@ const DEFAULT_COLUMN_ORDER: DocColKey[] = DOCUMENT_COLUMNS.map((c) => c.key);
 
 type SavedSegment = {
   name: string;
-  filters: FilterCondition[];
+  filters: FilterTree<DocColKey>;
   hiddenCols: string[];
   groupKey: DocColKey | null;
   sortKey: DocColKey | null;
@@ -115,8 +146,8 @@ type SavedSegment = {
   columnOrder: DocColKey[];
 };
 
-const normalizeFilters = (raw: unknown): FilterCondition[] =>
-  normalizeFiltersShared<DocColKey>(raw, "docNumber");
+const normalizeFilters = (raw: unknown): FilterTree<DocColKey> =>
+  normalizeFiltersShared<DocColKey>(raw, "docNumber", DOC_COLUMN_TYPES);
 
 function readJson<T = unknown>(key: string): T | null {
   if (typeof window === "undefined") return null;
@@ -131,10 +162,19 @@ function readJson<T = unknown>(key: string): T | null {
 export function DocumentsView({
   initialDocuments = [],
   linkableContacts = [],
+  pipelines = [],
+  opportunities = [],
+  tasks = [],
   currentUser = "אני",
 }: {
   initialDocuments?: CrmDocument[];
   linkableContacts?: Contact[];
+  /** Pipelines available for filter dropdowns / entity-link fields. */
+  pipelines?: Pipeline[];
+  /** Real PipelineItem rows surfaced as @-mention candidates. */
+  opportunities?: PipelineItem[];
+  /** Real Task rows surfaced as @-mention candidates. */
+  tasks?: Task[];
   currentUser?: string;
 }) {
   // SSR-safe defaults — every state seeded with the same value the server
@@ -151,7 +191,33 @@ export function DocumentsView({
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [newDocOpen, setNewDocOpen] = React.useState(false);
+  // Pre-selected initial recipient id for the new-document dialog. Set
+  // by the `?new=1&contactId=<id>` URL coming from a Contact drawer's
+  // "Create Document" quick action.
+  const [newDocInitialRecipientId, setNewDocInitialRecipientId] =
+    React.useState<string | undefined>();
   const [openDoc, setOpenDoc] = React.useState<CrmDocument | null>(null);
+  // Auto-open the new-document dialog when arriving from a Contact
+  // drawer's quick action.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") !== "1") return;
+    const cid = params.get("contactId") ?? undefined;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (cid) setNewDocInitialRecipientId(cid);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNewDocOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("new");
+    url.searchParams.delete("contactId");
+    window.history.replaceState({}, "", url.toString());
+  }, []);
+  // Ids pending deletion via the styled confirm dialog. Null when no
+  // confirmation is open; a non-empty array while the user is deciding.
+  const [pendingDeleteIds, setPendingDeleteIds] = React.useState<
+    string[] | null
+  >(null);
   const [toast, setToast] = React.useState<string | null>(null);
   const [excelOpen, setExcelOpen] = React.useState(false);
   const [editingCell, setEditingCell] = React.useState<{
@@ -242,7 +308,9 @@ export function DocumentsView({
 
   const [hiddenCols, setHiddenCols] = React.useState<Set<string>>(new Set());
   const [groupKey, setGroupKey] = React.useState<DocColKey | null>(null);
-  const [filters, setFilters] = React.useState<FilterCondition[]>([]);
+  const [filters, setFilters] = React.useState<FilterTree<DocColKey>>(() =>
+    emptyTree<DocColKey>(),
+  );
   const [columnOrder, setColumnOrder] =
     React.useState<DocColKey[]>(DEFAULT_COLUMN_ORDER);
 
@@ -295,7 +363,7 @@ export function DocumentsView({
   const buildEmptySegmentSnapshot = React.useCallback(
     (name: string): SavedSegment => ({
       name,
-      filters: [],
+      filters: emptyTree<DocColKey>(),
       hiddenCols: [],
       groupKey: null,
       sortKey: null,
@@ -323,7 +391,7 @@ export function DocumentsView({
   const applySegmentState = React.useCallback(
     (seg: SavedSegment | undefined) => {
       if (!seg) {
-        setFilters([]);
+        setFilters(emptyTree<DocColKey>());
         setHiddenCols(new Set());
         setGroupKey(null);
         setSortKey(null);
@@ -512,7 +580,7 @@ export function DocumentsView({
     const cur = buildSegmentSnapshot(name ?? "");
     if (!saved) {
       return (
-        cur.filters.length > 0 ||
+        countConditions(cur.filters) > 0 ||
         cur.hiddenCols.length > 0 ||
         cur.groupKey !== null ||
         cur.sortKey !== null ||
@@ -532,10 +600,21 @@ export function DocumentsView({
   }, [segments, activeSegment, savedSegments, buildSegmentSnapshot]);
 
   const orderedColumns = React.useMemo(
-    () =>
-      columnOrder
+    () => {
+      const ordered = columnOrder
         .map((k) => DOCUMENT_COLUMNS.find((c) => c.key === k))
-        .filter((c): c is (typeof DOCUMENT_COLUMNS)[number] => !!c),
+        .filter((c): c is (typeof DOCUMENT_COLUMNS)[number] => !!c);
+      // Auto-append any registry column that's missing from the user's
+      // stored order. Without this, columns introduced after a user
+      // already saved a segment / column-order preference (sent date,
+      // signed date, signature progress, actions) would silently stay
+      // hidden until the user manually reset their layout.
+      const seen = new Set(ordered.map((c) => c.key));
+      for (const c of DOCUMENT_COLUMNS) {
+        if (!seen.has(c.key)) ordered.push(c);
+      }
+      return ordered;
+    },
     [columnOrder],
   );
   const visibleColumns = orderedColumns.filter((c) => !hiddenCols.has(c.key));
@@ -543,23 +622,20 @@ export function DocumentsView({
   const labelOf = (key: string) =>
     DOCUMENT_COLUMNS.find((c) => c.key === key)?.label ?? key;
 
-  const addFilter = () =>
-    setFilters((prev) => [
-      ...prev,
-      {
-        id: `f_${Date.now()}_${Math.random().toString(36).slice(2)}`,
-        column: "docNumber",
-        op: "מכיל",
-        value: "",
-        logic: "AND",
-      },
-    ]);
-  const updateFilter = (id: string, patch: Partial<FilterCondition>) =>
+  const handleAddCondition = (groupId: string, column: DocColKey) =>
     setFilters((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, ...patch } : f)),
+      addConditionToGroup(prev, groupId, column, docColumnType(column)),
     );
-  const removeFilter = (id: string) =>
-    setFilters((prev) => prev.filter((f) => f.id !== id));
+  const handleAddGroup = (groupId: string) =>
+    setFilters((prev) => addGroupToGroup(prev, groupId));
+  const handleUpdateCondition = (
+    conditionId: string,
+    patch: Partial<FilterConditionT<DocColKey>>,
+  ) => setFilters((prev) => updateConditionInTree(prev, conditionId, patch));
+  const handleUpdateGroupLogic = (groupId: string, logic: "AND" | "OR") =>
+    setFilters((prev) => updateGroupLogicInTree(prev, groupId, logic));
+  const handleRemoveNode = (nodeId: string) =>
+    setFilters((prev) => removeNode(prev, nodeId));
 
   const toggleColumn = (key: string) =>
     setHiddenCols((prev) => {
@@ -610,16 +686,14 @@ export function DocumentsView({
         : documents.filter((d) => d.status === activeTab);
     rows = rows.filter((d) => documentMatchesTextSearch(d, query));
 
-    if (filters.length > 0) {
+    if (countConditions(filters) > 0) {
       rows = rows.filter((d) =>
-        evaluateFilterChain(filters, (f) => {
-          const v = documentColumnValue(d, f.column, fmtDate).toLowerCase();
-          const needle = (f.value ?? "").toLowerCase();
-          if (f.op === "לא ריק") return v.trim().length > 0;
-          if (f.op === "שווה ל") return v === needle;
-          if (f.op === "מתחיל ב") return v.startsWith(needle);
-          return v.includes(needle);
-        }),
+        evaluateFilterTree(
+          filters,
+          d,
+          (item, col) => documentColumnValue(item, col, fmtDate),
+          currentUser,
+        ),
       );
     }
 
@@ -646,14 +720,15 @@ export function DocumentsView({
   const handleCreate = async (
     input: DocumentInput,
     pdfFile: File | null,
-    signatureBox: SignatureBox | null,
+    signatureFields: SignatureField[],
     sendImmediately: boolean,
+    deliveryMethod: DocumentDeliveryMethod,
   ) => {
-    const status: DocumentStatus = sendImmediately ? "נשלח ללקוח" : "טיוטה";
+    const status: DocumentStatus = sendImmediately ? "ממתין לחתימה" : "טיוטה";
     const res = await createDocumentAction({
       ...input,
       status,
-      signatureBox,
+      signatureFields,
     });
     if (res.error || !res.data) {
       showToast(res.error ?? "שגיאה ביצירת מסמך");
@@ -675,13 +750,29 @@ export function DocumentsView({
           created.id,
           up.path,
           pdfFile.name,
-          signatureBox,
+          signatureFields,
         );
-        if (att.data) created = att.data;
+        if (att.error) {
+          // PDF made it to storage but linking it to the row failed.
+          // Surface the actual error — silently dropping it leaves the
+          // user with a row that shows "no PDF" in the drawer and no clue
+          // why. Common cause: a pending DB migration that adds the
+          // signature_fields / password_hash columns hasn't been applied.
+          showToast(`קישור ה-PDF נכשל: ${att.error}`);
+        } else if (att.data) {
+          created = att.data;
+        }
       }
     }
     setDocuments((prev) => [created, ...prev]);
-    showToast(sendImmediately ? "המסמך נשלח לחתימה" : "המסמך נשמר כטיוטה");
+    if (!pdfFile || created.pdfPath) {
+      // Fire the delivery channel only on actual send. Drafts skip this.
+      if (sendImmediately) {
+        await deliverSignLink(created, deliveryMethod, showToast, currentUser);
+      } else {
+        showToast("המסמך נשמר כטיוטה");
+      }
+    }
     setNewDocOpen(false);
   };
 
@@ -700,23 +791,53 @@ export function DocumentsView({
     id: string,
     patch: Partial<DocumentInput>,
   ): Promise<CrmDocument | null> => {
+    // Optimistic update — apply the patch to local state BEFORE awaiting the
+    // server. Chip pickers, status toggles etc. read from this state, so the
+    // UI reflects the change immediately even if the round-trip is slow.
+    // Capture `before` so we can roll back if the server rejects the patch.
+    const before = documents.find((d) => d.id === id);
+    if (!before) return null;
+    // Mirror the server's auto-clear of sent_at on draft transitions so
+    // the optimistic state matches the row we'll get back. Without this,
+    // toggling back to draft would briefly keep the stale "תאריך שליחה"
+    // visible until the server round-trip lands.
+    const optimisticPatch =
+      patch.status === "טיוטה" && before.sentAt
+        ? { ...patch, sentAt: null }
+        : patch;
+    setDocuments((prev) =>
+      prev.map((d) =>
+        d.id === id ? ({ ...d, ...optimisticPatch } as CrmDocument) : d,
+      ),
+    );
     const res = await updateDocumentAction(id, patch);
     if (res.error || !res.data) {
+      setDocuments((prev) => prev.map((d) => (d.id === id ? before : d)));
       showToast(res.error ?? "שמירה נכשלה");
       return null;
     }
     setDocuments((prev) => prev.map((d) => (d.id === id ? res.data! : d)));
+    // Audit-log a status change. Other field edits aren't logged at this
+    // level — the drawer's activity composer covers explicit notes.
+    if (patch.status !== undefined && patch.status !== before.status) {
+      void createDocumentActivityAction(
+        id,
+        `סטטוס המסמך עודכן מ-"${before.status}" ל-"${patch.status}" על ידי ${currentUser}.`,
+        currentUser,
+        "מנהל",
+      );
+    }
     return res.data;
   };
 
-  const handleDelete = async (ids: string[]) => {
+  // Open the styled confirm dialog. The actual deletion runs from
+  // `executeDelete` only after the user confirms.
+  const handleDelete = (ids: string[]) => {
     if (ids.length === 0) return;
-    const ok = window.confirm(
-      ids.length === 1
-        ? "האם למחוק את המסמך?"
-        : `האם למחוק ${ids.length} מסמכים?`,
-    );
-    if (!ok) return;
+    setPendingDeleteIds(ids);
+  };
+
+  const executeDelete = async (ids: string[]) => {
     const res = await deleteDocumentsAction(ids);
     if (res.error) {
       showToast(res.error);
@@ -731,14 +852,28 @@ export function DocumentsView({
   const handleBulkStatus = async (status: DocumentStatus) => {
     const ids = Array.from(selected);
     if (ids.length === 0) return;
+    // Snapshot the affected rows' prior status before mutating so we can
+    // roll back cleanly if the server rejects the change.
+    const idSet = new Set(ids);
+    const priorStatus = new Map<string, DocumentStatus>();
+    for (const d of documents) {
+      if (idSet.has(d.id)) priorStatus.set(d.id, d.status);
+    }
+    setDocuments((prev) =>
+      prev.map((d) => (idSet.has(d.id) ? { ...d, status } : d)),
+    );
     const res = await setDocumentsStatusAction(ids, status);
     if (res.error) {
+      setDocuments((prev) =>
+        prev.map((d) =>
+          idSet.has(d.id) && priorStatus.has(d.id)
+            ? { ...d, status: priorStatus.get(d.id)! }
+            : d,
+        ),
+      );
       showToast(res.error);
       return;
     }
-    setDocuments((prev) =>
-      prev.map((d) => (ids.includes(d.id) ? { ...d, status } : d)),
-    );
     showToast("הסטטוס עודכן");
   };
 
@@ -886,18 +1021,33 @@ export function DocumentsView({
               icon={<FilterGlyph />}
               label="סינון נתונים"
               width={280}
-              active={filters.length > 0}
+              active={countConditions(filters) > 0}
             >
               <FilterChainPanel<DocColKey>
-                filters={filters}
-                columnOptions={DOCUMENT_COLUMNS.map((c) => ({
-                  value: c.key as string,
-                  label: c.label,
-                }))}
-                onAdd={addFilter}
-                onUpdate={updateFilter}
-                onRemove={removeFilter}
-                onClear={() => setFilters([])}
+                tree={filters}
+                currentUserName={currentUser}
+                columnDefs={DOCUMENT_COLUMNS.map<FilterColumnDef<DocColKey>>(
+                  (c) => ({
+                    value: c.key,
+                    label: c.label,
+                    type: docColumnType(c.key),
+                    options:
+                      c.key === "status"
+                        ? DOCUMENT_STATUSES.map((s) => ({
+                            value: s,
+                            label: s,
+                          }))
+                        : undefined,
+                  }),
+                )}
+                onAddCondition={(gid, col) =>
+                  handleAddCondition(gid, col as DocColKey)
+                }
+                onAddGroup={handleAddGroup}
+                onUpdateCondition={handleUpdateCondition}
+                onUpdateGroupLogic={handleUpdateGroupLogic}
+                onRemoveNode={handleRemoveNode}
+                onClear={() => setFilters(emptyTree<DocColKey>())}
               />
             </ToolbarPopover>
 
@@ -920,6 +1070,8 @@ export function DocumentsView({
                 value={sortKey}
                 onChange={(k) => setSortKey(k as typeof sortKey)}
                 onClose={() => setOpenTool(null)}
+                direction={sortDir}
+                onDirectionChange={setSortDir}
               />
             </ToolbarPopover>
 
@@ -965,18 +1117,23 @@ export function DocumentsView({
                 collisionDetection={closestCenter}
                 onDragEnd={handleColumnDragEnd}
               >
+                {/* Iterate `orderedColumns` (the merged set) rather than
+                    `columnOrder` (the raw stored order) so any registry
+                    columns auto-appended for new features are also listed
+                    here. Otherwise users with an old saved column order
+                    would never see the toggle for newly-added columns. */}
                 <div className="py-1.5">
                   <SortableContext
-                    items={columnOrder}
+                    items={orderedColumns.map((c) => c.key)}
                     strategy={verticalListSortingStrategy}
                   >
-                    {columnOrder.map((key) => (
+                    {orderedColumns.map((c) => (
                       <SortableColumnRow
-                        key={key}
-                        colKey={key}
-                        label={labelOf(key)}
-                        visible={!hiddenCols.has(key)}
-                        onToggle={() => toggleColumn(key)}
+                        key={c.key}
+                        colKey={c.key}
+                        label={labelOf(c.key)}
+                        visible={!hiddenCols.has(c.key)}
+                        onToggle={() => toggleColumn(c.key)}
                       />
                     ))}
                   </SortableContext>
@@ -1042,10 +1199,10 @@ export function DocumentsView({
       </div>
 
       <ActiveFiltersBar<DocColKey>
-        filters={filters}
+        tree={filters}
         labelOf={(k) => labelOf(k as string)}
-        onRemove={removeFilter}
-        onClear={() => setFilters([])}
+        onRemove={handleRemoveNode}
+        onClear={() => setFilters(emptyTree<DocColKey>())}
         onSave={saveCurrentSegment}
         onSaveAs={saveAsNewSegment}
         saveDisabled={!isDirty}
@@ -1180,6 +1337,29 @@ export function DocumentsView({
                         }
                         onEditCommit={(raw) => commitCellEdit(doc, col.key, raw)}
                         onEditCancel={() => setEditingCell(null)}
+                        onCopyLink={() => quickCopyLink(doc, showToast)}
+                        onSendEmail={() => {
+                          // Sending the link auto-transitions a draft
+                          // out into "ממתין לחתימה" — same behavior the
+                          // drawer's email button has via markSent. Fires
+                          // through handleUpdate so the optimistic patch +
+                          // server save + status-change activity log all
+                          // run through the regular pipeline.
+                          if (doc.status === "טיוטה") {
+                            void handleUpdate(doc.id, {
+                              status: "ממתין לחתימה",
+                            });
+                          }
+                          void quickSendEmail(doc, showToast, currentUser);
+                        }}
+                        onSendWhatsapp={() => {
+                          if (doc.status === "טיוטה") {
+                            void handleUpdate(doc.id, {
+                              status: "ממתין לחתימה",
+                            });
+                          }
+                          void quickSendWhatsapp(doc, showToast, currentUser);
+                        }}
                       />
                     ))}
                   </tr>
@@ -1527,7 +1707,11 @@ export function DocumentsView({
       {newDocOpen && (
         <NewDocumentDialog
           linkableContacts={linkableContacts}
-          onClose={() => setNewDocOpen(false)}
+          initialRecipientId={newDocInitialRecipientId}
+          onClose={() => {
+            setNewDocOpen(false);
+            setNewDocInitialRecipientId(undefined);
+          }}
           onSave={handleCreate}
         />
       )}
@@ -1541,6 +1725,49 @@ export function DocumentsView({
           onUpdate={handleUpdate}
           onDelete={() => handleDelete([openDocLive.id])}
           onToast={showToast}
+          mentionOptions={buildMentionOptions({
+            contacts: linkableContacts,
+            opportunities,
+            tasks,
+          })}
+          onResetSignatures={async (id) => {
+            const res = await resetDocumentSignaturesAction(id);
+            if (res.error || !res.data) {
+              showToast(res.error ?? "איפוס נכשל");
+              return;
+            }
+            setDocuments((prev) =>
+              prev.map((d) => (d.id === id ? res.data! : d)),
+            );
+            showToast("החתימות אופסו בהצלחה");
+            void createDocumentActivityAction(
+              id,
+              `החתימות אופסו על ידי ${currentUser}.`,
+              currentUser,
+              "מנהל",
+            );
+          }}
+        />
+      )}
+
+      {pendingDeleteIds && (
+        <ConfirmDeleteDialog
+          title={
+            pendingDeleteIds.length === 1
+              ? "מחיקת מסמך"
+              : `מחיקת ${pendingDeleteIds.length} מסמכים`
+          }
+          message={
+            pendingDeleteIds.length === 1
+              ? "האם למחוק את המסמך? פעולה זו אינה ניתנת לביטול."
+              : `האם למחוק ${pendingDeleteIds.length} מסמכים? פעולה זו אינה ניתנת לביטול.`
+          }
+          onCancel={() => setPendingDeleteIds(null)}
+          onConfirm={() => {
+            const ids = pendingDeleteIds;
+            setPendingDeleteIds(null);
+            void executeDelete(ids);
+          }}
         />
       )}
 
@@ -1589,6 +1816,12 @@ function docColEditValue(
       return doc.docNumber;
     case "createdAt":
       return doc.createdAt;
+    case "sentAt":
+    case "signedAt":
+    case "signatureProgress":
+    case "actions":
+      // Tracking + actions columns are never inline-edited.
+      return "";
   }
   void contacts;
   return "";
@@ -1649,6 +1882,9 @@ function DocBodyCell({
   onEditStart,
   onEditCommit,
   onEditCancel,
+  onCopyLink,
+  onSendEmail,
+  onSendWhatsapp,
 }: {
   colKey: DocColKey;
   doc: CrmDocument;
@@ -1661,14 +1897,22 @@ function DocBodyCell({
   onEditStart: () => void;
   onEditCommit: (raw: string) => void;
   onEditCancel: () => void;
+  onCopyLink: () => void;
+  onSendEmail: () => void;
+  onSendWhatsapp: () => void;
 }) {
-  // docNumber opens the drawer; createdAt is read-only; status uses its own
-  // pill menu. Everything else is editable inline (except while bulk-selecting).
+  // docNumber opens the drawer; the tracking + actions columns are
+  // read-only; status uses its own pill menu. Everything else is editable
+  // inline (except while bulk-selecting).
   const editable =
     !selectionMode &&
     colKey !== "docNumber" &&
     colKey !== "createdAt" &&
-    colKey !== "status";
+    colKey !== "status" &&
+    colKey !== "sentAt" &&
+    colKey !== "signedAt" &&
+    colKey !== "signatureProgress" &&
+    colKey !== "actions";
 
   const wrap = (display: React.ReactNode, dir?: "ltr" | "rtl") => (
     <InlineEditCell
@@ -1750,6 +1994,64 @@ function DocBodyCell({
           {wrap(fmtDateWithTime(doc.expiresAt), "ltr")}
         </Td>
       );
+    case "sentAt":
+      return (
+        <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
+          {doc.sentAt ? fmtDateWithTime(doc.sentAt) : (
+            <span className="text-[var(--color-fg-subtle)]">—</span>
+          )}
+        </Td>
+      );
+    case "signedAt":
+      return (
+        <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
+          {doc.signedAt ? fmtDateWithTime(doc.signedAt) : (
+            <span className="text-[var(--color-fg-subtle)]">—</span>
+          )}
+        </Td>
+      );
+    case "signatureProgress": {
+      const total = (doc.signatureFields ?? []).length;
+      if (total === 0) {
+        return (
+          <Td className="text-center">
+            <span className="text-[var(--color-fg-subtle)]">—</span>
+          </Td>
+        );
+      }
+      return (
+        <Td className="text-center">
+          <span
+            className="inline-flex items-center rounded-full bg-[var(--color-bg-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--color-fg-muted)]"
+            translate="no"
+          >
+            {total}
+          </span>
+        </Td>
+      );
+    }
+    case "actions":
+      return (
+        <Td className="text-center">
+          <div className="inline-flex items-center gap-1">
+            <DocActionButton
+              label="העתק קישור"
+              onClick={onCopyLink}
+              icon={<DocLinkGlyph />}
+            />
+            <DocActionButton
+              label="שליחה במייל"
+              onClick={onSendEmail}
+              icon={<DocMailGlyph />}
+            />
+            <DocActionButton
+              label="שליחה בוואטסאפ"
+              onClick={onSendWhatsapp}
+              icon={<DocWhatsappGlyph />}
+            />
+          </div>
+        </Td>
+      );
     case "createdAt":
       return (
         <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
@@ -1757,6 +2059,60 @@ function DocBodyCell({
         </Td>
       );
   }
+}
+
+/** Small icon button used in the table's Quick Actions cell. Keeps each
+ *  action small (28×28) so a single row stays visually quiet; the tooltip
+ *  exposes the label for both mouse-hover and screen readers. */
+function DocActionButton({
+  label,
+  icon,
+  onClick,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClick();
+      }}
+      title={label}
+      aria-label={label}
+      className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+    >
+      {icon}
+    </button>
+  );
+}
+
+function DocLinkGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
+function DocMailGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="m3 7 9 6 9-6" />
+    </svg>
+  );
+}
+
+function DocWhatsappGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 2.1.55 4.15 1.6 5.96L2 22l4.27-1.12a9.93 9.93 0 0 0 5.77 1.82h.01c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.84 9.84 0 0 0 12.04 2zm5.78 13.95c-.24.69-1.42 1.32-1.96 1.4-.5.07-1.13.1-1.82-.12-.42-.13-.95-.31-1.64-.61-2.88-1.24-4.76-4.14-4.9-4.33-.14-.19-1.17-1.56-1.17-2.98 0-1.42.74-2.12 1.01-2.4.27-.28.59-.35.79-.35.2 0 .39 0 .56.01.18.01.43-.07.67.51.24.59.83 2.02.9 2.17.07.14.12.31.02.5-.1.19-.15.31-.29.48-.14.17-.3.38-.43.51-.14.13-.29.28-.13.55.16.27.72 1.18 1.54 1.91 1.06.94 1.95 1.23 2.22 1.37.27.14.43.12.59-.07.16-.19.69-.81.88-1.08.19-.27.38-.23.64-.14.27.1 1.69.8 1.98.94.29.14.49.21.55.33.07.12.07.69-.17 1.38z" />
+    </svg>
+  );
 }
 
 /** Two-letter initials from a display name. */
@@ -2212,12 +2568,27 @@ function DocRecipientsInlineCell({
                       <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
                         {c.fullName}
                       </span>
-                      <span
-                        dir="ltr"
-                        className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
-                      >
-                        {c.phone || c.email || (c.company ?? "")}
-                      </span>
+                      {c.phone && (
+                        <span
+                          dir="ltr"
+                          className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                        >
+                          {c.phone}
+                        </span>
+                      )}
+                      {c.email && (
+                        <span
+                          dir="ltr"
+                          className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                        >
+                          {c.email}
+                        </span>
+                      )}
+                      {!c.phone && !c.email && c.company && (
+                        <span className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]">
+                          {c.company}
+                        </span>
+                      )}
                     </span>
                   </button>
                 );
@@ -2347,6 +2718,169 @@ function DocStatusInlineCell({
           document.body,
         )}
     </>
+  );
+}
+
+/* --------------------------------------------------------------------------
+ * Table-level Quick Actions. Same channels as `deliverSignLink` but with
+ * per-action audit-log entries written via the document_activities table.
+ * Copy-link is intentionally NOT logged (per product spec — copying a link
+ * isn't a customer-facing event).
+ * ------------------------------------------------------------------------ */
+
+function buildSignUrl(doc: CrmDocument): string | null {
+  if (!doc.signToken || typeof window === "undefined") return null;
+  return `${window.location.origin}/sign/${doc.signToken}`;
+}
+
+function buildRecipient(doc: CrmDocument): {
+  name: string;
+  email: string;
+  phone: string;
+} {
+  const primary = doc.recipients?.[0] ?? null;
+  return {
+    name: primary?.name ?? doc.recipientName ?? "",
+    email: primary?.email ?? doc.recipientEmail ?? "",
+    phone: (primary?.phone ?? doc.recipientPhone ?? "").replace(/[^\d]/g, ""),
+  };
+}
+
+/** Copy the public sign link to the clipboard. Intentionally NOT logged
+ *  in the document activity feed — it's a private sender action. */
+async function quickCopyLink(
+  doc: CrmDocument,
+  showToast: (m: string) => void,
+): Promise<void> {
+  const signUrl = buildSignUrl(doc);
+  if (!signUrl) {
+    showToast("חסר קישור חתימה למסמך");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(signUrl);
+    showToast("הקישור הועתק");
+  } catch {
+    showToast("ההעתקה נכשלה");
+  }
+}
+
+/** Open the system mail client with the sign link + the doc's `emailNotes`
+ *  prepended to the body. Logs an audit entry. */
+async function quickSendEmail(
+  doc: CrmDocument,
+  showToast: (m: string) => void,
+  currentUser: string,
+): Promise<void> {
+  const signUrl = buildSignUrl(doc);
+  if (!signUrl) {
+    showToast("חסר קישור חתימה למסמך");
+    return;
+  }
+  const { name, email } = buildRecipient(doc);
+  const subject = encodeURIComponent(
+    `חתימה דיגיטלית: ${doc.title || doc.docNumber}`,
+  );
+  const intro = doc.emailNotes?.trim();
+  const body = encodeURIComponent(
+    `שלום ${name},\n\n${intro ? `${intro}\n\n` : ""}נשלח אליך מסמך לחתימה.\nליחצו כאן לחתימה: ${signUrl}\n`,
+  );
+  window.location.assign(`mailto:${email}?subject=${subject}&body=${body}`);
+  showToast("פותח לקוח מייל…");
+  void createDocumentActivityAction(
+    doc.id,
+    `המסמך נשלח במייל על ידי ${currentUser}.`,
+    currentUser,
+    "מנהל",
+  );
+}
+
+/** Open WhatsApp Web/desktop with a prefilled message + the doc's
+ *  `emailNotes` prepended. Logs an audit entry. */
+async function quickSendWhatsapp(
+  doc: CrmDocument,
+  showToast: (m: string) => void,
+  currentUser: string,
+): Promise<void> {
+  const signUrl = buildSignUrl(doc);
+  if (!signUrl) {
+    showToast("חסר קישור חתימה למסמך");
+    return;
+  }
+  const { name, phone } = buildRecipient(doc);
+  const intro = doc.emailNotes?.trim();
+  const text = encodeURIComponent(
+    `שלום ${name},\n${intro ? `${intro}\n` : ""}נשלח אליך מסמך לחתימה: ${signUrl}`,
+  );
+  const url = phone
+    ? `https://wa.me/${phone}?text=${text}`
+    : `https://wa.me/?text=${text}`;
+  window.open(url, "_blank", "noopener,noreferrer");
+  showToast("פותח וואטסאפ…");
+  void createDocumentActivityAction(
+    doc.id,
+    `המסמך נשלח בוואטסאפ על ידי ${currentUser}.`,
+    currentUser,
+    "מנהל",
+  );
+}
+
+/** Fire the chosen client-side delivery channel for a freshly-created
+ *  document. Email opens the system handler with a prefilled body;
+ *  WhatsApp opens wa.me with the recipient's phone if available. The
+ *  document is already saved on the server with status "ממתין לחתימה".
+ *  Audit-logs the delivery via the activity feed. */
+async function deliverSignLink(
+  doc: CrmDocument,
+  method: DocumentDeliveryMethod,
+  showToast: (m: string) => void,
+  currentUser: string = "אני",
+): Promise<void> {
+  if (!doc.signToken) {
+    showToast("חסר קישור חתימה למסמך");
+    return;
+  }
+  if (typeof window === "undefined") return;
+  const signUrl = `${window.location.origin}/sign/${doc.signToken}`;
+  const primary = doc.recipients?.[0] ?? null;
+  const name = primary?.name ?? doc.recipientName ?? "";
+  const phone = (primary?.phone ?? doc.recipientPhone ?? "").replace(
+    /[^\d]/g,
+    "",
+  );
+  const email = primary?.email ?? doc.recipientEmail ?? "";
+  const title = doc.title || doc.docNumber;
+
+  const intro = doc.emailNotes?.trim();
+  if (method === "email") {
+    const subject = encodeURIComponent(`חתימה דיגיטלית: ${title}`);
+    const body = encodeURIComponent(
+      `שלום ${name},\n\n${intro ? `${intro}\n\n` : ""}נשלח אליך מסמך לחתימה.\nליחצו כאן לחתימה: ${signUrl}\n`,
+    );
+    window.location.assign(`mailto:${email}?subject=${subject}&body=${body}`);
+    showToast("פותח לקוח מייל…");
+    void createDocumentActivityAction(
+      doc.id,
+      `המסמך נשלח במייל על ידי ${currentUser}.`,
+      currentUser,
+      "מנהל",
+    );
+    return;
+  }
+  // method === "whatsapp"
+  const text = encodeURIComponent(
+    `שלום ${name},\n${intro ? `${intro}\n` : ""}נשלח אליך מסמך לחתימה: ${signUrl}`,
+  );
+  const url = phone
+    ? `https://wa.me/${phone}?text=${text}`
+    : `https://wa.me/?text=${text}`;
+  window.open(url, "_blank", "noopener,noreferrer");
+  showToast("פותח וואטסאפ…");
+  void createDocumentActivityAction(
+    doc.id,
+    `המסמך נשלח בוואטסאפ על ידי ${currentUser}.`,
+    currentUser,
+    "מנהל",
   );
 }
 

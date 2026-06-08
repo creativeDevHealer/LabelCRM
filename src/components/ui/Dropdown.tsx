@@ -5,7 +5,9 @@ import { createPortal } from "react-dom";
 
 export type DropdownOption = {
   value: string;
-  label: string;
+  /** Rich label — can be a string or any React node (icon + text, swatch
+   *  bullet + name, etc.). Strings remain the common case. */
+  label: React.ReactNode;
   hint?: string;
 };
 
@@ -20,6 +22,10 @@ type DropdownProps = {
   className?: string;
   menuWidth?: number;
   ariaLabel?: string;
+  /** Optional leading icon rendered before the selected label in the
+   *  trigger button. Used by the new-event dialog for the calendar /
+   *  reminder pills (calendar + bell icons). */
+  leadingIcon?: React.ReactNode;
 };
 
 /**
@@ -36,6 +42,7 @@ export function Dropdown({
   className = "",
   menuWidth,
   ariaLabel,
+  leadingIcon,
 }: DropdownProps) {
   const [open, setOpen] = React.useState(false);
   const [coords, setCoords] = React.useState<{
@@ -111,13 +118,24 @@ export function Dropdown({
         ].join(" ")}
       >
         <span
-          className={
+          className={[
+            "flex min-w-0 flex-1 items-center gap-2",
             current
               ? "text-[var(--color-fg)]"
-              : "text-[var(--color-fg-subtle)]"
-          }
+              : "text-[var(--color-fg-subtle)]",
+          ].join(" ")}
         >
-          {current?.label ?? placeholder}
+          {leadingIcon && (
+            <span
+              aria-hidden="true"
+              className="grid h-5 w-5 shrink-0 place-items-center text-[var(--color-fg-muted)]"
+            >
+              {leadingIcon}
+            </span>
+          )}
+          <span className="min-w-0 flex-1 truncate text-right">
+            {current?.label ?? placeholder}
+          </span>
         </span>
         <svg
           width="14"

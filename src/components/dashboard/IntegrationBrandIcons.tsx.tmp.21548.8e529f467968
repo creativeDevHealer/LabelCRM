@@ -1,0 +1,133 @@
+/**
+ * Brand glyphs for the integration catalog cards. Each integration's
+ * `id` maps to a minimal inline SVG that captures its visual identity.
+ * Fills use `currentColor` so the icon inherits the tile's foreground
+ * color (set by `iconFg` in the catalog entry).
+ *
+ * These are simplified marks, not pixel-perfect copies of the official
+ * brand assets — that lets us keep them as inline SVG instead of
+ * shipping image files, and avoids any licensing/trademark friction
+ * around using the real logos.
+ */
+/**
+ * Map of integration ids to PNG assets in /public/assets. When an
+ * integration appears here, the BrandIcon renders the asset directly
+ * instead of falling through to its inline-SVG variant — the real
+ * brand artwork is preferred whenever available.
+ *
+ * `scale` is a per-asset zoom factor applied via CSS transform — some
+ * PNGs (e.g. voicecenter) ship with transparent padding baked into the
+ * file, so they look small inside the tile even when set to fill it.
+ * Scaling visually crops to the brand mark and bypasses that padding
+ * without needing to re-export the asset.
+ */
+type AssetSpec = { src: string; scale?: number };
+
+const ASSET_BY_ID: Record<string, AssetSpec> = {
+  make: { src: "/assets/make.png" },
+  morning: { src: "/assets/morning.png" },
+  icount: { src: "/assets/icount.png" },
+  voicenter: { src: "/assets/voicecenter.png", scale: 1.6 },
+  "google-calendar": { src: "/assets/calendar.png" },
+  // The Meta artwork covers the Facebook + Instagram family; reusing
+  // it here for Facebook Lead Forms keeps the brand recognisable
+  // without needing a separate "Facebook Lead Forms" PNG.
+  "facebook-lead-forms": { src: "/assets/meta.png" },
+  "whatsapp-business": { src: "/assets/whatsapp.png" },
+  zapier: { src: "/assets/zappier.png" },
+};
+
+export function BrandIcon({
+  id,
+  fallback,
+}: {
+  id: string;
+  fallback?: string;
+}) {
+  // Prefer the PNG asset if we shipped one. The PNG fills the entire
+  // circular tile (`h-full w-full`) with `object-cover` so it reads
+  // like an avatar — flush to the edge, no inner padding. The
+  // surrounding span's `iconBg` becomes invisible behind the image.
+  // `scale` (if set) zooms past the asset's transparent padding so the
+  // visible brand mark fills the tile instead of sitting small inside.
+  const asset = ASSET_BY_ID[id];
+  if (asset) {
+    return (
+      <span className="grid h-full w-full place-items-center overflow-hidden rounded-full">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={asset.src}
+          alt=""
+          className="h-full w-full object-cover"
+          style={
+            asset.scale ? { transform: `scale(${asset.scale})` } : undefined
+          }
+        />
+      </span>
+    );
+  }
+  switch (id) {
+    case "facebook-lead-forms":
+      return <FacebookF />;
+    case "whatsapp-business":
+      return <WhatsApp />;
+    case "zapier":
+      return <ZapierBurst />;
+    default:
+      // Fallback: render the single character from the catalog if no
+      // dedicated brand mark is defined yet.
+      return (
+        <span className="text-[20px] font-bold text-white">
+          {fallback ?? "•"}
+        </span>
+      );
+  }
+}
+
+/* ---------- Individual brand marks ---------- */
+
+function FacebookF() {
+  // Lowercase "f" — the iconic Facebook letter.
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M14.5 21v-7h2.4l.4-3h-2.8V9.1c0-.9.3-1.6 1.6-1.6h1.4V4.7c-.3 0-1.2-.1-2.3-.1-2.3 0-3.8 1.4-3.8 3.9V11H9v3h2.4v7h3.1z" />
+    </svg>
+  );
+}
+
+function WhatsApp() {
+  // Chat bubble with a phone receiver inside — WhatsApp's signature.
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M12.04 2C6.5 2 2.04 6.46 2.04 12c0 1.76.46 3.42 1.27 4.85L2 22l5.3-1.39A9.96 9.96 0 0 0 12.04 22c5.54 0 10-4.46 10-10s-4.46-10-10-10zm5.83 14.13c-.25.7-1.23 1.34-1.85 1.43-.51.08-1.16.11-1.88-.12-.43-.14-.99-.32-1.71-.63-3-1.3-4.96-4.32-5.11-4.52-.15-.2-1.22-1.62-1.22-3.09s.77-2.2 1.04-2.49c.27-.3.59-.37.79-.37.2 0 .39 0 .57.01.18.01.42-.07.66.5.25.58.84 2 .91 2.15.07.15.12.32.02.52-.1.2-.15.32-.3.49-.15.17-.32.38-.46.51-.15.15-.31.31-.13.61.17.3.76 1.25 1.62 2.03 1.11.99 2.04 1.3 2.33 1.45.3.15.47.13.65-.08.18-.21.75-.87.95-1.18.2-.3.4-.25.66-.15.27.1 1.69.8 1.98.95.3.15.49.22.56.34.07.13.07.73-.17 1.43z" />
+    </svg>
+  );
+}
+
+function ZapierBurst() {
+  // Six-pointed sparkle/star — Zapier's brand mark.
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d="M12 2 13.2 9 20.5 8 14.7 12.5 20.5 17l-7.3-1L12 23l-1.2-7L3.5 17l5.8-4.5L3.5 8l7.3 1L12 2z" />
+    </svg>
+  );
+}
+

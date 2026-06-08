@@ -1,0 +1,22 @@
+import { DocumentsView } from "@/components/dashboard/DocumentsView";
+import { listDocuments } from "@/lib/db/documents";
+import { listContacts } from "@/lib/db/contacts";
+import { listPipelines } from "@/lib/db/pipelines";
+import { getCurrentProfile } from "@/lib/db/profile";
+
+export default async function DocumentsPage() {
+  const [documents, contacts, pipelines, profile] = await Promise.all([
+    listDocuments(),
+    listContacts(),
+    listPipelines(),
+    getCurrentProfile(),
+  ]);
+  return (
+    <DocumentsView
+      initialDocuments={documents}
+      linkableContacts={contacts}
+      pipelines={pipelines}
+      currentUser={profile?.full_name?.trim() || "אני"}
+    />
+  );
+}
