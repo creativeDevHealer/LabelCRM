@@ -49,26 +49,32 @@ function MeetingsCard({
   const dateLabel = `${pad(today.getDate())}.${pad(today.getMonth() + 1)}.${String(today.getFullYear()).slice(2)}`;
   return (
     <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5">
-      <header className="flex items-center justify-between">
+      {/* Date sits above the header row, right-aligned (RTL start)
+          per the design — a subtle date stamp anchoring the card. */}
+      <p className="text-right text-[12px] font-medium text-[var(--color-fg-subtle)]">
+        {dateLabel}
+      </p>
+      {/* DOM order in the header row: title cluster FIRST → visual
+          right (RTL start); "מעבר ליומן" link SECOND → visual left
+          (RTL end). Inside the title cluster the icon comes first too
+          so it ends up on the right, matching the tasks card. */}
+      <header className="mt-1 flex items-center justify-between">
+        <h3 className="flex items-center gap-2 text-[14px] font-bold text-[var(--color-fg)]">
+          <CalendarGlyph />
+          <span>פגישות להיום</span>
+          {events.length > 0 && (
+            <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[11px] font-bold text-white">
+              {events.length}
+            </span>
+          )}
+        </h3>
         <Link
           href="/dashboard/calendar"
           className="text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
         >
           מעבר ליומן
         </Link>
-        <h3 className="flex items-center gap-2 text-[14px] font-bold text-[var(--color-fg)]">
-          {events.length > 0 && (
-            <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[11px] font-bold text-white">
-              {events.length}
-            </span>
-          )}
-          <span>פגישות להיום</span>
-          <CalendarGlyph />
-        </h3>
       </header>
-      <p className="mt-1 text-right text-[12px] font-medium text-[var(--color-fg-subtle)]">
-        {dateLabel}
-      </p>
 
       <div className="scrollbar-modern mt-4 flex-1 space-y-2.5 overflow-y-auto pl-1">
         {events.length === 0 ? (
@@ -101,31 +107,38 @@ function MeetingRow({
   const start = new Date(event.startsAt);
   const end = new Date(event.endsAt);
   const timeLabel = `${fmtTime(start)} - ${fmtTime(end)}`;
+  // Any timed (non-all-day) event surfaces the video-camera glyph next
+  // to its time. Previously the glyph required the literal word "meet"
+  // in the description, which hid it for most real events. The join
+  // button still requires a Meet link in the description.
+  const showCam = !event.allDay;
   const hasMeetLink = event.description?.toLowerCase().includes("meet");
 
+  // DOM order: title block FIRST → sits at the visual right (RTL start);
+  // join button SECOND → sits at the visual left (RTL end).
   return (
     <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--color-border-soft)] px-4 py-3">
-      {showJoin && hasMeetLink ? (
+      <div className="min-w-0 flex-1 text-right">
+        <p className="line-clamp-1 text-[14px] font-bold text-[var(--color-fg)]">
+          {event.title || "פגישה ללא כותרת"}
+        </p>
+        {/* `justify-start` in RTL flex clusters at the RTL start (visual
+            right). DOM order: icon FIRST → sits at the visual right
+            edge of the row, time SECOND → sits to the icon's left.
+            Result reading right-to-left: [📹] [time]. */}
+        <p className="mt-1 flex items-center justify-start gap-1.5 text-[12px] text-[var(--color-fg-muted)]">
+          {showCam && <VideoCamGlyph />}
+          <span dir="ltr">{timeLabel}</span>
+        </p>
+      </div>
+      {showJoin && hasMeetLink && (
         <button
           type="button"
-          className="inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--color-primary-bg)] px-3 text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary)]/15"
+          className="inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--color-primary-bg)] px-4 text-[12.5px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary)]/15"
         >
           הצטרף
         </button>
-      ) : (
-        <span />
       )}
-      <div className="text-right">
-        <p className="line-clamp-1 text-[13.5px] font-semibold text-[var(--color-fg)]">
-          {event.title || "פגישה ללא כותרת"}
-        </p>
-        <p
-          dir="ltr"
-          className="mt-0.5 inline-flex items-center gap-1 text-right text-[11.5px] text-[var(--color-fg-muted)]"
-        >
-          {timeLabel}
-        </p>
-      </div>
     </div>
   );
 }
@@ -141,14 +154,16 @@ function TasksCard({ tasks }: { tasks: Task[] }) {
           right (RTL start); "לכל המשימות" link SECOND → sits at the
           visual left (RTL end). */}
       <header className="flex items-center justify-between">
+        {/* DOM order: icon FIRST → visual right (RTL start),
+            label SECOND → middle, badge THIRD → visual left (RTL end). */}
         <h3 className="flex items-center gap-2 text-[14px] font-bold text-[var(--color-fg)]">
+          <CheckCircleGlyph />
+          <span>משימות דחופות</span>
           {tasks.length > 0 && (
             <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[11px] font-bold text-white">
               {tasks.length}
             </span>
           )}
-          <span>משימות דחופות</span>
-          <CheckCircleGlyph />
         </h3>
         <Link
           href="/dashboard/tasks"
@@ -185,31 +200,12 @@ function TasksCard({ tasks }: { tasks: Task[] }) {
 function TaskRow({ task }: { task: Task }) {
   const done = task.status === "הושלם";
   const due = task.dueDate ? new Date(task.dueDate) : null;
+  // DOM order in RTL flex:
+  //   [0] checkbox circle  → visual RIGHT (RTL start)
+  //   [1] title + time     → middle (flex-1)
+  //   [2] AI brand tile    → visual LEFT  (RTL end)
   return (
     <div className="flex items-center gap-3 rounded-2xl bg-[var(--color-bg-soft)]/40 px-3 py-2.5">
-      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]">
-        <SparkleGlyph />
-      </span>
-      <div className="min-w-0 flex-1 text-right">
-        <p
-          className={[
-            "line-clamp-1 text-[13px] font-semibold",
-            done
-              ? "text-[var(--color-fg-subtle)] line-through"
-              : "text-[var(--color-fg)]",
-          ].join(" ")}
-        >
-          {task.title}
-        </p>
-        {due && (
-          <p
-            dir="ltr"
-            className="mt-0.5 text-right text-[11.5px] text-[var(--color-fg-muted)]"
-          >
-            {fmtTime(due)}
-          </p>
-        )}
-      </div>
       <span
         aria-hidden="true"
         className={[
@@ -235,6 +231,34 @@ function TaskRow({ task }: { task: Task }) {
           </svg>
         )}
       </span>
+      <div className="min-w-0 flex-1 text-right">
+        <p
+          className={[
+            "line-clamp-1 text-[13px] font-semibold",
+            done
+              ? "text-[var(--color-fg-subtle)] line-through"
+              : "text-[var(--color-fg)]",
+          ].join(" ")}
+        >
+          {task.title}
+        </p>
+        {due && (
+          <p
+            dir="ltr"
+            className="mt-0.5 text-right text-[11.5px] text-[var(--color-fg-muted)]"
+          >
+            {fmtTime(due)}
+          </p>
+        )}
+      </div>
+      <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-[var(--color-primary-bg)]">
+        {/* /public/assets/magic-stick.svg — the magic-wand "generated"
+            indicator from the design. Distinct from the assistant's
+            radial AI badge used next to chat bubbles, so the two
+            surfaces don't collide visually. */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src="/assets/magic-stick.svg" alt="" aria-hidden="true" className="h-3.5 w-3.5" />
+      </span>
     </div>
   );
 }
@@ -249,6 +273,27 @@ function pad(n: number): string {
 
 function fmtTime(d: Date): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function VideoCamGlyph() {
+  // Small camera mark next to the time on rows that have a Meet link.
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="text-[var(--color-primary-strong)]"
+    >
+      <rect x="3" y="6" width="13" height="12" rx="2" />
+      <path d="m16 10 5-3v10l-5-3z" />
+    </svg>
+  );
 }
 
 function CalendarGlyph() {
@@ -291,16 +336,3 @@ function CheckCircleGlyph() {
   );
 }
 
-function SparkleGlyph() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d="M12 2 13.2 9 20.5 8 14.7 12.5 20.5 17l-7.3-1L12 23l-1.2-7L3.5 17l5.8-4.5L3.5 8l7.3 1L12 2z" />
-    </svg>
-  );
-}

@@ -90,7 +90,7 @@ export function AssistantChat({ firstName }: { firstName: string }) {
             onPick={(seed) => void send(seed)}
           />
         ) : (
-          <div className="mx-auto flex w-full max-w-[760px] flex-col gap-5 px-6 py-8">
+          <div className="flex w-full flex-col gap-5 px-10 py-8">
             {messages.map((m) => (
               <MessageBubble key={m.id} msg={m} />
             ))}
@@ -164,9 +164,11 @@ function greetingForNow(): string {
 
 function MessageBubble({ msg }: { msg: Message }) {
   if (msg.role === "user" && msg.kind === "text") {
-    // User message — solid black pill on the visual left (RTL end).
+    // User message — clusters at the visual LEFT (RTL end) so sent
+    // messages flow down the left side of the chat. `justify-end` in
+    // RTL flex puts the lone child at the row's RTL end.
     return (
-      <div className="flex justify-start">
+      <div className="flex justify-end">
         <div className="rounded-2xl bg-[#0F1115] px-5 py-3 text-[14px] font-medium text-white">
           {msg.body}
         </div>
@@ -174,38 +176,43 @@ function MessageBubble({ msg }: { msg: Message }) {
     );
   }
   if (msg.kind === "loading") {
-    // Assistant placeholder while the model "thinks". Pulsing ring +
-    // sparkle icon + status text in a soft white pill.
+    // Assistant placeholder while the model "thinks". Clusters at the
+    // visual RIGHT (RTL start). DOM order: sparkle FIRST (visual right
+    // edge), status pill SECOND (to its left).
     return (
-      <div className="flex items-center justify-end gap-3">
+      <div className="flex items-center justify-start gap-3">
+        <SparkleRing pulse />
         <div className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-[12.5px] font-medium text-[var(--color-fg-muted)] ring-1 ring-[var(--color-border-soft)]">
           {msg.body ?? "חושב..."}
         </div>
-        <SparkleRing pulse />
       </div>
     );
   }
   if (msg.kind === "revenue-chart") {
+    // Chart + intro bubble — outer flex-col aligned to the cross-axis
+    // start (visual right in RTL). Inner row puts the sparkle at the
+    // right edge and the intro bubble to its left.
     return (
-      <div className="flex flex-col items-end gap-3">
+      <div className="flex flex-col items-start gap-3">
         <div className="flex items-center gap-3">
+          <SparkleRing />
           <div className="rounded-2xl bg-white px-5 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]">
             כמובן, הנה סיכום ביצועי ההכנסות מול היעד ברבעון האחרון.
           </div>
-          <SparkleRing />
         </div>
         <AssistantRevenueChart />
       </div>
     );
   }
-  // Generic assistant text reply.
+  // Generic assistant text reply — visual RIGHT alignment with the
+  // sparkle ring at the right edge and the bubble to its left.
   if (msg.role === "assistant" && msg.kind === "text") {
     return (
-      <div className="flex items-start gap-3">
+      <div className="flex items-start justify-start gap-3">
+        <SparkleRing />
         <div className="rounded-2xl bg-white px-5 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]">
           {msg.body}
         </div>
-        <SparkleRing />
       </div>
     );
   }
@@ -322,8 +329,9 @@ async function mockAiReply(prompt: string): Promise<Message> {
  * ========================================================================= */
 
 function OrbHero() {
-  // Large iridescent sphere that anchors the empty state. Pure CSS
-  // gradient + soft shadow — no asset dependency.
+  // Iridescent sphere that anchors the empty state. Pure CSS gradient
+  // shell with a soft white highlight — no inner glyph, the orb is the
+  // whole brand mark on this surface.
   return (
     <div className="relative h-32 w-32">
       <span
@@ -344,26 +352,27 @@ function OrbHero() {
   );
 }
 
+/**
+ * Label.AI sparkle ring next to every assistant bubble.
+ *
+ * `/assets/ai-icon.svg` already ships the full badge — white disc,
+ * pink/purple/yellow gradient ring, and seven blue sparkle spokes — so
+ * the component just renders the asset at the right size. When `pulse`
+ * is set the whole badge spins slowly for the assistant's "thinking"
+ * state; otherwise it stays still (the "stopped" reference state).
+ */
 function SparkleRing({ pulse }: { pulse?: boolean }) {
   return (
-    <span
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/assets/ai-icon.svg"
+      alt=""
       aria-hidden="true"
       className={[
-        "grid h-9 w-9 shrink-0 place-items-center rounded-full bg-white ring-2 ring-[var(--color-primary)]",
-        pulse ? "animate-pulse" : "",
+        "h-11 w-11 shrink-0",
+        pulse ? "animate-spin [animation-duration:1.6s]" : "",
       ].join(" ")}
-    >
-      <svg
-        width="14"
-        height="14"
-        viewBox="0 0 24 24"
-        fill="currentColor"
-        aria-hidden="true"
-        className="text-[var(--color-primary)]"
-      >
-        <path d="M12 2 13.2 9 20.5 8 14.7 12.5 20.5 17l-7.3-1L12 23l-1.2-7L3.5 17l5.8-4.5L3.5 8l7.3 1L12 2z" />
-      </svg>
-    </span>
+    />
   );
 }
 
@@ -406,17 +415,16 @@ function QuickActionIcon({
         </svg>
       );
     case "sparkle":
+      // Use the same Label.AI mark as the SparkleRing so the assistant
+      // surface speaks one visual language end-to-end.
       return (
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="currentColor"
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src="/assets/ai-icon.svg"
+          alt=""
           aria-hidden="true"
-          className="text-[var(--color-primary-strong)]"
-        >
-          <path d="M12 2 13.2 9 20.5 8 14.7 12.5 20.5 17l-7.3-1L12 23l-1.2-7L3.5 17l5.8-4.5L3.5 8l7.3 1L12 2z" />
-        </svg>
+          className="h-3.5 w-3.5"
+        />
       );
   }
 }
