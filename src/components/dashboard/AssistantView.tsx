@@ -1,0 +1,39 @@
+"use client";
+
+import * as React from "react";
+import type { CalendarEvent } from "@/lib/db/calendar-types";
+import type { Task } from "@/lib/db/task-types";
+import { AssistantSidebar } from "@/components/dashboard/assistant/AssistantSidebar";
+import { AssistantChat } from "@/components/dashboard/assistant/AssistantChat";
+
+/**
+ * /dashboard/assistant — Label.AI personal data agent.
+ *
+ * Layout, reading right-to-left in RTL:
+ *   - Visual right (RTL start): chat surface with the empty-state hero,
+ *     quick-action pills, message list, and input bar.
+ *   - Visual left (RTL end):    sidebar with today's meetings + urgent
+ *     tasks, providing live context the assistant could act on.
+ *
+ * DOM order matches that order so RTL flex places each block in the
+ * right slot.
+ */
+export function AssistantView({
+  todayEvents,
+  urgentTasks,
+  firstName,
+}: {
+  todayEvents: CalendarEvent[];
+  urgentTasks: Task[];
+  firstName: string;
+}) {
+  return (
+    <div
+      dir="rtl"
+      className="flex h-full gap-6 bg-[var(--color-bg-soft)]/40 p-6"
+    >
+      <AssistantChat firstName={firstName} />
+      <AssistantSidebar events={todayEvents} tasks={urgentTasks} />
+    </div>
+  );
+}
