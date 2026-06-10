@@ -179,15 +179,41 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     comingSoon: true,
   },
   {
+    // Spec 9.1 — full bi-directional sync between CRM and Google Calendar.
     id: "google-calendar",
     name: "Google Calendar",
-    description:
-      "סנכרון פגישות עם יומן Google.",
+    description: "סנכרון פגישות דו-כיווני עם יומן Google.",
+    longDescription:
+      "חיבור ל-Google Calendar מסנכרן אוטומטית את כל הפגישות בשני הכיוונים. אירועים שנוצרים ב-CRM מופיעים ביומן Google, ולהפך — אירועים מ-Google נטענים אוטומטית ב-CRM. בסנכרון הראשוני נטענים כל האירועים מהיומן הראשי.",
     category: "calendar",
     iconBg: "#FFFFFF",
     iconText: "G",
-    comingSoon: true,
+    verified: true,
+    features: [
+      "סנכרון דו-כיווני בזמן אמת",
+      "טעינה ראשונית של כל האירועים מהיומן",
+      "עדכון אוטומטי כששינוי באחד הצדדים",
+    ],
+    setup: {
+      type: "oauth",
+      providerLabel: "Google",
+    },
   },
+  // Spec 10.2 — the "email-resend" integration card was removed per
+  // client request. The supporting code in `lib/email/send.ts` +
+  // `documents/email-actions.ts` stays in place: when called, it
+  // checks for the `email-resend` row in `user_integrations` and
+  // (since there's now no way to connect it via UI) always falls
+  // back to mailto: gracefully. To re-enable, restore the catalog
+  // entry below — no other code changes needed.
+  //
+  // {
+  //   id: "email-resend",
+  //   name: "שליחת אימייל מהמערכת",
+  //   description: "שליחת מיילים ישירות מ-CRM דרך Resend SMTP.",
+  //   category: "comms",
+  //   ...
+  // },
 ];
 
 export type IntegrationState = "connected" | "waiting" | "disconnected";

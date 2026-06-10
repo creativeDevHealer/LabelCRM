@@ -541,14 +541,18 @@ export async function signedPdfUrlByDocId(
 export async function getDocumentByToken(
   token: string,
 ): Promise<CrmDocument | null> {
+  // Spec 7.x — anon SELECT on `documents` was enumerable; reads by
+  // token now go through a SECURITY DEFINER RPC (see migration
+  // 20260610200000) that requires the token as a function arg. No
+  // way to dump the table this way.
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("documents")
-    .select(SELECT)
-    .eq("sign_token", token)
-    .maybeSingle();
-  if (error || !data) return null;
-  return rowToDoc(data as DocRow);
+  const { data, error } = await supabase.rpc("get_document_by_sign_token", {
+    p_token: token,
+  });
+  if (error || !data || !Array.isArray(data) || data.length === 0) {
+    return null;
+  }
+  return rowToDoc(data[0] as DocRow);
 }
 
 /**
@@ -567,14 +571,19 @@ export async function unlockDocument(
   pdfUrl?: string | null;
   error?: string;
 }> {
+  // Spec 7.x — go through the SECURITY DEFINER RPC to avoid the
+  // direct anon SELECT that was previously enumerable.
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("documents")
-    .select(`${SELECT}, password_hash`)
-    .eq("sign_token", token)
-    .maybeSingle();
-  if (error || !data) return { error: "המסמך לא נמצא" };
-  const row = data as DocRow;
+  const { data, error } = await supabase.rpc("get_document_by_sign_token", {
+    p_token: token,
+  });
+  if (error || !data || !Array.isArray(data) || data.length === 0) {
+    return { error: "המסמך לא נמצא" };
+  }
+  // The RPC returns the full row including `password_hash` (it's a
+  // SECURITY DEFINER bypassing column-level grants), so the verify
+  // step below works the same as before.
+  const row = data[0] as DocRow & { password_hash: string | null };
   if (!row.password_hash) {
     // No password configured — unlock is a no-op but we treat it as a
     // success so the client can simply call this on every load and not
@@ -656,19 +665,24 @@ export async function submitSignature(
   token: string,
   signaturesById: Record<string, string>,
 ): Promise<{ error?: string }> {
+  // Spec 7.x — anon writes go through the SECURITY DEFINER RPC
+  // submit_document_signatures, which atomically verifies the
+  // token + signed_at is null inside the function. Avoids the
+  // enumerable anon UPDATE policy.
   const supabase = await createClient();
-  // Re-fetch the row so we know the existing field layout and can guard
-  // against partial signs (someone hitting the endpoint with a subset of
-  // fields shouldn't complete the document).
-  const { data: rows, error: readErr } = await supabase
-    .from("documents")
-    .select(SELECT)
-    .eq("sign_token", token)
-    .is("signed_at", null)
-    .limit(1);
+  // Need to fetch the row first to know which signature fields the
+  // doc has — we go through the same SECURITY DEFINER read RPC.
+  const { data: rows, error: readErr } = await supabase.rpc(
+    "get_document_by_sign_token",
+    { p_token: token },
+  );
   if (readErr) return { error: readErr.message };
-  const row = rows?.[0] as DocRow | undefined;
-  if (!row) return { error: "המסמך לא נמצא או כבר נחתם" };
+  const row = (Array.isArray(rows) && rows.length > 0 ? rows[0] : null) as
+    | DocRow
+    | null;
+  if (!row || row.signed_at) {
+    return { error: "המסמך לא נמצא או כבר נחתם" };
+  }
 
   const fields = rowSignatureFields(row);
   const now = new Date().toISOString();
@@ -677,22 +691,20 @@ export async function submitSignature(
   if (fields.length === 0) {
     const data = signaturesById["legacy"] ?? Object.values(signaturesById)[0];
     if (!data) return { error: "חתימה לא הוזנה" };
-    const { error } = await supabase
-      .from("documents")
-      .update({
-        signature_data: data,
-        signed_at: now,
-        status: "חתום" satisfies DocumentStatus,
-      })
-      .eq("sign_token", token)
-      .is("signed_at", null);
+    const { error } = await supabase.rpc("submit_document_signatures", {
+      p_token: token,
+      p_signature_fields: null,
+      p_signature_data: data,
+      p_signature_box: null,
+      p_signed_at: now,
+      p_status: "חתום" satisfies DocumentStatus,
+    });
     if (error) return { error: error.message };
     return {};
   }
 
   // Multi-field path — merge incoming signatures by id, validate that
-  // every field is now filled, then write back. Unknown ids in the payload
-  // are ignored on the server side.
+  // every field is now filled, then write back through the RPC.
   const merged: SignatureField[] = fields.map((f) => {
     const incoming = signaturesById[f.id];
     if (!incoming) return f;
@@ -702,15 +714,14 @@ export async function submitSignature(
   if (!allSigned) {
     return { error: "יש למלא את כל מקומות החתימה" };
   }
-  const { error } = await supabase
-    .from("documents")
-    .update({
-      signature_fields: merged,
-      signed_at: now,
-      status: "חתום" satisfies DocumentStatus,
-    })
-    .eq("sign_token", token)
-    .is("signed_at", null);
+  const { error } = await supabase.rpc("submit_document_signatures", {
+    p_token: token,
+    p_signature_fields: merged,
+    p_signature_data: null,
+    p_signature_box: null,
+    p_signed_at: now,
+    p_status: "חתום" satisfies DocumentStatus,
+  });
   if (error) return { error: error.message };
   return {};
 }

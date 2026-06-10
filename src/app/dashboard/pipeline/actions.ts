@@ -186,17 +186,17 @@ export async function updatePipelineItemAction(
 ): Promise<{ data?: PipelineItem; error?: string }> {
   const res = await updatePipelineItem(id, patch);
   if (!res.error) {
-    // Spec 14 follow-up — fan notifications on assignee change +
-    // status-key (kanban-column) change. Both target the assignee of
-    // the resulting row; assignment changes also fire the new-owner
-    // notification (so the new assignee learns they got the item).
+    // Spec 14 follow-up — fan notifications on assignee change or
+    // stage change (the only "status" axis now per spec 5.3). Both
+    // target the assignee of the resulting row; assignment changes
+    // also fire the new-owner notification.
     if (res.data) {
       if (patch.assignee !== undefined) {
         await notifyAssignee(res.data, "הוקצתה לך הזדמנות חדשה");
-      } else if (patch.statusKey !== undefined && res.data.assignee) {
+      } else if (patch.stageKey !== undefined && res.data.assignee) {
         await notifyAssignee(
           res.data,
-          `סטטוס ההזדמנות עודכן: ${res.data.statusKey}`,
+          `סטטוס ההזדמנות עודכן: ${res.data.stageKey}`,
         );
       }
     }

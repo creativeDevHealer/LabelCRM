@@ -19,10 +19,8 @@ import {
   type Pipeline,
   type PipelineStage,
   type PipelineStageType,
-  type PipelineStatus,
   STAGE_TYPES,
   STAGE_TYPE_ORDER,
-  STATUS_COLOR_PALETTE,
 } from "@/lib/db/pipeline-types";
 
 type Props = {
@@ -32,16 +30,17 @@ type Props = {
     name?: string;
     description?: string;
     stages?: PipelineStage[];
-    statuses?: PipelineStatus[];
   }) => void | Promise<void>;
   onDuplicate: () => void;
   onDelete: () => void;
 };
 
-type Section = "general" | "stages" | "statuses";
+// Spec 5.3 — removed the "statuses" left-rail section. The kanban
+// stages section IS the only status concept now.
+type Section = "general" | "stages";
 
 /**
- * Process config — name, description, stages, statuses, dynamic fields.
+ * Process config — name, description, stages, dynamic fields.
  * Left rail switches between sections so the dialog stays scannable.
  */
 export function PipelineConfigDialog({
@@ -55,9 +54,6 @@ export function PipelineConfigDialog({
   const [name, setName] = React.useState(pipeline.name);
   const [description, setDescription] = React.useState(pipeline.description);
   const [stages, setStages] = React.useState<PipelineStage[]>(pipeline.stages);
-  const [statuses, setStatuses] = React.useState<PipelineStatus[]>(
-    pipeline.statuses,
-  );
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuBtnRef = React.useRef<HTMLButtonElement>(null);
@@ -72,7 +68,6 @@ export function PipelineConfigDialog({
     setName(pipeline.name);
     setDescription(pipeline.description);
     setStages(pipeline.stages);
-    setStatuses(pipeline.statuses);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pipeline.id]);
 
@@ -106,7 +101,6 @@ export function PipelineConfigDialog({
       name: name.trim() || pipeline.name,
       description: description.trim(),
       stages,
-      statuses,
     });
 
   return (
@@ -158,17 +152,15 @@ export function PipelineConfigDialog({
               onClick={() => setSection("general")}
               label="כללי"
             />
+            {/* Spec 5.3 — single section for kanban columns. The
+                Hebrew label says "סטטוסים" (matching the spec's
+                terminology) but the underlying data is still
+                `pipeline.stages`. */}
             <SectionTab
               active={section === "stages"}
               onClick={() => setSection("stages")}
               label="סטטוסים"
               badge={stages.length}
-            />
-            <SectionTab
-              active={section === "statuses"}
-              onClick={() => setSection("statuses")}
-              label="סטטוסים"
-              badge={statuses.length}
             />
           </nav>
 
@@ -183,9 +175,6 @@ export function PipelineConfigDialog({
             )}
             {section === "stages" && (
               <StagesSection stages={stages} onChange={setStages} />
-            )}
-            {section === "statuses" && (
-              <StatusesSection statuses={statuses} onChange={setStatuses} />
             )}
           </div>
         </div>
@@ -412,82 +401,9 @@ function StagesSection({
   );
 }
 
-/* =========================================================================
- * Section: statuses
- * ======================================================================= */
-function StatusesSection({
-  statuses,
-  onChange,
-}: {
-  statuses: PipelineStatus[];
-  onChange: (next: PipelineStatus[]) => void;
-}) {
-  const onDragEnd = (e: DragEndEvent) => {
-    const { active, over } = e;
-    if (!over || active.id === over.id) return;
-    const from = statuses.findIndex((s) => s.key === active.id);
-    const to = statuses.findIndex((s) => s.key === over.id);
-    if (from === -1 || to === -1) return;
-    onChange(arrayMove(statuses, from, to));
-  };
-  const update = (key: string, patch: Partial<PipelineStatus>) =>
-    onChange(statuses.map((s) => (s.key === key ? { ...s, ...patch } : s)));
-  const remove = (key: string) =>
-    onChange(statuses.filter((s) => s.key !== key));
-  const add = () => {
-    const used = new Set(statuses.map((s) => s.key));
-    let i = statuses.length + 1;
-    let key = `status_${i}`;
-    while (used.has(key)) key = `status_${++i}`;
-    onChange([
-      ...statuses,
-      { key, label: "סטטוס חדש", color: STATUS_COLOR_PALETTE[0] },
-    ]);
-  };
-
-  return (
-    <div>
-      <div className="mb-2 flex items-center justify-between">
-        <span className="text-[13px] font-medium text-[var(--color-fg)]">
-          סטטוסים
-        </span>
-        <button
-          type="button"
-          onClick={add}
-          className="inline-flex items-center gap-1 text-[13px] font-semibold text-[var(--color-primary-strong)] hover:underline"
-        >
-          <span className="text-[14px] leading-none">+</span>
-          <span>הוסף סטטוס</span>
-        </button>
-      </div>
-      <p className="mb-3 text-[12px] text-[var(--color-fg-muted)]">
-        בלוקים אלו (legacy) משויכים לרשומות ישנות בלבד — המודל החדש
-        משתמש בסטטוסים (עמודות הקנבן) עם קטגוריית מחזור חיים
-        (התחלה / בתהליך / השהייה / הצלחה / כישלון). ניתן להמשיך
-        להחזיק בהם לצורך תאימות לאחור.
-      </p>
-      <DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd}>
-        <SortableContext
-          items={statuses.map((s) => s.key)}
-          strategy={verticalListSortingStrategy}
-        >
-          <div className="space-y-2">
-            {statuses.map((s, idx) => (
-              <SortableStatusRow
-                key={s.key}
-                status={s}
-                index={idx}
-                canRemove={statuses.length > 1}
-                onChange={(patch) => update(s.key, patch)}
-                onRemove={() => remove(s.key)}
-              />
-            ))}
-          </div>
-        </SortableContext>
-      </DndContext>
-    </div>
-  );
-}
+// Spec 5.3 — `StatusesSection` was removed along with the legacy
+// standalone status system. The stages section IS the only status
+// management surface now.
 
 /* =========================================================================
  * Sortable rows
@@ -552,64 +468,8 @@ function SortableStageRow({
   );
 }
 
-function SortableStatusRow({
-  status,
-  index,
-  canRemove,
-  onChange,
-  onRemove,
-}: {
-  status: PipelineStatus;
-  index: number;
-  canRemove: boolean;
-  onChange: (patch: Partial<PipelineStatus>) => void;
-  onRemove: () => void;
-}) {
-  const {
-    attributes,
-    listeners,
-    setNodeRef,
-    transform,
-    transition,
-    isDragging,
-  } = useSortable({ id: status.key });
-  const style: React.CSSProperties = {
-    transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.6 : 1,
-  };
-  const [confirmDelete, setConfirmDelete] = React.useState(false);
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={style}
-      className="flex items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-2 py-2"
-    >
-      <DragHandle attributes={attributes} listeners={listeners} />
-      <RowIndex index={index} />
-      <input
-        value={status.label}
-        onChange={(e) => onChange({ label: e.target.value })}
-        className="h-9 flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none focus:border-[var(--color-primary)]"
-      />
-      <ColorPalettePicker
-        value={status.color}
-        onChange={(c) => onChange({ color: c })}
-      />
-      <DeleteWithConfirm
-        canRemove={canRemove}
-        confirmOpen={confirmDelete}
-        onConfirmOpen={() => setConfirmDelete(true)}
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => {
-          setConfirmDelete(false);
-          onRemove();
-        }}
-      />
-    </div>
-  );
-}
+// Spec 5.3 — `SortableStatusRow` removed (only `SortableStageRow`
+// is needed now). If anything still imports it, it lives on in git.
 
 /* =========================================================================
  * Shared row bits
@@ -848,109 +708,10 @@ function StageTypePicker({
   );
 }
 
-function ColorPalettePicker({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (c: string) => void;
-}) {
-  const [open, setOpen] = React.useState(false);
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const menuRef = React.useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = React.useState<{
-    top: number;
-    left: number;
-  } | null>(null);
-
-  const openMenu = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
-    setOpen(true);
-  };
-
-  React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t))
-        setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => (open ? setOpen(false) : openMenu())}
-        aria-label="בחר צבע"
-        className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] text-[var(--color-fg)] transition-colors hover:border-[var(--color-border)]"
-      >
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          aria-hidden="true"
-          className="text-[var(--color-fg-subtle)]"
-        >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-        <span className="inline-flex items-center gap-2">
-          <span>צבע</span>
-          <span
-            aria-hidden="true"
-            className="h-4 w-4 rounded-full ring-1 ring-[var(--color-border)]"
-            style={{ backgroundColor: value }}
-          />
-        </span>
-      </button>
-      {open && coords &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            dir="rtl"
-            style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[95] grid grid-cols-5 gap-2 rounded-xl bg-white p-3 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            {STATUS_COLOR_PALETTE.map((c) => (
-              <button
-                key={c}
-                type="button"
-                onClick={() => {
-                  onChange(c);
-                  setOpen(false);
-                }}
-                aria-label={c}
-                className={[
-                  "h-7 w-7 rounded-full transition-transform hover:scale-110",
-                  value === c
-                    ? "ring-2 ring-[var(--color-fg)] ring-offset-2"
-                    : "ring-1 ring-[var(--color-border)]",
-                ].join(" ")}
-                style={{ backgroundColor: c }}
-              />
-            ))}
-          </div>,
-          document.body,
-        )}
-    </>
-  );
-}
+// Spec 5.3 — `ColorPalettePicker` was only used by the legacy
+// SortableStatusRow. Now unused; deleted along with the rest of
+// the status system. Stages get their color from `STAGE_TYPES`
+// based on the lifecycle category (see StageTypePicker).
 
 
 /* =========================================================================

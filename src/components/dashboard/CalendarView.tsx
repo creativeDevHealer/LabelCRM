@@ -24,6 +24,7 @@ import {
   createCalendarEventAction,
   deleteCalendarAction,
   deleteCalendarEventAction,
+  listCalendarEventsAction,
   updateCalendarAction,
   updateCalendarEventAction,
 } from "@/app/dashboard/calendar/actions";
@@ -34,6 +35,11 @@ import {
 } from "@/components/dashboard/NewEventDialog";
 import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
 import type { Contact } from "@/lib/db/contact-types";
+import {
+  disconnectGoogleCalendarAction,
+  getGoogleCalendarStatusAction,
+  syncGoogleCalendarAction,
+} from "@/app/dashboard/integrations/google-calendar-actions";
 
 const VIEW_STORAGE_KEY = "labelcrm-calendar-view";
 
@@ -71,6 +77,179 @@ export function CalendarView({
   // arriving from a Contact drawer's "Schedule Meeting" quick action via
   // `?new=1&linkedContactName=<name>`.
   const [newEventLinkedName, setNewEventLinkedName] = React.useState<string>("");
+
+  /* ---- Spec 9.1 — Google Calendar connection state + sync ---- */
+  const [gcalStatus, setGcalStatus] = React.useState<{
+    connected: boolean;
+    email?: string;
+    lastSyncedAt?: string;
+  }>({ connected: false });
+  const [gcalLoading, setGcalLoading] = React.useState(false);
+  const [gcalMessage, setGcalMessage] = React.useState<string | null>(null);
+
+  const refreshGcalStatus = React.useCallback(async () => {
+    try {
+      const s = await getGoogleCalendarStatusAction();
+      setGcalStatus(s);
+    } catch {
+      /* surface nothing — UI just stays in "not connected" */
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshGcalStatus();
+  }, [refreshGcalStatus]);
+
+  // Auto-pick up the `?gcal=connected` / `?gcal=error` redirect from
+  // the OAuth callback. We DON'T call syncGoogleCalendarAction here —
+  // calling it outside the in-flight ref guard previously raced with
+  // the auto-sync mount trigger and produced duplicate inserts. The
+  // sequence is now:
+  //   1. URL says ?gcal=connected → show the message + refresh status
+  //   2. refreshGcalStatus() flips gcalStatus.connected = true
+  //   3. The auto-sync effect's mount trigger sees the flip + fires
+  //      ONE sync (ref-guarded against concurrent calls)
+  //   4. That single sync pulls events; if any landed, the effect
+  //      reloads the page so they render.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const gcal = params.get("gcal");
+    if (!gcal) return;
+    if (gcal === "connected") {
+      setGcalMessage("Google Calendar חובר בהצלחה — מסנכרן…");
+      void refreshGcalStatus();
+    } else if (gcal === "error") {
+      const reason = params.get("reason") ?? "";
+      setGcalMessage(`חיבור Google Calendar נכשל${reason ? `: ${reason}` : ""}`);
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete("gcal");
+    url.searchParams.delete("reason");
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Spec 9.1 — automatic background sync. The client wants events
+  // to appear "automatically" so we run three triggers in parallel:
+  //
+  //   1. On initial mount (or whenever the connection flips to ON)
+  //      — sync once immediately so anything created between sessions
+  //      lands without waiting for the next interval.
+  //   2. On window focus / tab becoming visible — sync immediately.
+  //      This is the dominant real-world trigger: the user adds an
+  //      event in Google Calendar, switches back to LabelCRM, and
+  //      expects to see it right away.
+  //   3. Every 30s as a fallback — for the case where the user stays
+  //      on the calendar tab without ever leaving it.
+  //
+  // We dedupe through a ref so two triggers firing back-to-back
+  // don't double-call the server.
+  const syncInFlightRef = React.useRef(false);
+  const runAutoSync = React.useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    if (!gcalStatus.connected) return;
+    syncInFlightRef.current = true;
+    try {
+      const res = await syncGoogleCalendarAction();
+      if (
+        !res.error &&
+        ((res.pulled ?? 0) > 0 || (res.deleted ?? 0) > 0)
+      ) {
+        // Refetch the events server-side and patch state in place.
+        // We used to `location.reload()` here, which destroyed any
+        // in-progress UI state (open dialogs, drafts) and risked a
+        // reload loop in multi-user setups. Server action refetch +
+        // setEvents is the same data, no remount.
+        const fresh = await listCalendarEventsAction();
+        setEvents(fresh);
+      }
+    } finally {
+      syncInFlightRef.current = false;
+    }
+  }, [gcalStatus.connected]);
+
+  React.useEffect(() => {
+    if (!gcalStatus.connected) return;
+    // Trigger 1 — sync on mount / connection flip.
+    void runAutoSync();
+    // Trigger 2 — sync whenever the page comes into focus.
+    const onFocus = () => void runAutoSync();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void runAutoSync();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    // Trigger 3 — 30-second fallback for users who never leave the tab.
+    const id = setInterval(() => void runAutoSync(), 30 * 1000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      clearInterval(id);
+    };
+  }, [gcalStatus.connected, runAutoSync]);
+
+  const handleGcalConnect = () => {
+    // Server-side route initiates the OAuth flow with proper CSRF
+    // state. The `from` param tells the callback to bounce the user
+    // back HERE (the calendar page) instead of defaulting to
+    // /dashboard/integrations.
+    window.location.assign(
+      "/api/integrations/google-calendar/connect?from=/dashboard/calendar",
+    );
+  };
+
+  const handleGcalSync = async () => {
+    setGcalLoading(true);
+    setGcalMessage(null);
+    try {
+      const res = await syncGoogleCalendarAction();
+      if (res.error) {
+        setGcalMessage(`סנכרון נכשל: ${res.error}`);
+      } else {
+        const pulled = res.pulled ?? 0;
+        const deleted = res.deleted ?? 0;
+        // One-way sync — Google → CRM only. Show what changed
+        // in CRM (added/removed), not "pushed".
+        setGcalMessage(
+          `סנכרון הושלם — נוספו ${pulled}, הוסרו ${deleted}`,
+        );
+        await refreshGcalStatus();
+      }
+    } finally {
+      setGcalLoading(false);
+    }
+  };
+
+  const handleGcalDisconnect = async () => {
+    if (
+      !confirm(
+        "לנתק את חשבון Google Calendar? אירועים שיובאו מ-Google יוסרו מה-CRM (אירועים שנוצרו ב-CRM יישארו).",
+      )
+    )
+      return;
+    setGcalLoading(true);
+    try {
+      const res = await disconnectGoogleCalendarAction();
+      await refreshGcalStatus();
+      if (res.error) {
+        setGcalMessage(`ניתוק נכשל: ${res.error}`);
+      } else {
+        const removed = res.deleted ?? 0;
+        setGcalMessage(
+          removed > 0
+            ? `Google Calendar נותק — הוסרו ${removed} אירועים`
+            : "Google Calendar נותק",
+        );
+        // Refetch in place instead of full reload — keeps any
+        // open dialog state intact.
+        const fresh = await listCalendarEventsAction();
+        setEvents(fresh);
+      }
+    } finally {
+      setGcalLoading(false);
+    }
+  };
   // Auto-open the new-event dialog when arriving from a Contact drawer.
   React.useEffect(() => {
     if (typeof window === "undefined") return;
@@ -292,7 +471,13 @@ export function CalendarView({
     // `dir="rtl"` + default `flex-row` already places the first child on the
     // physical-right (RTL start). The aside is declared first so it lands
     // on the right, with the main grid on its left.
-    <div className="flex h-full min-h-0" dir="rtl">
+    //
+    // `translate="no"` opts the whole calendar surface out of Chrome's
+    // built-in page translator. Without it, Chrome rewrites Hebrew UI
+    // strings to English after SSR completes, which then mismatches
+    // React's hydrated tree and throws a hydration warning. We use the
+    // same guard on Tasks/Contacts/Documents for the same reason.
+    <div className="flex h-full min-h-0" dir="rtl" translate="no">
       {/* Right rail: mini-calendar + calendar list + Google connect. */}
       <aside className="w-[340px] shrink-0 border-l border-[var(--color-border-soft)] bg-white p-4">
         {/* Create-event CTA — compact white pill hugging its content; sits
@@ -388,15 +573,72 @@ export function CalendarView({
           <p className="mb-3 text-[12px] font-semibold text-[var(--color-fg-muted)]">
             יומנים נוספים
           </p>
-          <button
-            type="button"
-            disabled
-            title="זמין בקרוב"
-            className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <span>חבר Google Calendar</span>
-            <GoogleGlyph />
-          </button>
+
+          {/* Spec 9.1 — Google Calendar sidebar widget. Two visual
+              states: NOT connected → black "חבר Google Calendar"
+              button. CONNECTED → email row + sync / disconnect
+              actions + last-synced timestamp. */}
+          {!gcalStatus.connected ? (
+            <button
+              type="button"
+              onClick={handleGcalConnect}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <span>חבר Google Calendar</span>
+              <GoogleGlyph />
+            </button>
+          ) : (
+            <div className="rounded-xl border border-[var(--color-border-soft)] bg-white p-3">
+              <div className="flex items-start gap-2">
+                <GoogleGlyph />
+                <div className="min-w-0 flex-1 text-right">
+                  <p className="text-[12.5px] font-semibold text-[var(--color-fg)]">
+                    מחובר
+                  </p>
+                  {gcalStatus.email && (
+                    <p
+                      dir="ltr"
+                      className="mt-0.5 truncate text-right text-[11.5px] text-[var(--color-fg-muted)]"
+                    >
+                      {gcalStatus.email}
+                    </p>
+                  )}
+                  {gcalStatus.lastSyncedAt && (
+                    <p className="mt-1 text-[11px] text-[var(--color-fg-subtle)]">
+                      סנכרון אחרון:{" "}
+                      {new Date(gcalStatus.lastSyncedAt).toLocaleString("he-IL")}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleGcalSync()}
+                  disabled={gcalLoading}
+                  className="flex-1 rounded-lg bg-[var(--color-fg)] px-3 py-1.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {gcalLoading ? "מסנכרן…" : "סנכרן עכשיו"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleGcalDisconnect()}
+                  disabled={gcalLoading}
+                  className="rounded-lg border border-[var(--color-border)] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#FF2056] transition-colors hover:bg-[#FFE0E2] disabled:opacity-50"
+                >
+                  נתק
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Inline feedback — success or error string from the last
+              action. Auto-clears when the user takes another action. */}
+          {gcalMessage && (
+            <p className="mt-2 text-[11.5px] text-[var(--color-fg-muted)]">
+              {gcalMessage}
+            </p>
+          )}
         </div>
       </aside>
 

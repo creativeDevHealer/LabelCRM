@@ -10,12 +10,8 @@ import type {
   PipelineItemInput,
   PipelineItemPriority,
   PipelineStage,
-  PipelineStatus,
 } from "@/lib/db/pipeline-types";
-import {
-  DEFAULT_PIPELINE_STAGES,
-  DEFAULT_PIPELINE_STATUSES,
-} from "@/lib/db/pipeline-types";
+import { DEFAULT_PIPELINE_STAGES } from "@/lib/db/pipeline-types";
 
 export type {
   DynamicFieldDef,
@@ -28,7 +24,6 @@ export type {
   PipelineItemInput,
   PipelineItemPriority,
   PipelineStage,
-  PipelineStatus,
 } from "@/lib/db/pipeline-types";
 
 type PipelineRow = {
@@ -36,7 +31,6 @@ type PipelineRow = {
   name: string;
   description: string | null;
   stages: PipelineStage[] | null;
-  statuses: PipelineStatus[] | null;
   field_defs: DynamicFieldDef[] | null;
   position: number;
   created_at: string;
@@ -48,7 +42,6 @@ type ItemRow = {
   title: string;
   description: string | null;
   stage_key: string;
-  status_key: string | null;
   contact_id: string | null;
   contact_name: string;
   contact_phone: string;
@@ -62,7 +55,6 @@ type ItemRow = {
   follow_up_at: string | null;
   reminder_at: string | null;
   last_stage_change_at: string;
-  last_status_change_at: string;
   position: number;
   custom_fields: Record<string, DynamicFieldValue> | null;
   created_by: string | null;
@@ -79,10 +71,13 @@ type AttachmentRow = {
   created_at: string;
 };
 
+// Spec 5.3 — `statuses` column dropped from pipelines, `status_key`
+// + `last_status_change_at` dropped from pipeline_items. Reads are
+// stage-only now.
 const PIPELINE_SELECT =
-  "id, name, description, stages, statuses, field_defs, position, created_at";
+  "id, name, description, stages, field_defs, position, created_at";
 const ITEM_SELECT =
-  "id, pipeline_id, title, description, stage_key, status_key, contact_id, contact_name, contact_phone, contact_email, source, assignee_id, assignee, priority, value_amount, deadline, follow_up_at, reminder_at, last_stage_change_at, last_status_change_at, position, custom_fields, created_by, created_at";
+  "id, pipeline_id, title, description, stage_key, contact_id, contact_name, contact_phone, contact_email, source, assignee_id, assignee, priority, value_amount, deadline, follow_up_at, reminder_at, last_stage_change_at, position, custom_fields, created_by, created_at";
 
 function rowToPipeline(r: PipelineRow): Pipeline {
   return {
@@ -90,7 +85,6 @@ function rowToPipeline(r: PipelineRow): Pipeline {
     name: r.name,
     description: r.description ?? "",
     stages: r.stages?.length ? r.stages : DEFAULT_PIPELINE_STAGES,
-    statuses: r.statuses?.length ? r.statuses : DEFAULT_PIPELINE_STATUSES,
     fieldDefs: r.field_defs ?? [],
     position: r.position,
     createdAt: r.created_at,
@@ -104,7 +98,6 @@ function rowToItem(r: ItemRow): PipelineItem {
     title: r.title,
     description: r.description ?? "",
     stageKey: r.stage_key,
-    statusKey: r.status_key ?? "new",
     contactId: r.contact_id,
     contactName: r.contact_name,
     contactPhone: r.contact_phone,
@@ -118,7 +111,6 @@ function rowToItem(r: ItemRow): PipelineItem {
     followUpAt: r.follow_up_at,
     reminderAt: r.reminder_at,
     lastStageChangeAt: r.last_stage_change_at,
-    lastStatusChangeAt: r.last_status_change_at,
     position: r.position,
     customFields: r.custom_fields ?? {},
     createdBy: r.created_by,
@@ -179,7 +171,6 @@ export async function createPipeline(
       name: input.name ?? "לידים כלליים",
       description: input.description ?? "",
       stages: input.stages ?? DEFAULT_PIPELINE_STAGES,
-      statuses: input.statuses ?? DEFAULT_PIPELINE_STATUSES,
       field_defs: input.fieldDefs ?? [],
       position: input.position ?? 0,
     })
@@ -199,7 +190,6 @@ export async function updatePipeline(
   if (patch.name !== undefined) row.name = patch.name;
   if (patch.description !== undefined) row.description = patch.description;
   if (patch.stages !== undefined) row.stages = patch.stages;
-  if (patch.statuses !== undefined) row.statuses = patch.statuses;
   if (patch.fieldDefs !== undefined) row.field_defs = patch.fieldDefs;
   if (patch.position !== undefined) row.position = patch.position;
   const supabase = await createClient();
@@ -241,7 +231,6 @@ export async function duplicatePipeline(
     name: `${src.name} (עותק)`,
     description: src.description ?? "",
     stages: src.stages ?? DEFAULT_PIPELINE_STAGES,
-    statuses: src.statuses ?? DEFAULT_PIPELINE_STATUSES,
     fieldDefs: src.field_defs ?? [],
     position: (src.position ?? 0) + 1,
   });
@@ -277,8 +266,7 @@ export async function createPipelineItem(
       pipeline_id: input.pipelineId,
       title: input.title ?? "",
       description: input.description ?? "",
-      stage_key: input.stageKey ?? "new",
-      status_key: input.statusKey ?? "new",
+      stage_key: input.stageKey ?? "new_lead",
       contact_id: input.contactId ?? null,
       contact_name: input.contactName ?? "",
       contact_phone: input.contactPhone ?? "",
@@ -311,7 +299,6 @@ export async function updatePipelineItem(
   if (patch.title !== undefined) row.title = patch.title;
   if (patch.description !== undefined) row.description = patch.description;
   if (patch.stageKey !== undefined) row.stage_key = patch.stageKey;
-  if (patch.statusKey !== undefined) row.status_key = patch.statusKey;
   if (patch.contactId !== undefined) row.contact_id = patch.contactId;
   if (patch.contactName !== undefined) row.contact_name = patch.contactName;
   if (patch.contactPhone !== undefined) row.contact_phone = patch.contactPhone;

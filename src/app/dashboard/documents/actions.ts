@@ -179,7 +179,24 @@ export async function unlockDocumentAction(
   token: string,
   password: string,
 ): Promise<{ doc?: CrmDocument; pdfUrl?: string | null; error?: string }> {
-  return unlockDocument(token, password);
+  const res = await unlockDocument(token, password);
+  // Spec 7.8 security — set a per-document unlock cookie so other
+  // routes (notably `/api/sign/<token>/signed-pdf`) can verify the
+  // recipient already entered the right password. The cookie is
+  // httpOnly so JS can't forge it; only this action (which verifies
+  // the password against the bcrypt hash) ever writes it.
+  if (res.doc && !res.error) {
+    const { cookies } = await import("next/headers");
+    const jar = await cookies();
+    jar.set(`doc_unlock_${token}`, "1", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 60 * 60, // 1 hour — matches signedPdfUrl TTL
+      path: "/",
+    });
+  }
+  return res;
 }
 
 export async function resetDocumentSignaturesAction(

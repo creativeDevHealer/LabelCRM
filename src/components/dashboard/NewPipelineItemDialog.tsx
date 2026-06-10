@@ -42,10 +42,7 @@ export function NewPipelineItemDialog({
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [stageKey, setStageKey] = React.useState(
-    initialStageKey ?? pipeline.stages[0]?.key ?? "new",
-  );
-  const [statusKey, setStatusKey] = React.useState(
-    pipeline.statuses[0]?.key ?? "new",
+    initialStageKey ?? pipeline.stages[0]?.key ?? "new_lead",
   );
   const [contactId, setContactId] = React.useState(initialContactId ?? "");
   const [source, setSource] = React.useState("");
@@ -88,7 +85,6 @@ export function NewPipelineItemDialog({
       title: title.trim(),
       description: description.trim(),
       stageKey,
-      statusKey,
       contactId: recipient?.id ?? null,
       contactName: recipient?.fullName ?? "",
       contactPhone: recipient?.phone ?? "",
@@ -166,11 +162,9 @@ export function NewPipelineItemDialog({
             />
           </Field>
 
-          {/* Spec 5.3 — the separate "status" field is removed. The
-              kanban-column status above IS the only status the item
-              carries now. `statusKey` is still seeded from the
-              pipeline's first legacy status for back-compat with the
-              `pipeline_items.status_key` column. */}
+          {/* Spec 5.3 — the separate "status" field was removed; the
+              kanban-column above IS the only classification an item
+              carries. */}
 
           {/* Hidden when the dialog is opened from a contact's drawer —
               the link is implicit there. `contactId` still defaults to

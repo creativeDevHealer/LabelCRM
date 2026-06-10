@@ -1386,8 +1386,12 @@ export function ContactDrawerPanel({
                 onClick={() => setOpenChildPipelineItemId(p.id)}
                 meta={
                   <>
-                    {p.statusKey && <MetaStatusPill label={p.statusKey} tone="primary" />}
-                    {p.stageKey && <MetaPill>{p.stageKey}</MetaPill>}
+                    {/* Spec 5.3 — only the kanban-stage label is shown
+                        now. The separate statusKey pill was the
+                        duplicate concept the refactor removed. */}
+                    {p.stageKey && (
+                      <MetaStatusPill label={p.stageKey} tone="primary" />
+                    )}
                     {(p.contactName || contact.fullName) && (
                       <MetaPill>
                         <PersonInitialGlyph

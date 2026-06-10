@@ -8,19 +8,24 @@
  *   - `status_key` (separate state)      — e.g. "ממתין ללקוח"
  * which confused users.
  *
- * The new model collapses to a SINGLE axis the user calls "status":
- *   - `stage_key` (still the DB column; renamed in UI to "סטטוס") IS
- *     the kanban column AND the only status the item carries.
- *   - Each status belongs to a `LifecycleCategory` — the higher-level
+ * The new model collapses to a SINGLE axis:
+ *   - `stageKey` (still the DB column) IS the kanban column AND the
+ *     only status the item carries. UI label is "שלב" / "סטטוס"
+ *     depending on context — same thing.
+ *   - Each stage belongs to a `LifecycleCategory` — the higher-level
  *     lifecycle banner (Start / In Progress / On Hold / Success /
- *     Failure) under which the column visually groups.
+ *     Failure).
  *
- * `PipelineStageType` stays alive as the persisted enum on the stage
- * row (so legacy data doesn't break), but everywhere in code we
- * project it through `stageLifecycleCategory()` to one of the five
- * spec categories. The legacy `Pipeline.statuses` array isn't read
- * anywhere user-facing now — it's a no-op shell kept for back-compat
- * (existing tests, legacy migration imports, etc.).
+ * The legacy `PipelineStatus` system + `Pipeline.statuses` + the
+ * `pipeline_items.status_key` column were dropped in migration
+ * `20260610180000_pipeline_drop_statuses.sql`. Unique custom status
+ * labels were promoted to stages during the migration so users
+ * didn't lose data.
+ *
+ * `PipelineStageType` stays alive as the persisted enum on each
+ * stage (6 values, including `irrelevant`) — it drives both the
+ * `LifecycleCategory` projection and the System Default Filters
+ * (which need to distinguish `irrelevant` from `failure`).
  * ======================================================================= */
 
 export type LifecycleCategory =
@@ -115,6 +120,86 @@ export function stageLifecycleCategory(
   }
 }
 
+/* ===========================================================================
+ * System Default Filters — Spec "System Default Filters"
+ *
+ * The four built-in segment tabs at the bottom of the pipeline view
+ * automatically slice items by the stage's OUTCOME TYPE
+ * (PipelineStageType, NOT LifecycleCategory — those are different
+ * resolutions and "irrelevant" is its own outcome distinct from
+ * "failure"). These are SYSTEM-OWNED and can't be renamed or deleted
+ * by the user. Custom user segments live alongside them.
+ *
+ * The mapping is:
+ *   הזדמנויות פעילות → stage.type ∉ {success, failure, irrelevant}
+ *   הצלחה            → stage.type === "success"
+ *   ללא הצלחה        → stage.type === "failure"
+ *   לא רלוונטי       → stage.type === "irrelevant"
+ *
+ * Each predicate runs AFTER the user's free-text + filter chain so
+ * the user can still combine system tabs with custom filters.
+ * ========================================================================= */
+
+export type SystemSegmentKey =
+  | "active"
+  | "won"
+  | "lost"
+  | "not_relevant";
+
+export const SYSTEM_SEGMENT_LABELS: Record<SystemSegmentKey, string> = {
+  active: "הזדמנויות פעילות",
+  won: "הצלחה",
+  lost: "ללא הצלחה",
+  not_relevant: "לא רלוונטי",
+};
+
+/** Order the tabs render in (matches the previous DEFAULT_PIPELINE_SEGMENTS). */
+export const SYSTEM_SEGMENT_ORDER: SystemSegmentKey[] = [
+  "active",
+  "won",
+  "lost",
+  "not_relevant",
+];
+
+/** Look up a system segment by its (Hebrew) display label. Used to
+ *  recognise legacy `DEFAULT_PIPELINE_SEGMENTS` entries that were
+ *  stored as strings before the spec was wired. */
+export function systemSegmentForLabel(
+  label: string,
+): SystemSegmentKey | null {
+  for (const k of SYSTEM_SEGMENT_ORDER) {
+    if (SYSTEM_SEGMENT_LABELS[k] === label) return k;
+  }
+  return null;
+}
+
+/** True iff the pipeline item belongs in the given system segment.
+ *  Reads the item's current stage's `type` directly from the supplied
+ *  pipeline. When no pipeline is supplied (defensive — shouldn't
+ *  happen in the actual view) only the `active` predicate succeeds,
+ *  matching the historic "default to active opportunities" behavior. */
+export function matchesSystemSegment(
+  segment: SystemSegmentKey,
+  item: PipelineItem,
+  pipeline: Pipeline | null | undefined,
+): boolean {
+  if (!pipeline) return segment === "active";
+  const stage = pipeline.stages.find((s) => s.key === item.stageKey);
+  const type = stage?.type ?? FALLBACK_STAGE_TYPE;
+  switch (segment) {
+    case "won":
+      return type === "success";
+    case "lost":
+      return type === "failure";
+    case "not_relevant":
+      return type === "irrelevant";
+    case "active":
+      return (
+        type !== "success" && type !== "failure" && type !== "irrelevant"
+      );
+  }
+}
+
 /** Convenience inverse — when editing/creating a stage from a spec
  *  lifecycle category, pick the closest legacy `PipelineStageType`. */
 export function lifecycleCategoryToStageType(
@@ -142,46 +227,35 @@ export type PipelineStage = {
   color: string;
 };
 
+/** Spec 5.3 — canonical default columns for a freshly-created
+ *  pipeline. Match the spec's example list directly. Each carries a
+ *  `type` (lifecycle category) so dashboards + filters work out of
+ *  the box without further configuration. */
 export const DEFAULT_PIPELINE_STAGES: PipelineStage[] = [
-  { key: "new", label: "ליד חדש", type: "start", color: STAGE_TYPES.start.color },
-  { key: "follow_up", label: "פולו-אפ", type: "process", color: STAGE_TYPES.process.color },
-  { key: "quote", label: "הצעת מחיר", type: "process", color: STAGE_TYPES.process.color },
-  { key: "close", label: "סגירה", type: "success", color: STAGE_TYPES.success.color },
+  { key: "new_lead",       label: "ליד חדש",      type: "start",       color: STAGE_TYPES.start.color },
+  { key: "follow_up",      label: "פולו-אפ",      type: "process",     color: STAGE_TYPES.process.color },
+  { key: "no_answer",      label: "אין מענה",     type: "pause",       color: STAGE_TYPES.pause.color },
+  { key: "proposal",       label: "הצעת מחיר",    type: "process",     color: STAGE_TYPES.process.color },
+  { key: "negotiation",    label: "משא ומתן",     type: "process",     color: STAGE_TYPES.process.color },
+  { key: "closed_won",     label: "סגירה - הצלחה", type: "success",    color: STAGE_TYPES.success.color },
+  { key: "closed_lost",    label: "סגירה - הפסד",  type: "failure",    color: STAGE_TYPES.failure.color },
 ];
 
 /* =========================================================================
- * Statuses — INDEPENDENT from stages. A ticket can sit in a stage AND have
- * a separate status (e.g. stage="follow_up", status="ממתין ללקוח").
+ * Spec 5.3 — Status / Stage Refactor.
+ *
+ * The legacy `PipelineStatus` system + `DEFAULT_PIPELINE_STATUSES` +
+ * `STATUS_COLOR_PALETTE` were removed here. A pipeline item now has
+ * ONE classification: `stageKey`, which references a `PipelineStage`.
+ * Each stage carries a lifecycle category (`stage.type`) — that's the
+ * only "status" concept. The standalone Statuses list was confusing
+ * users (two parallel labels per item) and has been dropped.
+ *
+ * For migration of existing data, see
+ * `supabase/migrations/20260610180000_pipeline_drop_statuses.sql` —
+ * unique custom status labels were promoted into stages so users
+ * don't lose their work.
  * ======================================================================= */
-
-export type PipelineStatus = {
-  key: string;
-  label: string;
-  color: string;
-};
-
-export const DEFAULT_PIPELINE_STATUSES: PipelineStatus[] = [
-  { key: "new",         label: "חדש",          color: "#7DD3FC" },
-  { key: "in_progress", label: "בטיפול",       color: "#A6E22D" },
-  { key: "waiting",     label: "ממתין ללקוח",  color: "#F59E0B" },
-  { key: "docs",        label: "ממתין למסמכים", color: "#F472B6" },
-  { key: "done",        label: "הושלם",        color: "#8B9BFF" },
-  { key: "canceled",    label: "בוטל",         color: "#94A3B8" },
-];
-
-/** Color palette offered by the status color-swatch picker. */
-export const STATUS_COLOR_PALETTE: string[] = [
-  "#7DD3FC", // sky
-  "#A6E22D", // lime
-  "#F59E0B", // amber
-  "#F472B6", // pink
-  "#8B9BFF", // indigo
-  "#FCA5A5", // red-rose
-  "#94A3B8", // slate
-  "#D8B4FE", // purple
-  "#34D399", // emerald
-  "#FBBF24", // yellow
-];
 
 /* =========================================================================
  * Dynamic Fields — schema-defined by the user per pipeline.
@@ -225,7 +299,6 @@ export type Pipeline = {
   name: string;
   description: string;
   stages: PipelineStage[];
-  statuses: PipelineStatus[];
   fieldDefs: DynamicFieldDef[];
   position: number;
   createdAt: string;
@@ -235,7 +308,6 @@ export type PipelineInput = {
   name?: string;
   description?: string;
   stages?: PipelineStage[];
-  statuses?: PipelineStatus[];
   fieldDefs?: DynamicFieldDef[];
   position?: number;
 };
@@ -283,7 +355,6 @@ export type PipelineItem = {
   title: string;
   description: string;
   stageKey: string;
-  statusKey: string;
   contactId: string | null;
   contactName: string;
   contactPhone: string;
@@ -298,7 +369,6 @@ export type PipelineItem = {
   followUpAt: string | null;
   reminderAt: string | null;
   lastStageChangeAt: string;
-  lastStatusChangeAt: string;
   position: number;
   customFields: Record<string, DynamicFieldValue>;
   createdBy: string | null;
@@ -310,7 +380,6 @@ export type PipelineItemInput = {
   title?: string;
   description?: string;
   stageKey?: string;
-  statusKey?: string;
   contactId?: string | null;
   contactName?: string;
   contactPhone?: string;
@@ -349,33 +418,15 @@ export type PipelineItemAttachment = {
  * Helpers — status lookups, list columns, sorting, grouping.
  * ======================================================================= */
 
-export function findStatus(
-  pipeline: Pipeline | null | undefined,
-  key: string | null | undefined,
-): PipelineStatus | null {
-  if (!pipeline || !key) return null;
-  return pipeline.statuses.find((s) => s.key === key) ?? null;
-}
-
-export function statusColor(
-  pipeline: Pipeline | null | undefined,
-  key: string | null | undefined,
-): string {
-  return findStatus(pipeline, key)?.color ?? "#94A3B8";
-}
-
-export function statusLabel(
-  pipeline: Pipeline | null | undefined,
-  key: string | null | undefined,
-): string {
-  return findStatus(pipeline, key)?.label ?? key ?? "—";
-}
+// Spec 5.3 — `findStatus` / `statusColor` / `statusLabel` were
+// removed along with the standalone Status system. Use the
+// equivalent stage helpers: `pipeline.stages.find(s => s.key === ...)`,
+// `stage.color`, `stage.label`.
 
 /** Table column keys for the list view. `dyn:<key>` for dynamic fields. */
 export type PipelineColKey =
   | "title"
   | "stage"
-  | "status"
   | "contact"
   | "assignee"
   | "value"
@@ -384,15 +435,17 @@ export type PipelineColKey =
   | "deadline"
   | "followUpAt"
   | "reminderAt"
-  | "lastStatusChangeAt"
+  | "lastStageChangeAt"
   | "description"
   | "createdAt"
   | `dyn:${string}`;
 
+// Spec 5.3 — column labels match the unified "סטטוס" terminology
+// (the kanban column IS the status). "שלב" / "שלבים" was the old
+// dual-system wording.
 export const PIPELINE_COLUMNS: { key: PipelineColKey; label: string }[] = [
   { key: "title", label: "שם הזדמנות" },
-  { key: "stage", label: "שלב" },
-  { key: "status", label: "סטטוס" },
+  { key: "stage", label: "סטטוס" },
   { key: "contact", label: "איש קשר" },
   { key: "value", label: "סה\"כ שווי (₪)" },
   { key: "assignee", label: "מטפל" },
@@ -401,7 +454,7 @@ export const PIPELINE_COLUMNS: { key: PipelineColKey; label: string }[] = [
   { key: "followUpAt", label: "תאריך פולו-אפ" },
   { key: "deadline", label: "תאריך לביצוע" },
   { key: "reminderAt", label: "תזכורת" },
-  { key: "lastStatusChangeAt", label: "שינוי סטטוס אחרון" },
+  { key: "lastStageChangeAt", label: "שינוי סטטוס אחרון" },
   { key: "description", label: "תיאור" },
   { key: "createdAt", label: "תאריך יצירה" },
 ];
@@ -445,8 +498,6 @@ export function pipelineColumnValue(
       return item.title;
     case "stage":
       return item.stageKey;
-    case "status":
-      return statusLabel(pipeline, item.statusKey);
     case "contact":
       return item.contactName || item.contactPhone || item.contactEmail;
     case "assignee":
@@ -463,10 +514,10 @@ export function pipelineColumnValue(
       return formatDate ? formatDate(item.followUpAt) : item.followUpAt ?? "";
     case "reminderAt":
       return formatDate ? formatDate(item.reminderAt) : item.reminderAt ?? "";
-    case "lastStatusChangeAt":
+    case "lastStageChangeAt":
       return formatDate
-        ? formatDate(item.lastStatusChangeAt)
-        : item.lastStatusChangeAt;
+        ? formatDate(item.lastStageChangeAt)
+        : item.lastStageChangeAt;
     case "description":
       return item.description;
     case "createdAt":
@@ -535,17 +586,17 @@ export const PIPELINE_SORT_KEYS: { key: PipelineSortKey; label: string }[] = [
   { key: "value", label: "שווי" },
 ];
 
+// Spec 5.3 — "status" grouping option was removed. The stage IS
+// the status concept now; grouping by stage gives the same result.
 export type PipelineGroupKey =
   | "none"
   | "stage"
-  | "status"
   | "followUpAt"
   | "createdAt";
 
 export const PIPELINE_GROUP_KEYS: { key: PipelineGroupKey; label: string }[] = [
   { key: "none", label: "ללא קיבוץ" },
-  { key: "stage", label: "לפי שלב" },
-  { key: "status", label: "לפי סטטוס" },
+  { key: "stage", label: "לפי סטטוס" },
   { key: "followUpAt", label: "לפי תאריך פולו-אפ" },
   { key: "createdAt", label: "לפי תאריך יצירה" },
 ];

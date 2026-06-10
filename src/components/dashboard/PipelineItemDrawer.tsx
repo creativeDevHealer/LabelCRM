@@ -24,7 +24,6 @@ import {
   type PipelineItemInput,
   type PipelineItemPriority,
   type PipelineStage,
-  type PipelineStatus,
   PIPELINE_PRIORITIES,
   PRIORITY_CONFIG,
   stageColor,
@@ -424,15 +423,12 @@ export function PipelineItemDrawer({
                   aria-label="שם הזדמנות"
                 />
                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-fg-muted)]">
+                  {/* Spec 5.3 — the separate StatusCell was removed.
+                      The kanban stage is the only status concept. */}
                   <StageCell
                     stages={pipeline.stages}
                     value={item.stageKey}
                     onChange={(s) => onUpdate(item.id, { stageKey: s })}
-                  />
-                  <StatusCell
-                    statuses={pipeline.statuses}
-                    value={item.statusKey}
-                    onChange={(s) => onUpdate(item.id, { statusKey: s })}
                   />
                   <span className="text-[var(--color-fg-subtle)]">|</span>
                   <span className="text-[11px]">ID-{item.id.slice(0, 4)}</span>
@@ -734,9 +730,8 @@ export function PipelineItemDrawer({
               <span>
                 שינוי שלב אחרון: {fmtDateTime(item.lastStageChangeAt)}
               </span>
-              <span>
-                שינוי סטטוס אחרון: {fmtDateTime(item.lastStatusChangeAt)}
-              </span>
+              {/* Spec 5.3 — the separate "שינוי סטטוס אחרון" line was
+                  removed. Stage change IS the status change now. */}
             </div>
                 </CollapsibleCard>
               ),
@@ -1320,101 +1315,8 @@ function StageCell({
   );
 }
 
-function StatusCell({
-  statuses,
-  value,
-  onChange,
-}: {
-  statuses: PipelineStatus[];
-  value: string;
-  onChange: (key: string) => void;
-}) {
-  const [open, setOpen] = React.useState(false);
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const menuRef = React.useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = React.useState({ top: 0, left: 0 });
-  const status = statuses.find((s) => s.key === value) ?? statuses[0];
-
-  const openMenu = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
-    setOpen(true);
-  };
-
-  React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t))
-        setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
-  if (!status) return null;
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => (open ? setOpen(false) : openMenu())}
-        className="cursor-pointer"
-      >
-        <span
-          className="inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 text-[11px] font-semibold"
-          style={{ backgroundColor: status.color + "33", color: "#0F1115" }}
-        >
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-full"
-            style={{ backgroundColor: status.color }}
-          />
-          {status.label}
-          <Caret />
-        </span>
-      </button>
-      {open &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            dir="rtl"
-            style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[90] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            {statuses.map((s) => (
-              <button
-                key={s.key}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onChange(s.key);
-                  setOpen(false);
-                }}
-                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-[14px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                <span>{s.label}</span>
-                <span
-                  aria-hidden="true"
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: s.color }}
-                />
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
-    </>
-  );
-}
+// Spec 5.3 — `StatusCell` was the dropdown for the legacy second
+// status. Removed along with the standalone status system.
 
 function Caret() {
   return (

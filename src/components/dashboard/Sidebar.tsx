@@ -51,6 +51,12 @@ const SECONDARY_GROUP: NavItem[] = [
   { label: "תהליכים", href: "/dashboard/pipeline", icon: `${ICON_BASE}/chart.svg` },
   { label: "יומן פגישות", href: "/dashboard/calendar", icon: `${ICON_BASE}/calendar.svg` },
   { label: "ניהול משתמשים", href: "/dashboard/users", icon: `${ICON_BASE}/user-setting.svg` },
+  // Spec 8 / 10.1 — WhatsApp module is HIDDEN from the sidebar until
+  // a backend path is picked (Baileys vs Trengo vs popup). The
+  // `/dashboard/whatsapp` route + WhatsAppView scaffold remain in the
+  // codebase — they're just unreachable from the nav. To re-enable,
+  // uncomment the line below.
+  // { label: "ווטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },
 ];
 
 const FOOTER_GROUP: NavItem[] = [

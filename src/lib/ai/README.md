@@ -1,0 +1,63 @@
+# Label.AI — Spec 16 implementation notes
+
+This folder contains the OpenAI integration that powers `/dashboard/assistant`.
+
+## What's shipped
+
+| Spec | Implemented |
+|---|---|
+| 16.1 Architecture awareness | ✅ System prompt + tool descriptions cover the full entity graph (contacts, tasks, meetings, pipeline, documents, activity, notifications) |
+| 16.2 CRM Operator (perform actions) | ✅ Tool registry exposes `tasks.create/update`, `pipelines.create_item/update_item`, `meetings.create`, `contacts.create_note`, `system.create_self_notification` |
+| 16.3 Confirmation before execution | ✅ Enforced via the system prompt: model is instructed to describe + confirm before any MUTATING tool call |
+| 16.4 Autonomous documentation | ✅ `contacts.create_note` lets the model add activity entries after actions |
+| 16.5 Voice input | ✅ Browser Web Speech API in `AssistantChat.tsx` → `VoiceMicButton` (Hebrew `he-IL`). Mic button shows red pulsing dot while listening. |
+| 16.6 Context awareness | ✅ Full conversation history (`ChatTurn[]`) round-trips with every action call, including tool-call/tool-result turns the model needs but the UI doesn't render |
+| 16.7 Ambiguity resolution | ✅ System prompt explicitly forbids guessing; model asks "which David?" when `contacts.search` returns multiple |
+| 16.8 Action engine | ✅ Tool registry pattern — adding new actions is just registering a new tool definition + executor |
+| 16.9 Business logic awareness | ✅ System prompt encodes the workflow chains (meeting → activity → process update → follow-up) |
+| 16.10 Proactive assistance | ✅ System prompt directs the model to query overdue tasks / stuck deals / expiring docs when asked "what's up" |
+| 16.11 CRM knowledge layer | ✅ Read-only tools (`*.list`) answer "how many opportunities", "what meetings today", etc. directly from live data |
+| 16.15 Missing information detection | ✅ System prompt instructs the model to ask before attempting actions with insufficient data |
+| 16.16 AI as primary UI | ✅ Chat surface + tool execution loop; user can now do most CRM operations conversationally |
+
+## What's stubbed / requires more infra
+
+| Spec | Status |
+|---|---|
+| 16.12 Whisper Intelligence | ⚠️ **Stubbed**. Browser STT is the placeholder. To upgrade: route uploaded audio (meeting recordings) through `openai.audio.transcriptions.create({ model: "whisper-1", file })` server-side, then summarise with the chat model and link back to the meeting / contact / process. Requires an audio upload pipeline + a place to surface transcripts (proposed: new "Recording" tab on the meeting drawer). |
+| 16.13 Voice Center Intelligence | ⚠️ **Not implemented**. Requires telephony provider integration (Twilio / Vonage / Israeli equivalent). Once recordings arrive as MP3/WAV URLs, the existing Whisper pipeline (once built) can consume them and the chat model can fire CRM updates from the summary. |
+| 16.14 WhatsApp Intelligence | ⚠️ **Not implemented**. Requires WhatsApp Business API access (Meta) or a provider like 360dialog / Twilio. Once message threads land in a `wa_conversations` table, the chat model can summarise / detect intent via plain prompting — no new tool primitives needed. |
+
+## Required env vars
+
+| Var | Required | Purpose |
+|---|---|---|
+| `OPENAI_API_KEY` | ✅ Required | Server-side OpenAI API key. NEVER expose to the browser. |
+| `OPENAI_CHAT_MODEL` | Optional | Override the chat model. Default `gpt-4o-mini` (cheap, fast). Use `gpt-4o` for richer tool reasoning. |
+
+Add `OPENAI_API_KEY=sk-...` to `.env.local` and restart `next dev`.
+
+## How to add a new CRM action
+
+1. Add a tool definition to `CRM_TOOLS` in `tools.ts` with a clear `name`, `description`, and JSON-schema `parameters`. Naming convention: `<domain>.<action>`.
+2. Add a case to the `switch` in `executeToolCall` that calls your executor.
+3. Add the executor (`async function exec_*`) that calls into the existing DAL (`src/lib/db/*`) and returns `{ result, summary, mutated }`.
+
+The system prompt doesn't need updating — the model reads tool descriptions on each call. But if the new tool requires a confirmation workflow not covered by the generic spec-16.3 rule, mention it in `system-prompt.ts`.
+
+## Cost notes
+
+- `gpt-4o-mini` charges ~$0.15 per 1M input tokens / $0.60 per 1M output. A typical chat turn (history + tool results) runs ~2-5k input tokens → < $0.001 per turn.
+- Each tool-use loop iteration is a separate API call. Most conversations finish in 1-2 iterations; the safety cap is `MAX_ITERATIONS = 6`.
+- For voice transcription via browser Web Speech: **free** (no OpenAI calls). For Whisper later: $0.006/minute of audio.
+
+## Debugging
+
+If the model refuses to call tools or asks for confirmation it shouldn't:
+- Check the system prompt — it controls behavior heavily.
+- Check the tool description — vague descriptions lead to vague tool calls.
+- Inspect the conversation history in Network → Server Actions → look at the request body to `assistantChatAction`.
+
+If a tool fails:
+- Errors are caught in `executeToolCall` and returned to the model as `{ error: "..." }` in the tool result content. The model usually handles this gracefully by reporting to the user.
+- Watch the server logs for stack traces.

@@ -29,9 +29,16 @@ export async function GET(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
+  // Open-redirect guard: `next` must be a strictly relative path so
+  // an attacker can't pass `next=//evil.com` (protocol-relative) or
+  // `next=https://evil.com` (absolute) and steal the authenticated
+  // user's bounce. Only single-slash relative paths are honored.
+  const safeNext =
+    next && next.startsWith("/") && !next.startsWith("//") ? next : null;
+
   const destination =
-    next && user?.user_metadata?.onboarding_completed === true
-      ? next
+    safeNext && user?.user_metadata?.onboarding_completed === true
+      ? safeNext
       : postAuthDestination(user);
 
   return NextResponse.redirect(`${origin}${destination}`);

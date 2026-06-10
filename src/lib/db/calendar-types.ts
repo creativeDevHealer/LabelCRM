@@ -50,6 +50,12 @@ export type CalendarEvent = {
   recurrence: RecurrencePreset;
   /** Busy / Free indicator. Defaults to "busy" on legacy rows. */
   availability: EventAvailability;
+  /** Spec 9.1 — provider event id (Google's eventId) when this row
+   *  mirrors an external event. Null for events created locally. */
+  externalId: string | null;
+  /** Spec 9.1 — origin marker. "local" = made in CRM. "google" =
+   *  mirrored from Google Calendar. Drives the disconnect cleanup. */
+  source: "local" | "google";
   createdAt: string;
 };
 
@@ -65,6 +71,8 @@ export type CalendarEventInput = {
   linkedEntity?: string;
   recurrence?: RecurrencePreset;
   availability?: EventAvailability;
+  externalId?: string | null;
+  source?: "local" | "google";
 };
 
 /** Palette offered by the calendar-create dialog's color swatch row. Order

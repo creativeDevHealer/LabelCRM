@@ -53,6 +53,7 @@ import {
   signedPdfUrlByDocIdAction,
   updateDocumentActivityAction,
 } from "@/app/dashboard/documents/actions";
+import { sendDocumentSignatureEmailAction } from "@/app/dashboard/documents/email-actions";
 
 type Props = {
   document: CrmDocument;
@@ -406,9 +407,23 @@ export function DocumentDrawerPanel({
     if (!publicSignUrl) return;
     const subject = `חתימה דיגיטלית: ${doc.title || doc.docNumber}`;
     const messageBody = `שלום ${doc.recipientName || ""},\n\nנשלח אליך מסמך לחתימה.\nליחצו כאן לחתימה: ${publicSignUrl}\n`;
-    window.location.assign(
-      `mailto:${doc.recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageBody)}`,
-    );
+
+    // Spec 10.2 — try Resend first; fall back to mailto: when not
+    // configured / disconnected. The server action returns a
+    // pre-built mailto URL for the fallback so the client doesn't
+    // duplicate the message formatting.
+    const res = await sendDocumentSignatureEmailAction({
+      to: doc.recipientEmail,
+      recipientName: doc.recipientName,
+      docTitle: doc.title,
+      docNumber: doc.docNumber,
+      signUrl: publicSignUrl,
+    });
+    if (!res.sent) {
+      // Opens the user's local mail client with the message
+      // pre-filled — same behavior as before the integration.
+      window.location.assign(res.mailtoUrl);
+    }
     // Spec 7.8 — full audit trail. Each delivery records sender,
     // recipient, contact channels, delivery method, message content,
     // timestamp. We embed the structured details in the activity body

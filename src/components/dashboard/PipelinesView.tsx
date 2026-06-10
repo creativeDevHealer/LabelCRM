@@ -30,7 +30,6 @@ import {
   type PipelineItemPriority,
   type PipelineSortKey,
   type PipelineStage,
-  type PipelineStatus,
   DEFAULT_PIPELINE_STAGES,
   DYNAMIC_FIELD_TYPE_LABEL,
   PIPELINE_COLUMNS,
@@ -42,9 +41,13 @@ import {
   followUpBucket,
   pipelineColumnValue,
   pipelineItemMatchesTextSearch,
+  matchesSystemSegment,
+  systemSegmentForLabel,
+  SYSTEM_SEGMENT_LABELS,
+  SYSTEM_SEGMENT_ORDER,
+  type SystemSegmentKey,
   stageColor,
   stageLifecycleCategory,
-  statusLabel,
   LIFECYCLE_CATEGORIES,
   LIFECYCLE_CATEGORY_ORDER,
   type LifecycleCategory,
@@ -95,7 +98,7 @@ const PIPELINE_COLUMN_TYPES: Record<string, FilterColumnType> = {
   deadline: "date",
   followUpAt: "date",
   reminderAt: "date",
-  lastStatusChangeAt: "date",
+  lastStageChangeAt: "date",
   description: "text",
   createdAt: "date",
 };
@@ -210,8 +213,7 @@ function pipelineColEditKind(
   switch (col) {
     case "title":
     case "stage":
-    case "status":
-    case "lastStatusChangeAt":
+    case "lastStageChangeAt":
     case "createdAt":
       return null;
     case "value":
@@ -365,12 +367,16 @@ type SegmentState = {
   hiddenCols: string[];
   columnOrder: PipelineColKey[];
 };
-const DEFAULT_PIPELINE_SEGMENTS = [
-  "הזדמנויות פעילות",
-  "הצלחה",
-  "ללא הצלחה",
-  "לא רלוונטי",
-] as const;
+/**
+ * System Default Filters (spec "System Default Filters") — these
+ * tabs auto-filter by stage outcome type. They're SYSTEM-OWNED and
+ * appear at the start of the segment row before any user-added
+ * segments. They can't be renamed or deleted. See `matchesSystemSegment`
+ * in pipeline-types for the actual predicates.
+ */
+const DEFAULT_PIPELINE_SEGMENTS = SYSTEM_SEGMENT_ORDER.map(
+  (k) => SYSTEM_SEGMENT_LABELS[k],
+) as readonly string[];
 
 function fmtMoney(n: number | null): string {
   if (n == null) return "—";
@@ -913,6 +919,9 @@ export function PipelinesView({
     });
 
   const startRenameSegment = (i: number) => {
+    // System Default Filters are locked — they're tied to stage
+    // outcome types by name; renaming would break the predicate.
+    if (systemSegmentForLabel(segments[i])) return;
     setEditingSegment(i);
     setDraftName(segments[i]);
   };
@@ -1123,6 +1132,10 @@ export function PipelinesView({
 
   const deleteSegment = (i: number) => {
     if (segments.length <= 1) return;
+    // System Default Filters are locked — deleting one would break
+    // the spec's "built-in filters" guarantee. Users can add their
+    // own custom segments with the + button instead.
+    if (systemSegmentForLabel(segments[i])) return;
     const removedName = segments[i];
     const next = segments.filter((_, idx) => idx !== i);
     let nextActive = activeSegment;
@@ -1207,6 +1220,22 @@ export function PipelinesView({
     if (activeTab !== "all") {
       rows = rows.filter((it) => followUpBucket(it) === activeTab);
     }
+    // Spec "System Default Filters" — when the active segment is one
+    // of the system-owned tabs (Won / Lost / Not Relevant / Active),
+    // apply the corresponding stage-outcome-type predicate. The
+    // predicate reads `stage.type` directly from PipelineStageType
+    // (NOT the projected LifecycleCategory — "irrelevant" is a
+    // distinct outcome from "failure" per spec). Custom user segments
+    // skip this branch and only apply the user's saved filter chain.
+    const activeSegmentName = segments[activeSegment];
+    const activeSystemSegment: SystemSegmentKey | null = activeSegmentName
+      ? systemSegmentForLabel(activeSegmentName)
+      : null;
+    if (activeSystemSegment) {
+      rows = rows.filter((it) =>
+        matchesSystemSegment(activeSystemSegment, it, activePipeline),
+      );
+    }
     if (countConditions(filters) > 0) {
       rows = rows.filter((it) =>
         evaluateFilterTree(
@@ -1236,10 +1265,10 @@ export function PipelinesView({
               dir
             );
           case "updatedAt":
-          case "lastStatusChangeAt":
+          case "lastStageChangeAt":
             return (
-              (new Date(a.lastStatusChangeAt).getTime() -
-                new Date(b.lastStatusChangeAt).getTime()) *
+              (new Date(a.lastStageChangeAt).getTime() -
+                new Date(b.lastStageChangeAt).getTime()) *
               dir
             );
           case "followUpAt": {
@@ -1280,7 +1309,17 @@ export function PipelinesView({
       rows = [...rows].sort(cmp);
     }
     return rows;
-  }, [items, activePipeline, query, activeTab, filters, sortKey, sortDir]);
+  }, [
+    items,
+    activePipeline,
+    query,
+    activeTab,
+    filters,
+    sortKey,
+    sortDir,
+    segments,
+    activeSegment,
+  ]);
 
   // Build groups based on groupKey (list-view grouping).
   const grouped = React.useMemo(() => {
@@ -1295,11 +1334,9 @@ export function PipelinesView({
           );
           return { key: it.stageKey, label: s?.label ?? it.stageKey };
         }
-        case "status":
-          return {
-            key: it.statusKey,
-            label: statusLabel(activePipeline, it.statusKey),
-          };
+        // Spec 5.3 — `case "status":` was removed; the kanban stage
+        // is the only status concept. The legacy `PIPELINE_GROUP_KEYS`
+        // entry for "status" is filtered out at render time.
         case "followUpAt": {
           const k = it.followUpAt
             ? it.followUpAt.split("T")[0]
@@ -1375,8 +1412,8 @@ export function PipelinesView({
     // the server.
     const prev = items.find((i) => i.id === id);
     if (!prev) return null;
-    const isStatusChange =
-      patch.statusKey !== undefined && patch.statusKey !== prev.statusKey;
+    // Spec 5.3 — only stageKey changes are tracked now; statusKey
+    // doesn't exist anymore.
     const isStageChange =
       patch.stageKey !== undefined && patch.stageKey !== prev.stageKey;
 
@@ -1395,13 +1432,7 @@ export function PipelinesView({
     }
     setItems((p) => p.map((i) => (i.id === id ? res.data! : i)));
 
-    if (isStatusChange) {
-      const oldKey = prev.statusKey;
-      showUndoToast("הסטטוס עודכן", async () => {
-        const r = await updatePipelineItemAction(id, { statusKey: oldKey });
-        if (r.data) setItems((p) => p.map((i) => (i.id === id ? r.data! : i)));
-      });
-    } else if (isStageChange) {
+    if (isStageChange) {
       const oldKey = prev.stageKey;
       showUndoToast("הסטטוס עודכן", async () => {
         const r = await updatePipelineItemAction(id, { stageKey: oldKey });
@@ -1432,7 +1463,7 @@ export function PipelinesView({
           ? {
               ...i,
               stageKey,
-              lastStatusChangeAt: new Date().toISOString(),
+              lastStageChangeAt: new Date().toISOString(),
             }
           : i,
       ),
@@ -1446,7 +1477,7 @@ export function PipelinesView({
             ? {
                 ...i,
                 stageKey: before.stageKey,
-                lastStatusChangeAt: before.lastStatusChangeAt,
+                lastStageChangeAt: before.lastStageChangeAt,
               }
             : i,
         ),
@@ -1456,14 +1487,14 @@ export function PipelinesView({
     }
     // Spec: moving across stages is undoable. Offer revert via toast.
     const oldKey = before.stageKey;
-    const oldStamp = before.lastStatusChangeAt;
+    const oldStamp = before.lastStageChangeAt;
     showUndoToast("הכרטיס הועבר", async () => {
       const r = await moveItemsToStageAction([itemId], oldKey);
       if (!r.error) {
         setItems((prev) =>
           prev.map((i) =>
             i.id === itemId
-              ? { ...i, stageKey: oldKey, lastStatusChangeAt: oldStamp }
+              ? { ...i, stageKey: oldKey, lastStageChangeAt: oldStamp }
               : i,
           ),
         );
@@ -2020,30 +2051,53 @@ export function PipelinesView({
                 שמור בשם…
               </button>
               <div className="mx-3 my-1 h-px bg-[var(--color-border-soft)]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  startRenameSegment(segMenu.index);
-                  setSegMenu(null);
-                }}
-                className="block w-full px-5 py-2.5 text-right text-[14px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                שנה שם
-              </button>
-              <div className="mx-3 my-1 h-px bg-[var(--color-border-soft)]" />
-              <button
-                type="button"
-                role="menuitem"
-                disabled={segments.length <= 1}
-                onClick={() => {
-                  deleteSegment(segMenu.index);
-                  setSegMenu(null);
-                }}
-                className="block w-full px-5 py-2.5 text-right text-[14px] font-medium text-[#FF2056] transition-colors hover:bg-[#FF2056]/8 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                מחק פילוח
-              </button>
+              {/* System Default Filters are locked — the rename + delete
+                  buttons stay visible (so menu shape doesn't jump) but
+                  are disabled with a tooltip explaining why. */}
+              {(() => {
+                const isSystem = !!systemSegmentForLabel(
+                  segments[segMenu.index] ?? "",
+                );
+                return (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isSystem}
+                      title={
+                        isSystem
+                          ? "פילוח מערכת — לא ניתן לשנות שם"
+                          : undefined
+                      }
+                      onClick={() => {
+                        startRenameSegment(segMenu.index);
+                        setSegMenu(null);
+                      }}
+                      className="block w-full px-5 py-2.5 text-right text-[14px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                    >
+                      שנה שם
+                    </button>
+                    <div className="mx-3 my-1 h-px bg-[var(--color-border-soft)]" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={segments.length <= 1 || isSystem}
+                      title={
+                        isSystem
+                          ? "פילוח מערכת — לא ניתן למחוק"
+                          : undefined
+                      }
+                      onClick={() => {
+                        deleteSegment(segMenu.index);
+                        setSegMenu(null);
+                      }}
+                      className="block w-full px-5 py-2.5 text-right text-[14px] font-medium text-[#FF2056] transition-colors hover:bg-[#FF2056]/8 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
+                    >
+                      מחק פילוח
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </>,
           document.body,
@@ -3634,14 +3688,9 @@ function FilterButton({
               value: s.key,
               label: s.label,
             }))
-          : c.key === "status"
-            ? (pipeline?.statuses ?? []).map((s) => ({
-                value: s.key,
-                label: s.label,
-              }))
-            : c.key === "priority"
-              ? PIPELINE_PRIORITIES.map((p) => ({ value: p, label: p }))
-              : undefined,
+          : c.key === "priority"
+            ? PIPELINE_PRIORITIES.map((p) => ({ value: p, label: p }))
+            : undefined,
     })),
     ...((pipeline?.fieldDefs ?? []).map<FilterColumnDef<PipelineColKey>>(
       (d) => ({
@@ -4256,7 +4305,7 @@ function KanbanCard({
 
       <div className="mt-3 flex items-center justify-between border-t border-[var(--color-border-soft)] pt-2 text-[11px]">
         <span className="text-[var(--color-fg-muted)]">
-          עודכן {fmtDate(item.lastStatusChangeAt)}
+          עודכן {fmtDate(item.lastStageChangeAt)}
         </span>
         {item.followUpAt && (
           <span
@@ -4647,16 +4696,8 @@ function ListBodyCell({
           />
         </Td>
       );
-    case "status":
-      return (
-        <Td>
-          <InlineStatusPill
-            statuses={pipeline.statuses}
-            value={item.statusKey}
-            onChange={(s) => onInlineUpdate(item.id, { statusKey: s })}
-          />
-        </Td>
-      );
+    // Spec 5.3 — `case "status":` was removed. The kanban-stage cell
+    // (case "stage" above) is the only status surface now.
     case "contact":
       return (
         <Td>
@@ -4719,10 +4760,10 @@ function ListBodyCell({
           {wrap(fmtDateWithTime(item.reminderAt), "ltr")}
         </Td>
       );
-    case "lastStatusChangeAt":
+    case "lastStageChangeAt":
       return (
         <Td className="text-center" dir="ltr">
-          {fmtDate(item.lastStatusChangeAt)}
+          {fmtDate(item.lastStageChangeAt)}
         </Td>
       );
     case "description":
@@ -5311,105 +5352,8 @@ function InlinePriorityPill({
   );
 }
 
-function InlineStatusPill({
-  statuses,
-  value,
-  onChange,
-}: {
-  statuses: PipelineStatus[];
-  value: string;
-  onChange: (k: string) => void;
-}) {
-  const [open, setOpen] = React.useState(false);
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const menuRef = React.useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = React.useState({ top: 0, left: 0 });
-  const status = statuses.find((s) => s.key === value) ?? statuses[0];
-
-  const openMenu = () => {
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
-    setOpen(true);
-  };
-
-  React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t))
-        setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointer);
-    return () => document.removeEventListener("mousedown", onPointer);
-  }, [open]);
-
-  if (!status) return <span className="text-[var(--color-fg-subtle)]">—</span>;
-
-  return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (open) setOpen(false);
-          else openMenu();
-        }}
-        className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
-        style={{ backgroundColor: status.color + "33", color: "#0F1115" }}
-      >
-        <span
-          aria-hidden="true"
-          className="h-1.5 w-1.5 rounded-full"
-          style={{ backgroundColor: status.color }}
-        />
-        {status.label}
-        <svg
-          width="10"
-          height="10"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-          aria-hidden="true"
-        >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-      </button>
-      {open &&
-        createPortal(
-          <div
-            ref={menuRef}
-            role="menu"
-            dir="rtl"
-            style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[90] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            {statuses.map((s) => (
-              <button
-                key={s.key}
-                type="button"
-                onClick={() => {
-                  onChange(s.key);
-                  setOpen(false);
-                }}
-                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-[13px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                <span>{s.label}</span>
-                <span
-                  aria-hidden="true"
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: s.color }}
-                />
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
-    </>
-  );
-}
+// Spec 5.3 — `InlineStatusPill` removed. The stage cell carries the
+// equivalent UX (`InlineStagePill`).
 
 function colWidth(key: PipelineColKey): number {
   if (key.startsWith("dyn:")) return 160;
@@ -5417,8 +5361,6 @@ function colWidth(key: PipelineColKey): number {
     case "title":
       return 240;
     case "stage":
-      return 160;
-    case "status":
       return 160;
     case "contact":
       return 200;
@@ -5436,7 +5378,7 @@ function colWidth(key: PipelineColKey): number {
       return 150;
     case "reminderAt":
       return 160;
-    case "lastStatusChangeAt":
+    case "lastStageChangeAt":
       return 170;
     case "description":
       return 260;

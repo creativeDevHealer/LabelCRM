@@ -224,8 +224,8 @@ function buildKpis(
     if (!stage) continue;
     const cat = stageLifecycleCategory(stage);
     if (cat !== "success" && cat !== "failure") continue;
-    if (!it.lastStatusChangeAt) continue;
-    const ts = new Date(it.lastStatusChangeAt).getTime();
+    if (!it.lastStageChangeAt) continue;
+    const ts = new Date(it.lastStageChangeAt).getTime();
     if (ts < rangeStart || ts > rangeEnd) continue;
     if (cat === "success") wonCount++;
     else lostCount++;
@@ -244,8 +244,8 @@ function buildKpis(
   let prevLost = 0;
   let prevRevenue = 0;
   for (const it of items) {
-    if (!it.lastStatusChangeAt) continue;
-    const ts = new Date(it.lastStatusChangeAt).getTime();
+    if (!it.lastStageChangeAt) continue;
+    const ts = new Date(it.lastStageChangeAt).getTime();
     if (ts < prevStart || ts > prevEnd) continue;
     const p = pipelinesById.get(it.pipelineId);
     if (!p) continue;
@@ -268,8 +268,8 @@ function buildKpis(
       const stage = p.stages.find((s) => s.key === it.stageKey);
       if (!stage) return false;
       if (stageLifecycleCategory(stage) !== "success") return false;
-      if (!it.lastStatusChangeAt) return false;
-      const ts = new Date(it.lastStatusChangeAt).getTime();
+      if (!it.lastStageChangeAt) return false;
+      const ts = new Date(it.lastStageChangeAt).getTime();
       return ts >= rangeStart && ts <= rangeEnd;
     })
     .reduce((sum, it) => sum + (it.valueAmount ?? 0), 0);
@@ -435,8 +435,8 @@ function buildMonthlyRevenue(
     const stage = p.stages.find((s) => s.key === it.stageKey);
     if (!stage) continue;
     if (stageLifecycleCategory(stage) !== "success") continue;
-    if (!it.lastStatusChangeAt) continue;
-    const idx = bucketIdxFor(new Date(it.lastStatusChangeAt));
+    if (!it.lastStageChangeAt) continue;
+    const idx = bucketIdxFor(new Date(it.lastStageChangeAt));
     if (idx === -1) continue;
     buckets[idx].revenue += it.valueAmount ?? 0;
   }
@@ -639,7 +639,7 @@ function buildAiInsights(
     const stage = p.stages.find((s) => s.key === it.stageKey);
     if (!stage) return false;
     if (stageLifecycleCategory(stage) !== "in_progress") return false;
-    const ref = it.lastStatusChangeAt ?? it.createdAt;
+    const ref = it.lastStageChangeAt ?? it.createdAt;
     if (!ref) return false;
     return new Date(ref).getTime() < stagnationCutoff;
   });
@@ -667,8 +667,8 @@ function buildAiInsights(
     let won = 0;
     let lost = 0;
     for (const it of items) {
-      if (!it.lastStatusChangeAt) continue;
-      const ts = new Date(it.lastStatusChangeAt).getTime();
+      if (!it.lastStageChangeAt) continue;
+      const ts = new Date(it.lastStageChangeAt).getTime();
       if (ts < start || ts > end) continue;
       const p = pipelinesById.get(it.pipelineId);
       if (!p) continue;
@@ -748,20 +748,20 @@ function buildAiInsights(
 
   /* --- 8. Long sales cycle (avg time from creation to close) --- */
   const closedRecently = items.filter((it) => {
-    if (!it.lastStatusChangeAt || !it.createdAt) return false;
+    if (!it.lastStageChangeAt || !it.createdAt) return false;
     const p = pipelinesById.get(it.pipelineId);
     if (!p) return false;
     const stage = p.stages.find((s) => s.key === it.stageKey);
     if (!stage) return false;
     if (stageLifecycleCategory(stage) !== "success") return false;
-    const ts = new Date(it.lastStatusChangeAt).getTime();
+    const ts = new Date(it.lastStageChangeAt).getTime();
     return ts >= rangeStart && ts <= rangeEnd;
   });
   if (closedRecently.length >= 3) {
     const avgDays =
       closedRecently.reduce((sum, it) => {
         const created = new Date(it.createdAt!).getTime();
-        const closed = new Date(it.lastStatusChangeAt!).getTime();
+        const closed = new Date(it.lastStageChangeAt!).getTime();
         return sum + Math.max(0, (closed - created) / (24 * 60 * 60 * 1000));
       }, 0) / closedRecently.length;
     if (avgDays > 60) {

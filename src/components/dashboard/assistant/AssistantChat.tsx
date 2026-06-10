@@ -1,12 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { AssistantRevenueChart } from "@/components/dashboard/assistant/AssistantRevenueChart";
+import {
+  assistantChatAction,
+  type ChatTurn,
+} from "@/app/dashboard/assistant/actions";
 
 /**
  * Message shape. `kind` controls how the bubble renders:
  *   - text         → plain user / agent message
- *   - revenue-chart → assistant returned a chart card
+ *   - tool         → chip showing "ran X" (server-side tool execution)
  *   - loading      → typing/loading shimmer with the sparkle ring
  */
 type Message =
@@ -14,7 +17,9 @@ type Message =
   | {
       id: string;
       role: "assistant";
-      kind: "revenue-chart";
+      kind: "tool";
+      summary: string;
+      mutated: boolean;
     }
   | { id: string; role: "assistant"; kind: "loading"; body?: string };
 
@@ -29,6 +34,11 @@ const QUICK_ACTIONS: { label: string; seed: string; icon: "calendar" | "mail" | 
 
 export function AssistantChat({ firstName }: { firstName: string }) {
   const [messages, setMessages] = React.useState<Message[]>([]);
+  // Server-side conversation history — what gets re-sent to OpenAI on
+  // every turn so the model has full context (spec 16.6). Includes
+  // tool-call + tool-result turns the UI doesn't render but the model
+  // needs to see.
+  const [history, setHistory] = React.useState<ChatTurn[]>([]);
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -59,19 +69,47 @@ export function AssistantChat({ firstName }: { firstName: string }) {
     setMessages((p) => [
       ...p,
       userMsg,
-      // "Loading" bubble appears immediately so the user knows the
-      // request was received. The mock responder swaps it out with the
-      // real reply after a short delay.
-      { id: loadingId, role: "assistant", kind: "loading", body: "שולף נתונים..." },
+      { id: loadingId, role: "assistant", kind: "loading", body: "חושב..." },
     ]);
 
-    // Mock responder. Keyword-matches the user's prompt and returns
-    // either the canned revenue chart card or a generic text reply.
-    // Real model wiring slots in here.
-    const reply = await mockAiReply(text);
+    // Spec 16 — real LLM round-trip with tool-use loop. The action
+    // returns an ordered list of new turns: optionally one or more
+    // tool-call/tool-result pairs, ending with the assistant's final
+    // text reply.
+    const res = await assistantChatAction(history, text);
+
+    // Convert returned turns into UI bubbles. Persist into the
+    // server-side history (including tool-call + tool-result turns)
+    // so the next request includes the full context.
+    setHistory((prev) => [
+      ...prev,
+      { role: "user", content: text },
+      ...res.newTurns,
+    ]);
     setMessages((p) => {
       const next = p.filter((m) => m.id !== loadingId);
-      return [...next, reply];
+      const bubbles: Message[] = [];
+      for (const turn of res.newTurns) {
+        if (turn.role === "assistant") {
+          bubbles.push({
+            id: `a-${Date.now()}-${bubbles.length}`,
+            role: "assistant",
+            kind: "text",
+            body: turn.content,
+          });
+        } else if (turn.role === "tool") {
+          bubbles.push({
+            id: `t-${Date.now()}-${bubbles.length}`,
+            role: "assistant",
+            kind: "tool",
+            summary: turn.summary,
+            mutated: turn.mutated,
+          });
+        }
+        // assistant_tool_calls turns don't get their own bubble —
+        // the user sees the tool-result chips instead.
+      }
+      return [...next, ...bubbles];
     });
     setSending(false);
   };
@@ -103,6 +141,12 @@ export function AssistantChat({ firstName }: { firstName: string }) {
         onChange={setInput}
         onSend={() => void send(input)}
         disabled={sending}
+        onVoiceTranscript={(text) => {
+          // Spec 16.5 — voice input lands as text in the composer.
+          // The user can tweak before sending; we don't auto-send so
+          // a misrecognition doesn't trigger a CRM action.
+          setInput((prev) => (prev.trim() ? `${prev} ${text}` : text));
+        }}
       />
     </section>
   );
@@ -188,19 +232,25 @@ function MessageBubble({ msg }: { msg: Message }) {
       </div>
     );
   }
-  if (msg.kind === "revenue-chart") {
-    // Chart + intro bubble — outer flex-col aligned to the cross-axis
-    // start (visual right in RTL). Inner row puts the sparkle at the
-    // right edge and the intro bubble to its left.
+  if (msg.kind === "tool") {
+    // Spec 16 — tool-execution chip. Shows the user what action the
+    // assistant performed server-side. Green stroke when the tool
+    // mutated DB state (created/updated something), neutral
+    // otherwise (read-only query).
     return (
-      <div className="flex flex-col items-start gap-3">
-        <div className="flex items-center gap-3">
-          <SparkleRing />
-          <div className="rounded-2xl bg-white px-5 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]">
-            כמובן, הנה סיכום ביצועי ההכנסות מול היעד ברבעון האחרון.
-          </div>
+      <div className="flex items-center justify-start gap-3">
+        <SparkleRing />
+        <div
+          className={[
+            "inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-semibold",
+            msg.mutated
+              ? "bg-[#D1FADF] text-[#027A48] ring-1 ring-[#12B76A]/30"
+              : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] ring-1 ring-[var(--color-border-soft)]",
+          ].join(" ")}
+        >
+          <ToolChipIcon mutated={msg.mutated} />
+          <span>{msg.summary}</span>
         </div>
-        <AssistantRevenueChart />
       </div>
     );
   }
@@ -228,11 +278,13 @@ function ChatInput({
   onChange,
   onSend,
   disabled,
+  onVoiceTranscript,
 }: {
   value: string;
   onChange: (v: string) => void;
   onSend: () => void;
   disabled: boolean;
+  onVoiceTranscript: (text: string) => void;
 }) {
   const ref = React.useRef<HTMLTextAreaElement>(null);
   React.useEffect(() => {
@@ -270,13 +322,7 @@ function ChatInput({
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            aria-label="הקלטה קולית"
-            className="grid h-10 w-10 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-border-soft)]"
-          >
-            <MicGlyph />
-          </button>
+          <VoiceMicButton onTranscript={onVoiceTranscript} disabled={disabled} />
           <button
             type="button"
             onClick={onSend}
@@ -295,33 +341,146 @@ function ChatInput({
 }
 
 /* ===========================================================================
- * Mock AI responder
+ * Voice input — Web Speech API (browser-native, no API key).
+ *
+ * Spec 16.5 — voice support. Uses the browser's `SpeechRecognition`
+ * for real-time STT. Hebrew (`he-IL`) is the primary locale; we
+ * fall back to the browser's default if unsupported.
+ *
+ * Click → start listening (red pulsing dot). Click again → stop.
+ * The final transcript fires through `onTranscript`.
+ *
+ * If the browser lacks support (Firefox without extensions, some
+ * mobile browsers) the button stays disabled with a tooltip.
+ *
+ * NOTE: For higher-quality transcription on multiple languages /
+ * background noise, route audio through OpenAI Whisper instead. See
+ * the "Whisper Intelligence" doc comment in `lib/ai/README.md`.
  * ========================================================================= */
 
-async function mockAiReply(prompt: string): Promise<Message> {
-  // Pretend latency so the loading state is visible.
-  await new Promise((r) => setTimeout(r, 900));
-  const p = prompt.toLowerCase();
-  // Keyword routing — the chart is shown when the user asks about
-  // revenue/income/quarter; otherwise a generic acknowledgement.
-  if (
-    p.includes("הכנסות") ||
-    p.includes("רבעון") ||
-    p.includes("revenue") ||
-    p.includes("income")
-  ) {
-    return {
-      id: `a-${Date.now()}`,
-      role: "assistant",
-      kind: "revenue-chart",
+function VoiceMicButton({
+  onTranscript,
+  disabled,
+}: {
+  onTranscript: (text: string) => void;
+  disabled: boolean;
+}) {
+  const [listening, setListening] = React.useState(false);
+  const [supported, setSupported] = React.useState(true);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const recRef = React.useRef<any>(null);
+
+  React.useEffect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const SR =
+      typeof window !== "undefined"
+        ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (window as any).SpeechRecognition ||
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          (window as any).webkitSpeechRecognition
+        : null;
+    setSupported(!!SR);
+  }, []);
+
+  const toggle = () => {
+    if (disabled || !supported) return;
+    if (listening) {
+      recRef.current?.stop?.();
+      return;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const SR =
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (window as any).SpeechRecognition ||
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (window as any).webkitSpeechRecognition;
+    if (!SR) return;
+    const rec = new SR();
+    rec.lang = "he-IL";
+    rec.continuous = false;
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (e: { results: ArrayLike<{ 0: { transcript: string } }> }) => {
+      const last = e.results[e.results.length - 1];
+      const text = last?.[0]?.transcript ?? "";
+      if (text.trim()) onTranscript(text.trim());
     };
-  }
-  return {
-    id: `a-${Date.now()}`,
-    role: "assistant",
-    kind: "text",
-    body: "אני כאן לעזור. בקרוב אוכל לבצע פעולות כמו יצירת משימות, ניתוח לידים והפקת דוחות ישירות מהשיחה.",
+    rec.onend = () => setListening(false);
+    rec.onerror = () => setListening(false);
+    recRef.current = rec;
+    setListening(true);
+    rec.start();
   };
+
+  // Stop on unmount so the mic isn't held open.
+  React.useEffect(() => {
+    return () => {
+      try {
+        recRef.current?.stop?.();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
+
+  if (!supported) {
+    return (
+      <button
+        type="button"
+        disabled
+        title="הדפדפן הזה לא תומך בהקלטה קולית"
+        aria-label="הקלטה קולית לא נתמכת"
+        className="grid h-10 w-10 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)] opacity-50"
+      >
+        <MicGlyph />
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={toggle}
+      disabled={disabled}
+      aria-label={listening ? "הפסק הקלטה" : "התחל הקלטה קולית"}
+      aria-pressed={listening}
+      title={listening ? "הפסק הקלטה" : "התחל הקלטה קולית (עברית)"}
+      className={[
+        "relative grid h-10 w-10 place-items-center rounded-full transition-all disabled:opacity-50",
+        listening
+          ? "bg-[#FFE0E2] text-[#FF2056] ring-2 ring-[#FF2056]"
+          : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] hover:bg-[var(--color-border-soft)]",
+      ].join(" ")}
+    >
+      <MicGlyph />
+      {listening && (
+        <span
+          aria-hidden="true"
+          className="absolute -top-0.5 -left-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-[#FF2056] ring-2 ring-white"
+        />
+      )}
+    </button>
+  );
+}
+
+/* ===========================================================================
+ * Tool chip icon — check for mutating calls, magnifier for reads.
+ * ========================================================================= */
+
+function ToolChipIcon({ mutated }: { mutated: boolean }) {
+  if (mutated) {
+    return (
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M20 6 9 17l-5-5" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  );
 }
 
 /* ===========================================================================

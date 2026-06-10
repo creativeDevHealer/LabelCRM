@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
 import {
   buildSignedPdfBytes,
@@ -8,10 +9,13 @@ import {
 /**
  * Public-by-token download of the signed copy. The recipient is
  * authenticated by holding the `sign_token`; the public-by-token RLS
- * policy already allows reading the row. We still gate the download on
- * the doc being fully signed (status="חתום") so an unauthenticated party
- * can't grab a half-signed copy — that case is OK for the owner, but the
- * recipient should only see the final signed PDF.
+ * policy already allows reading the row. Two gates:
+ *   1. doc.status === "חתום" — only the fully-signed PDF is offered
+ *      to the recipient.
+ *   2. If the doc has a password, the request MUST carry the
+ *      `doc_unlock_<token>` cookie set by `unlockDocumentAction`.
+ *      Without it, the SignGate UI was bypassed and the bytes
+ *      shouldn't be released.
  */
 export async function GET(
   _req: NextRequest,
@@ -27,6 +31,18 @@ export async function GET(
       { error: "המסמך טרם נחתם" },
       { status: 409 },
     );
+  }
+  // Password gate. Mirrors what `/sign/<token>/page.tsx` enforces in
+  // the UI; without this check the recipient could skip the SignGate
+  // entirely by fetching this URL directly.
+  if (doc.passwordSet) {
+    const jar = await cookies();
+    if (jar.get(`doc_unlock_${token}`)?.value !== "1") {
+      return NextResponse.json(
+        { error: "המסמך נעול בסיסמה" },
+        { status: 401 },
+      );
+    }
   }
   const bytes = await buildSignedPdfBytes(doc);
   if (!bytes) {
