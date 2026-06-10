@@ -4,6 +4,7 @@ import * as React from "react";
 import { CalendarIcon, XIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import type { Contact } from "@/lib/db/contact-types";
 import {
   DOCUMENT_DELIVERY_METHODS,
@@ -35,6 +36,11 @@ type Props = {
   /** Pre-add a recipient by contact id when the dialog opens. Used by
    *  the contact drawer's "Create Document" quick action. */
   initialRecipientId?: string;
+  /** Hide the "Linked Contacts" picker. Set by callers that already
+   *  know the recipient (e.g. the contact drawer's quick action — the
+   *  recipient is implicitly this contact). The value still flows
+   *  through `initialRecipientId`. */
+  hideRecipients?: boolean;
   onClose: () => void;
   onSave: (
     input: DocumentInput,
@@ -57,6 +63,7 @@ type Props = {
 export function NewDocumentDialog({
   linkableContacts,
   initialRecipientId,
+  hideRecipients = false,
   onClose,
   onSave,
 }: Props) {
@@ -77,16 +84,29 @@ export function NewDocumentDialog({
     },
   );
   const [linkedPipeline, setLinkedPipeline] = React.useState("");
-  const [expiresAt, setExpiresAt] = React.useState<string | null>(null);
+  // Spec 7.7 — Default expiry is 30 days from creation. ISO yyyy-mm-dd
+  // so the existing DatePicker renders the right initial selection.
+  const defaultExpiresAt = React.useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return d.toISOString().slice(0, 10);
+  }, []);
+  const [expiresAt, setExpiresAt] = React.useState<string | null>(
+    defaultExpiresAt,
+  );
   const [notes, setNotes] = React.useState("");
   const [emailNotes, setEmailNotes] = React.useState("");
   const [pdfFile, setPdfFile] = React.useState<File | null>(null);
-  // Multi-field signature placement. We seed the document with one default
-  // field so the user can sign without thinking about field management,
-  // and they can add/remove fields from the editor UI.
+  // Spec 7.6 — signature placement is only meaningful AFTER a PDF is
+  // uploaded. Start with an empty fields array; the first default
+  // field gets seeded by the `pdfFile` effect below once a file is
+  // chosen. The toolbar "+ הוספה לעמוד N" button is also disabled
+  // while `!pdfUrl`, and the canvas placeholder reads as
+  // "upload first" — so the user can't accidentally place a field
+  // they'd lose when an actual PDF arrives.
   const [signatureFields, setSignatureFields] = React.useState<
     SignatureField[]
-  >(() => [makeDefaultSignatureField("sig-1")]);
+  >([]);
   const [activeFieldIdx, setActiveFieldIdx] = React.useState(0);
   // Optional password protection. Toggled via a checkbox; the input only
   // renders when the toggle is on. The submit handler trims whitespace and
@@ -184,11 +204,29 @@ export function NewDocumentDialog({
     }
     setError(null);
     setPdfFile(file);
+    // Spec 7.6 — seed one default signature field on first upload so
+    // the user doesn't have to think about field management to send a
+    // single-signature doc. Only fires when the fields array is still
+    // empty (re-uploading shouldn't clobber custom placements).
+    setSignatureFields((prev) =>
+      prev.length === 0 ? [makeDefaultSignatureField("sig-1")] : prev,
+    );
+    setActiveFieldIdx(0);
   };
 
   const submit = async (sendImmediately: boolean) => {
+    // Spec 7.7 — required fields are File Upload, Linked Contact,
+    // Expiry Date. Check all three before any network call.
+    if (!pdfFile) {
+      setError("יש להעלות קובץ PDF לפני שמירה");
+      return;
+    }
     if (recipients.length === 0) {
-      setError("בחר לפחות נמען אחד לחתימה");
+      setError("יש לבחור איש קשר מקושר לחתימה");
+      return;
+    }
+    if (!expiresAt) {
+      setError("יש לבחור תאריך פג תוקף");
       return;
     }
     const trimmedPassword = password.trim();
@@ -262,15 +300,26 @@ export function NewDocumentDialog({
               />
             </Field>
 
-            <Field label="אנשי קשר מקושרים (מופרד בפסיק)">
-              <RecipientChipPicker
-                contacts={linkableContacts}
-                recipients={recipients}
-                onChange={setRecipients}
-              />
-            </Field>
+            {/* Recipients picker hidden when the caller already knows
+                the target (e.g. contact drawer's quick action — the
+                recipient is implicit from the surface the dialog
+                opened from). The seeded recipient still ships with the
+                payload. */}
+            {!hideRecipients && (
+              <Field
+                label="איש קשר מקושר"
+                required
+                tooltip="בחר לפחות איש קשר אחד שיחתום על המסמך. ניתן להזין יותר מאחד מופרדים בפסיק."
+              >
+                <RecipientChipPicker
+                  contacts={linkableContacts}
+                  recipients={recipients}
+                  onChange={setRecipients}
+                />
+              </Field>
+            )}
 
-            <Field label="פייפליין מקושר (אופציונלי)">
+            <Field label="תהליך מקושר (אופציונלי)">
               <PipelineChipInput
                 value={linkedPipeline}
                 onChange={setLinkedPipeline}
@@ -278,8 +327,9 @@ export function NewDocumentDialog({
             </Field>
 
             <Field
-              label="תאריך יעד / פג תוקף"
-              tooltip="לאחר תאריך זה הנמען לא יוכל לחתום על המסמך."
+              label="תאריך פג תוקף"
+              required
+              tooltip="לאחר תאריך זה הנמען לא יוכל לחתום על המסמך. ברירת מחדל: 30 ימים מהיום."
             >
               {/* Source order with `dir="rtl"` (inherited): first flex
                   child lands on the RTL start (right), last on the RTL end
@@ -383,14 +433,12 @@ export function NewDocumentDialog({
                 <span>הגנה בסיסמה</span>
               </label>
               {passwordEnabled && (
-                <input
-                  type="password"
+                <PasswordInput
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="הזן סיסמה"
                   dir="rtl"
                   autoComplete="new-password"
-                  className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
                 />
               )}
               {passwordEnabled && (
@@ -400,7 +448,16 @@ export function NewDocumentDialog({
               )}
             </div>
 
-            <FileDropZone file={pdfFile} onPick={onPickPdf} />
+            {/* Spec 7.7 — File upload is required. Wrap the drop zone
+                in a Field so the asterisk + label match the other
+                required rows above. */}
+            <Field
+              label="קובץ PDF"
+              required
+              tooltip="קובץ ה-PDF הוא חובה לחתימה דיגיטלית. מקסימום 10MB."
+            >
+              <FileDropZone file={pdfFile} onPick={onPickPdf} />
+            </Field>
           </div>
 
           {/* Preview pane (RTL end = left). */}
@@ -502,6 +559,7 @@ function deliveryMethodSendLabel(method: DocumentDeliveryMethod): string {
 function Field({
   label,
   tooltip,
+  required = false,
   children,
 }: {
   label: string;
@@ -510,12 +568,27 @@ function Field({
    *  stays cheap and accessible: the icon also carries the same text on
    *  its `aria-label` so screen readers expose it. */
   tooltip?: string;
+  /** Spec 7.7 — paint a red asterisk after the label and mark the
+   *  underlying control aria-required. The submit handler still does
+   *  the actual blocking check; the asterisk is the user-facing
+   *  affordance that says "this is required". */
+  required?: boolean;
   children: React.ReactNode;
 }) {
   return (
     <label className="block">
       <span className="mb-1.5 flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-fg)]">
-        <span>{label}</span>
+        <span>
+          {label}
+          {required && (
+            <span
+              aria-hidden="true"
+              className="ms-1 text-[var(--color-error,#FF2056)]"
+            >
+              *
+            </span>
+          )}
+        </span>
         {tooltip && (
           <span className="group relative inline-flex">
             <span
@@ -838,10 +911,16 @@ function SignatureFieldsEditor({
             </div>
           );
         })}
+        {/* Spec 7.6 — signature placement requires an uploaded PDF.
+            The button stays visible for affordance discoverability,
+            but is disabled until a PDF is loaded. Hover title explains
+            why it's grayed out. */}
         <button
           type="button"
           onClick={addField}
-          className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--color-primary)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
+          disabled={!pdfUrl}
+          title={!pdfUrl ? "יש להעלות קובץ PDF כדי להוסיף שדות חתימה" : undefined}
+          className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--color-primary)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-white"
         >
           <span className="text-[13px] leading-none">+</span>
           <span translate="no">הוספה לעמוד {currentPage}</span>
@@ -880,10 +959,34 @@ function SignatureFieldsEditor({
           <PlaceholderPagePreview />
         )}
 
+        {/* Spec 7.6 — until a PDF is uploaded, the placeholder reads
+            as an explicit "upload first" prompt instead of dragging
+            instructions that don't apply yet. */}
         {!pdfUrl && (
-          <p className="pointer-events-none absolute inset-x-0 bottom-2 text-center text-[12px] text-[var(--color-fg-muted)]">
-            יש לגרור למיקום הרצוי
-          </p>
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-center text-[var(--color-fg-muted)]">
+            <svg
+              width="32"
+              height="32"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+              <polyline points="14 2 14 8 20 8" />
+              <line x1="12" y1="18" x2="12" y2="12" />
+              <polyline points="9 15 12 12 15 15" />
+            </svg>
+            <p className="text-[13px] font-semibold">
+              יש להעלות קובץ PDF תחילה
+            </p>
+            <p className="px-6 text-[12px]">
+              הוספת שדות חתימה תיפתח אחרי שיועלה קובץ.
+            </p>
+          </div>
         )}
 
         {/* Nudge when the user navigated to a page that has no fields yet
@@ -899,10 +1002,10 @@ function SignatureFieldsEditor({
           </div>
         )}
 
-        {/* All fields on the current page. The active one is solid +
-            resizable; the others are dimmed and serve as click targets to
-            switch focus to them. */}
-        {onPageFields.map(({ f, i }) => {
+        {/* Spec 7.6 — signature-field overlays only render when a PDF
+            is actually present. Without this guard a seeded field
+            ghosts on top of the "upload first" placeholder. */}
+        {pdfUrl && onPageFields.map(({ f, i }) => {
           const isActive = i === activeIdx;
           return (
             <div

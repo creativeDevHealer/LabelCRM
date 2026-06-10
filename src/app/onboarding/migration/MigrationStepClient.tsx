@@ -236,7 +236,7 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           style={{ top: "22%", right: "56px" }}
         >
           <span className="text-[14px] font-medium text-[var(--color-primary-strong)]">
-            פייפליין מכירות חכם
+            תהליך מכירות חכם
           </span>
           <h2 className="text-[36px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)]">
             ניהול הזדמנויות במינימום מאמץ.

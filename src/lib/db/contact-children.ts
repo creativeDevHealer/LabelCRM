@@ -448,3 +448,36 @@ export async function deleteContactDocumentRow(
   }
   return {};
 }
+
+/**
+ * Spec 8 — sign a temporary read URL for a contact document so the
+ * UI can Open / Download it. The bucket is private; this helper is
+ * the only way clients can hand the storage object to the browser.
+ *
+ * `expiresIn` is bounded to 1 minute by default so URLs that leak
+ * through screenshots / sharing become invalid quickly. Callers that
+ * need a longer-lived URL (cron exports, etc.) should pass a higher
+ * value explicitly.
+ */
+export async function signContactDocumentUrl(
+  id: string,
+  expiresIn = 60,
+): Promise<{ url?: string; error?: string }> {
+  const userId = await getUserId();
+  if (!userId) return { error: "לא מחובר" };
+  const supabase = await createClient();
+  const { data: row, error: rowErr } = await supabase
+    .from("contact_documents")
+    .select("file_path")
+    .eq("id", id)
+    .maybeSingle();
+  if (rowErr) return { error: rowErr.message };
+  if (!row?.file_path) return { error: "לא נמצא" };
+  const { data, error } = await supabase.storage
+    .from("contact-documents")
+    .createSignedUrl(row.file_path, expiresIn);
+  if (error || !data?.signedUrl) {
+    return { error: error?.message ?? "יצירת קישור נכשלה" };
+  }
+  return { url: data.signedUrl };
+}

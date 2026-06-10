@@ -23,6 +23,11 @@ type Props = {
   linkableContacts: Contact[];
   onClose: () => void;
   onSave: (input: PipelineItemInput) => void | Promise<void>;
+  /** Hide the "Linked Contact" field. Set by callers that already know
+   *  which contact this opportunity belongs to (e.g. the contact
+   *  drawer's "Add Opportunity" quick action — the link is already
+   *  implicit). The value still flows through `initialContactId`. */
+  hideLinkedContact?: boolean;
 };
 
 export function NewPipelineItemDialog({
@@ -32,6 +37,7 @@ export function NewPipelineItemDialog({
   linkableContacts,
   onClose,
   onSave,
+  hideLinkedContact = false,
 }: Props) {
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
@@ -149,7 +155,7 @@ export function NewPipelineItemDialog({
             />
           </Field>
 
-          <Field label="שלב">
+          <Field label="סטטוס">
             <Dropdown
               value={stageKey}
               onChange={setStageKey}
@@ -160,24 +166,25 @@ export function NewPipelineItemDialog({
             />
           </Field>
 
-          <Field label="סטטוס">
-            <Dropdown
-              value={statusKey}
-              onChange={setStatusKey}
-              options={pipeline.statuses.map((s) => ({
-                value: s.key,
-                label: s.label,
-              }))}
-            />
-          </Field>
+          {/* Spec 5.3 — the separate "status" field is removed. The
+              kanban-column status above IS the only status the item
+              carries now. `statusKey` is still seeded from the
+              pipeline's first legacy status for back-compat with the
+              `pipeline_items.status_key` column. */}
 
-          <Field label="איש קשר">
-            <ContactSelect
-              contacts={linkableContacts}
-              value={contactId}
-              onChange={setContactId}
-            />
-          </Field>
+          {/* Hidden when the dialog is opened from a contact's drawer —
+              the link is implicit there. `contactId` still defaults to
+              `initialContactId` so the new opportunity is properly
+              linked. */}
+          {!hideLinkedContact && (
+            <Field label="איש קשר">
+              <ContactSelect
+                contacts={linkableContacts}
+                value={contactId}
+                onChange={setContactId}
+              />
+            </Field>
+          )}
 
           <Field label="שווי (₪)">
             <input

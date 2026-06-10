@@ -1,0 +1,245 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+import {
+  createPipeline,
+  updatePipeline,
+  deletePipeline,
+  duplicatePipeline,
+  createPipelineItem,
+  updatePipelineItem,
+  deletePipelineItem,
+  listPipelineItems,
+  moveItemsToStage,
+  listItemActivities,
+  createItemActivity,
+  updateItemActivity,
+  deleteItemActivity,
+  listItemAttachments,
+  createItemAttachment,
+  deleteItemAttachment,
+  uploadItemAttachmentFile,
+  type Pipeline,
+  type PipelineInput,
+  type PipelineItem,
+  type PipelineItemActivity,
+  type PipelineItemAttachment,
+  type PipelineItemInput,
+} from "@/lib/db/pipelines";
+
+const touch = () => revalidatePath("/dashboard/pipeline");
+
+/**
+ * Spec 8 — server-side allow-list for attachment uploads. Mirrors
+ * the client-side `lib/allowed-attachments` predicate, but kept
+ * inline here so the server action doesn't import a "use client"
+ * module (and so a malicious client can't bypass it by skipping the
+ * client validator).
+ */
+function serverValidateAttachment(file: File): string | null {
+  const MAX = 25 * 1024 * 1024;
+  if (file.size > MAX) return "הקובץ גדול מ-25MB";
+  const allowedMimes = new Set([
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "image/svg+xml",
+    "image/heic",
+    "image/heif",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    "text/csv",
+  ]);
+  if (file.type && allowedMimes.has(file.type)) return null;
+  const exts = [
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".heic",
+    ".heif",
+    ".xls",
+    ".xlsx",
+    ".xlsm",
+    ".xlsb",
+    ".xltx",
+    ".csv",
+  ];
+  const lowered = file.name.toLowerCase();
+  if (exts.some((e) => lowered.endsWith(e))) return null;
+  return "סוג הקובץ לא נתמך. ניתן להעלות PDF, תמונות או קבצי Excel.";
+}
+
+/** Server-action wrapper around `listPipelineItems`. Used by the
+ *  contact drawer to lazy-fetch pipeline items so the section reflects
+ *  freshly-created records without needing the parent contacts page
+ *  to refetch. */
+export async function listPipelineItemsAction(): Promise<PipelineItem[]> {
+  try {
+    return await listPipelineItems();
+  } catch {
+    return [];
+  }
+}
+
+// Pipelines ------------------------------------------------------------------
+
+export async function createPipelineAction(
+  input: PipelineInput,
+): Promise<{ data?: Pipeline; error?: string }> {
+  const res = await createPipeline(input);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function updatePipelineAction(
+  id: string,
+  patch: Partial<PipelineInput>,
+): Promise<{ data?: Pipeline; error?: string }> {
+  const res = await updatePipeline(id, patch);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deletePipelineAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deletePipeline(id);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function duplicatePipelineAction(
+  id: string,
+): Promise<{ data?: Pipeline; error?: string }> {
+  const res = await duplicatePipeline(id);
+  if (!res.error) touch();
+  return res;
+}
+
+// Items ----------------------------------------------------------------------
+
+export async function createPipelineItemAction(
+  input: PipelineItemInput,
+): Promise<{ data?: PipelineItem; error?: string }> {
+  const res = await createPipelineItem(input);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function updatePipelineItemAction(
+  id: string,
+  patch: Partial<PipelineItemInput>,
+): Promise<{ data?: PipelineItem; error?: string }> {
+  const res = await updatePipelineItem(id, patch);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deletePipelineItemAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deletePipelineItem(id);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function moveItemsToStageAction(
+  ids: string[],
+  stageKey: string,
+): Promise<{ error?: string }> {
+  const res = await moveItemsToStage(ids, stageKey);
+  if (!res.error) touch();
+  return res;
+}
+
+// Activities -----------------------------------------------------------------
+
+export async function getItemActivitiesAction(
+  itemId: string,
+): Promise<PipelineItemActivity[]> {
+  return listItemActivities(itemId);
+}
+
+export async function createItemActivityAction(
+  itemId: string,
+  body: string,
+  author = "",
+  role = "",
+  occurredAt?: string,
+): Promise<{ data?: PipelineItemActivity; error?: string }> {
+  const res = await createItemActivity(itemId, body, author, role, occurredAt);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function updateItemActivityAction(
+  id: string,
+  patch: { body?: string; occurredAt?: string },
+): Promise<{ data?: PipelineItemActivity; error?: string }> {
+  const res = await updateItemActivity(id, patch);
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteItemActivityAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteItemActivity(id);
+  if (!res.error) touch();
+  return res;
+}
+
+// Attachments ----------------------------------------------------------------
+
+export async function listItemAttachmentsAction(
+  itemId: string,
+): Promise<PipelineItemAttachment[]> {
+  return listItemAttachments(itemId);
+}
+
+export async function uploadItemAttachmentAction(
+  itemId: string,
+  formData: FormData,
+): Promise<{ data?: PipelineItemAttachment; error?: string }> {
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { error: "קובץ לא תקין" };
+  // Spec 8 — server-side enforcement of the allowed-file policy so
+  // the system doesn't trust the client-side accept= / validator.
+  const rejected = serverValidateAttachment(file);
+  if (rejected) return { error: rejected };
+  const buffer = await file.arrayBuffer();
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const up = await uploadItemAttachmentFile(
+    itemId,
+    buffer,
+    file.name,
+    file.type || "application/octet-stream",
+    stamp,
+  );
+  if (up.error || !up.url) return { error: up.error ?? "העלאה נכשלה" };
+  const res = await createItemAttachment(itemId, {
+    name: file.name,
+    url: up.url,
+    mimeType: file.type,
+    sizeBytes: file.size,
+  });
+  if (!res.error) touch();
+  return res;
+}
+
+export async function deleteItemAttachmentAction(
+  id: string,
+): Promise<{ error?: string }> {
+  const res = await deleteItemAttachment(id);
+  if (!res.error) touch();
+  return res;
+}

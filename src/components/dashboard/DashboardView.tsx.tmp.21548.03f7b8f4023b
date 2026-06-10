@@ -1,0 +1,1055 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import type {
+  DashboardActivePipelineItem,
+  DashboardAiInsight,
+  DashboardKpi,
+  DashboardSnapshot,
+  DashboardUpcomingMeeting,
+  DashboardUrgentTask,
+  LeadSourceSlice,
+  MonthlyRevenuePoint,
+} from "@/lib/db/dashboard";
+
+/* ===========================================================================
+ * Widget registry — used by both the visible grid and the customize
+ * drawer. Keep this in one place so adding a new widget only needs:
+ *   1. Add its key + label + renderer below
+ *   2. Add its data to DashboardSnapshot (server side)
+ *   3. (Optional) seed the default order in `DEFAULT_WIDGET_ORDER`
+ * ========================================================================= */
+
+type WidgetKey =
+  | "kpis"
+  | "lead_sources"
+  | "monthly_revenue"
+  | "urgent_tasks"
+  | "upcoming_meetings"
+  | "active_pipeline"
+  | "ai_insights";
+
+type WidgetMeta = {
+  key: WidgetKey;
+  label: string;
+  description: string;
+  /** Grid span — drives the layout columns. */
+  span: "full" | "half" | "third";
+};
+
+const WIDGET_CATALOG: WidgetMeta[] = [
+  {
+    key: "kpis",
+    label: "KPI ראשיים",
+    description: "עסקאות פתוחות, יחס המרה, הכנסות",
+    span: "full",
+  },
+  {
+    key: "lead_sources",
+    label: "מקורות הגעה",
+    description: "התפלגות לידים לפי ערוץ",
+    span: "half",
+  },
+  {
+    key: "monthly_revenue",
+    label: "הכנסות מול יעד",
+    description: "מגמה חצי-שנתית של הכנסות",
+    span: "half",
+  },
+  {
+    key: "urgent_tasks",
+    label: "משימות דחופות",
+    description: "משימות באיחור או דחופות להיום",
+    span: "half",
+  },
+  {
+    key: "upcoming_meetings",
+    label: "פגישות קרובות",
+    description: "אירועים בשבוע הקרוב",
+    span: "half",
+  },
+  {
+    key: "active_pipeline",
+    label: "עסקאות פעילות (Pipeline)",
+    description: "עסקאות פתוחות במצטבר",
+    span: "half",
+  },
+  {
+    key: "ai_insights",
+    label: "תובנות Label AI",
+    description: "המלצות חכמות מהמערכת",
+    span: "half",
+  },
+];
+
+const DEFAULT_WIDGET_ORDER: WidgetKey[] = [
+  "kpis",
+  "lead_sources",
+  "monthly_revenue",
+  "urgent_tasks",
+  "upcoming_meetings",
+  "active_pipeline",
+  "ai_insights",
+];
+
+const STORAGE_KEY_ORDER = "labelcrm-dashboard-widget-order";
+const STORAGE_KEY_HIDDEN = "labelcrm-dashboard-widget-hidden";
+
+/* ===========================================================================
+ * Entry — the full dashboard view
+ * ========================================================================= */
+
+export function DashboardView({
+  greetingName,
+  snapshot,
+}: {
+  greetingName: string;
+  snapshot: DashboardSnapshot;
+}) {
+  const [order, setOrder] = React.useState<WidgetKey[]>(DEFAULT_WIDGET_ORDER);
+  const [hidden, setHidden] = React.useState<Set<WidgetKey>>(new Set());
+  const [customizeOpen, setCustomizeOpen] = React.useState(false);
+
+  // Hydrate persisted order + visibility on mount (localStorage isn't
+  // available during SSR, so the server hands us the default order).
+  React.useEffect(() => {
+    try {
+      const rawOrder = localStorage.getItem(STORAGE_KEY_ORDER);
+      if (rawOrder) {
+        const parsed = JSON.parse(rawOrder) as string[];
+        const valid = parsed.filter((k): k is WidgetKey =>
+          (DEFAULT_WIDGET_ORDER as string[]).includes(k),
+        );
+        // Append any widget added since the persisted snapshot.
+        const missing = DEFAULT_WIDGET_ORDER.filter((k) => !valid.includes(k));
+        if (valid.length > 0) setOrder([...valid, ...missing]);
+      }
+      const rawHidden = localStorage.getItem(STORAGE_KEY_HIDDEN);
+      if (rawHidden) {
+        const parsed = JSON.parse(rawHidden) as string[];
+        setHidden(new Set(parsed.filter((k) => (DEFAULT_WIDGET_ORDER as string[]).includes(k)) as WidgetKey[]));
+      }
+    } catch {
+      /* corrupt storage — fall back to defaults */
+    }
+  }, []);
+
+  const persistOrder = (next: WidgetKey[]) => {
+    setOrder(next);
+    try {
+      localStorage.setItem(STORAGE_KEY_ORDER, JSON.stringify(next));
+    } catch {
+      /* quota or private-mode */
+    }
+  };
+  const persistHidden = (next: Set<WidgetKey>) => {
+    setHidden(next);
+    try {
+      localStorage.setItem(STORAGE_KEY_HIDDEN, JSON.stringify([...next]));
+    } catch {
+      /* quota or private-mode */
+    }
+  };
+
+  const greetingPrefix = getGreetingPrefix();
+  const dateLabel = formatTodayHebrew();
+
+  const visibleWidgets = order.filter((k) => !hidden.has(k));
+
+  return (
+    <div dir="rtl" className="relative min-h-full bg-[var(--color-bg-soft)]/40">
+      <div className="mx-auto max-w-[1280px] px-6 py-8 sm:px-10 sm:py-10">
+        {/* Greeting row + controls */}
+        <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
+          <div className="text-right">
+            <h1 className="flex items-center justify-end gap-2 text-[32px] font-bold tracking-tight text-[var(--color-fg)]">
+              <span>{greetingPrefix}, {greetingName}</span>
+              <span aria-hidden="true">👋</span>
+            </h1>
+            <p className="mt-2 text-[14px] text-[var(--color-fg-muted)]">
+              {dateLabel} · הנה מה שקורה בעסק שלך היום.
+            </p>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setCustomizeOpen(true)}
+              className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[var(--color-fg)] px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+            >
+              <GearGlyph />
+              <span>התאמת דשבורד</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Grid — two columns on lg+, single on smaller. The KPI widget
+            is `full` and spans both columns. */}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {visibleWidgets.map((key) => {
+            const meta = WIDGET_CATALOG.find((w) => w.key === key);
+            if (!meta) return null;
+            return (
+              <div
+                key={key}
+                className={meta.span === "full" ? "lg:col-span-2" : ""}
+              >
+                <WidgetRenderer widget={key} snapshot={snapshot} />
+              </div>
+            );
+          })}
+          {visibleWidgets.length === 0 && (
+            <div className="lg:col-span-2 rounded-2xl border border-dashed border-[var(--color-border)] bg-white px-6 py-16 text-center">
+              <p className="text-[14px] text-[var(--color-fg-muted)]">
+                כל הווידג'טים מוסתרים. פתח את "התאמת דשבורד" כדי להוסיף.
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <CustomizeDrawer
+        open={customizeOpen}
+        onClose={() => setCustomizeOpen(false)}
+        order={order}
+        hidden={hidden}
+        onChangeOrder={persistOrder}
+        onChangeHidden={persistHidden}
+      />
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Widget renderer — dispatches to per-widget components
+ * ========================================================================= */
+
+function WidgetRenderer({
+  widget,
+  snapshot,
+}: {
+  widget: WidgetKey;
+  snapshot: DashboardSnapshot;
+}) {
+  switch (widget) {
+    case "kpis":
+      return <KpisWidget kpis={snapshot.kpis} />;
+    case "lead_sources":
+      return <LeadSourcesWidget slices={snapshot.leadSources} />;
+    case "monthly_revenue":
+      return <MonthlyRevenueWidget points={snapshot.monthlyRevenue} />;
+    case "urgent_tasks":
+      return <UrgentTasksWidget tasks={snapshot.urgentTasks} />;
+    case "upcoming_meetings":
+      return <UpcomingMeetingsWidget meetings={snapshot.upcomingMeetings} />;
+    case "active_pipeline":
+      return <ActivePipelineWidget items={snapshot.activePipelineItems} />;
+    case "ai_insights":
+      return <AiInsightsWidget insights={snapshot.aiInsights} />;
+    default:
+      return null;
+  }
+}
+
+/* ===========================================================================
+ * Widget — KPIs (full-width 3-up grid)
+ * ========================================================================= */
+
+function KpisWidget({ kpis }: { kpis: DashboardKpi[] }) {
+  return (
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      {kpis.map((kpi) => (
+        <KpiCard key={kpi.key} kpi={kpi} />
+      ))}
+    </div>
+  );
+}
+
+function KpiCard({ kpi }: { kpi: DashboardKpi }) {
+  const trendStyle =
+    kpi.trendKind === "positive"
+      ? "bg-[#D1FADF] text-[#027A48]"
+      : kpi.trendKind === "negative"
+        ? "bg-[#FFE4EC] text-[#C81E4E]"
+        : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]";
+  return (
+    <article className="relative overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className={[
+            "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] font-semibold",
+            trendStyle,
+          ].join(" ")}
+        >
+          {kpi.trendKind === "positive" && <ArrowUpRight />}
+          {kpi.trendKind === "negative" && <ArrowDownRight />}
+          {kpi.trendLabel}
+        </span>
+        <span
+          aria-hidden="true"
+          className="grid h-10 w-10 place-items-center rounded-full bg-[var(--color-primary-bg)]/60 text-[var(--color-primary-strong)]"
+        >
+          <KpiIcon kpiKey={kpi.key} />
+        </span>
+      </div>
+      <div className="mt-6 text-right">
+        <p className="text-[13px] text-[var(--color-fg-muted)]">{kpi.label}</p>
+        <p className="mt-1 text-[28px] font-bold text-[var(--color-fg)]">
+          {kpi.display}
+        </p>
+      </div>
+    </article>
+  );
+}
+
+function KpiIcon({ kpiKey }: { kpiKey: DashboardKpi["key"] }) {
+  switch (kpiKey) {
+    case "open_pipeline":
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="3" y="7" width="18" height="13" rx="2" />
+          <path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2" />
+        </svg>
+      );
+    case "conversion_rate":
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      );
+    case "monthly_revenue":
+      return (
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 17l6-6 4 4 8-8" />
+          <path d="M14 7h7v7" />
+        </svg>
+      );
+  }
+}
+
+/* ===========================================================================
+ * Widget — Lead sources (donut)
+ * ========================================================================= */
+
+const LEAD_SOURCE_COLORS = [
+  "#8B9BFF",
+  "#F472B6",
+  "#A6E22D",
+  "#7DD3FC",
+  "#F59E0B",
+];
+
+function LeadSourcesWidget({ slices }: { slices: LeadSourceSlice[] }) {
+  const total = slices.reduce((sum, s) => sum + s.count, 0);
+  return (
+    <WidgetShell title="מקורות הגעה" subtitle="התפלגות לידים לפי מקור">
+      {total === 0 ? (
+        <EmptyState message="אין עדיין לידים — כשתיכנסו עסקאות נתחיל לצייר תרשים." />
+      ) : (
+        <div className="flex flex-col items-center gap-5">
+          <Donut slices={slices} total={total} />
+          <div className="flex w-full flex-wrap items-center justify-center gap-x-4 gap-y-2 text-[12px]">
+            {slices.map((s, i) => (
+              <div key={s.source} className="inline-flex items-center gap-1.5">
+                <span
+                  aria-hidden="true"
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: LEAD_SOURCE_COLORS[i % LEAD_SOURCE_COLORS.length] }}
+                />
+                <span className="text-[var(--color-fg-muted)]">{s.source}</span>
+                <span className="font-semibold text-[var(--color-fg)]">
+                  {s.count}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </WidgetShell>
+  );
+}
+
+function Donut({
+  slices,
+  total,
+}: {
+  slices: LeadSourceSlice[];
+  total: number;
+}) {
+  // Build conic-gradient string. Each slice gets a segment proportional
+  // to its share; transparent ring effect comes from the inner mask.
+  let cursor = 0;
+  const segments: string[] = [];
+  slices.forEach((s, i) => {
+    const pct = (s.count / total) * 100;
+    const color = LEAD_SOURCE_COLORS[i % LEAD_SOURCE_COLORS.length];
+    segments.push(`${color} ${cursor}% ${cursor + pct}%`);
+    cursor += pct;
+  });
+  const gradient = `conic-gradient(${segments.join(", ")})`;
+  return (
+    <div className="relative">
+      <div
+        className="h-[180px] w-[180px] rounded-full"
+        style={{ background: gradient }}
+        role="img"
+        aria-label="התפלגות לידים"
+      />
+      <div className="absolute inset-[20%] grid place-items-center rounded-full bg-white shadow-[inset_0_1px_2px_rgba(15,17,21,0.04)]">
+        <div className="text-center">
+          <p className="text-[10px] font-medium text-[var(--color-fg-muted)]">
+            סה"כ
+          </p>
+          <p className="text-[20px] font-bold text-[var(--color-fg)]">
+            {total}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Widget — Monthly revenue (line area chart)
+ * ========================================================================= */
+
+function MonthlyRevenueWidget({ points }: { points: MonthlyRevenuePoint[] }) {
+  return (
+    <WidgetShell title="הכנסות מול יעד" subtitle="מגמה חצי-שנתית">
+      <RevenueChart points={points} />
+    </WidgetShell>
+  );
+}
+
+function RevenueChart({ points }: { points: MonthlyRevenuePoint[] }) {
+  const width = 480;
+  const height = 220;
+  const padTop = 20;
+  const padBottom = 28;
+  const padX = 12;
+
+  const max = Math.max(1, ...points.map((p) => p.revenue));
+  const niceMax = Math.ceil(max / 2000) * 2000 || 8000;
+
+  const xFor = (i: number) =>
+    padX + (i * (width - 2 * padX)) / Math.max(1, points.length - 1);
+  const yFor = (v: number) =>
+    height - padBottom - (v / niceMax) * (height - padTop - padBottom);
+
+  const linePath = points
+    .map((p, i) => `${i === 0 ? "M" : "L"}${xFor(i)} ${yFor(p.revenue)}`)
+    .join(" ");
+  const areaPath = `${linePath} L${xFor(points.length - 1)} ${height - padBottom} L${xFor(0)} ${height - padBottom} Z`;
+
+  const yTicks = [0, niceMax * 0.25, niceMax * 0.5, niceMax * 0.75, niceMax];
+
+  return (
+    <div className="w-full">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="h-[220px] w-full"
+        role="img"
+        aria-label="הכנסות חצי-שנתית"
+      >
+        <defs>
+          <linearGradient id="revGrad" x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" stopColor="#8B9BFF" stopOpacity="0.35" />
+            <stop offset="100%" stopColor="#8B9BFF" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        {/* Grid lines */}
+        {yTicks.map((t, i) => (
+          <line
+            key={i}
+            x1={padX}
+            x2={width - padX}
+            y1={yFor(t)}
+            y2={yFor(t)}
+            stroke="#E4E7EC"
+            strokeWidth={1}
+            strokeDasharray={i === 0 ? "0" : "3 4"}
+          />
+        ))}
+        {/* Y-axis labels — visual left (LTR) since these are numbers */}
+        {yTicks.map((t, i) => (
+          <text
+            key={`yt-${i}`}
+            x={4}
+            y={yFor(t) + 4}
+            fontSize={10}
+            fill="#8E9AAF"
+          >
+            {Math.round(t)}
+          </text>
+        ))}
+        {/* Area + line */}
+        <path d={areaPath} fill="url(#revGrad)" />
+        <path
+          d={linePath}
+          fill="none"
+          stroke="#8B9BFF"
+          strokeWidth={2.5}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        {/* X-axis labels */}
+        {points.map((p, i) => (
+          <text
+            key={p.month}
+            x={xFor(i)}
+            y={height - 8}
+            textAnchor="middle"
+            fontSize={11}
+            fill="#8E9AAF"
+          >
+            {p.label}
+          </text>
+        ))}
+      </svg>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Widget — Urgent tasks
+ * ========================================================================= */
+
+function UrgentTasksWidget({ tasks }: { tasks: DashboardUrgentTask[] }) {
+  return (
+    <WidgetShell title="משימות דחופות" subtitle="לטיפול היום">
+      {tasks.length === 0 ? (
+        <EmptyState message="אין משימות דחופות כרגע. כל הכבוד!" />
+      ) : (
+        <ul className="divide-y divide-[var(--color-border-soft)]">
+          {tasks.map((t) => (
+            <li key={t.id} className="flex items-center gap-3 py-3">
+              <span
+                aria-hidden="true"
+                className={[
+                  "h-2 w-2 shrink-0 rounded-full",
+                  t.overdue ? "bg-[#FF2056]" : "bg-[#F59E0B]",
+                ].join(" ")}
+              />
+              <div className="min-w-0 flex-1 text-right">
+                <Link
+                  href={`/dashboard/tasks?openTask=${t.id}`}
+                  className="block truncate text-[13.5px] font-semibold text-[var(--color-fg)] hover:underline"
+                >
+                  {t.title}
+                </Link>
+                <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
+                  {t.overdue ? "באיחור · " : "להיום · "}
+                  {t.priority}
+                  {t.assignee && ` · ${t.assignee}`}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <FooterLink href="/dashboard/tasks">לכל המשימות ←</FooterLink>
+    </WidgetShell>
+  );
+}
+
+/* ===========================================================================
+ * Widget — Upcoming meetings
+ * ========================================================================= */
+
+function UpcomingMeetingsWidget({
+  meetings,
+}: {
+  meetings: DashboardUpcomingMeeting[];
+}) {
+  return (
+    <WidgetShell title="פגישות קרובות" subtitle="השבוע הקרוב">
+      {meetings.length === 0 ? (
+        <EmptyState message="אין פגישות בשבוע הקרוב." />
+      ) : (
+        <ul className="divide-y divide-[var(--color-border-soft)]">
+          {meetings.map((m) => (
+            <li key={m.id} className="flex items-center gap-3 py-3">
+              <span
+                aria-hidden="true"
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#FCE7F3] text-[#9D174D]"
+              >
+                <CalGlyph />
+              </span>
+              <div className="min-w-0 flex-1 text-right">
+                <p className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
+                  {m.title}
+                </p>
+                <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
+                  {formatMeetingTime(m.startsAt)}
+                  {m.linkedEntity && ` · ${m.linkedEntity}`}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <FooterLink href="/dashboard/calendar">ליומן המלא ←</FooterLink>
+    </WidgetShell>
+  );
+}
+
+/* ===========================================================================
+ * Widget — Active pipeline items
+ * ========================================================================= */
+
+function ActivePipelineWidget({
+  items,
+}: {
+  items: DashboardActivePipelineItem[];
+}) {
+  return (
+    <WidgetShell title="עסקאות פעילות" subtitle="הזדמנויות פתוחות לפי שווי">
+      {items.length === 0 ? (
+        <EmptyState message="אין עסקאות פעילות כרגע." />
+      ) : (
+        <ul className="divide-y divide-[var(--color-border-soft)]">
+          {items.map((it) => (
+            <li key={it.id} className="flex items-center gap-3 py-3">
+              <span
+                aria-hidden="true"
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#D1FADF] text-[#027A48]"
+              >
+                <PipelineGlyph />
+              </span>
+              <div className="min-w-0 flex-1 text-right">
+                <Link
+                  href={`/dashboard/pipeline?openItem=${it.id}`}
+                  className="block truncate text-[13.5px] font-semibold text-[var(--color-fg)] hover:underline"
+                >
+                  {it.title}
+                </Link>
+                <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
+                  {it.statusLabel}
+                  {it.contactName && ` · ${it.contactName}`}
+                  {it.assignee && ` · ${it.assignee}`}
+                </p>
+              </div>
+              {it.valueAmount != null && (
+                <span className="shrink-0 text-[12.5px] font-bold text-[#027A48]">
+                  ₪{it.valueAmount.toLocaleString("he-IL")}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <FooterLink href="/dashboard/pipeline">לתהליכים ←</FooterLink>
+    </WidgetShell>
+  );
+}
+
+/* ===========================================================================
+ * Widget — AI Insights
+ * ========================================================================= */
+
+function AiInsightsWidget({ insights }: { insights: DashboardAiInsight[] }) {
+  return (
+    <WidgetShell
+      title="תובנות Label AI"
+      subtitle="המלצות חכמות מהמערכת"
+      icon={
+        <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-[#8B9BFF] to-[#F472B6] text-white">
+          <SparkleGlyph />
+        </span>
+      }
+    >
+      <ul className="space-y-3">
+        {insights.map((ins) => {
+          const tone =
+            ins.tone === "warning"
+              ? { bg: "#FEF3C7", fg: "#92400E", icon: <AlertGlyph /> }
+              : ins.tone === "opportunity"
+                ? { bg: "#D1FADF", fg: "#027A48", icon: <SparkleGlyph /> }
+                : { bg: "var(--color-primary-bg)", fg: "var(--color-primary-strong)", icon: <InfoGlyph /> };
+          return (
+            <li
+              key={ins.id}
+              className="flex items-start gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-white p-3"
+            >
+              <span
+                aria-hidden="true"
+                className="grid h-8 w-8 shrink-0 place-items-center rounded-full"
+                style={{ backgroundColor: tone.bg, color: tone.fg }}
+              >
+                {tone.icon}
+              </span>
+              <div className="min-w-0 flex-1 text-right">
+                <p className="text-[13.5px] font-bold text-[var(--color-fg)]">
+                  {ins.title}
+                </p>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--color-fg-muted)]">
+                  {ins.body}
+                </p>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </WidgetShell>
+  );
+}
+
+/* ===========================================================================
+ * Shells + helpers
+ * ========================================================================= */
+
+function WidgetShell({
+  title,
+  subtitle,
+  icon,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <section className="flex h-full flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+      <header className="mb-4 flex items-start justify-between gap-3 text-right">
+        <div className="min-w-0">
+          <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+            {title}
+          </h3>
+          {subtitle && (
+            <p className="mt-0.5 text-[12px] text-[var(--color-fg-muted)]">
+              {subtitle}
+            </p>
+          )}
+        </div>
+        {icon}
+      </header>
+      <div className="flex-1">{children}</div>
+    </section>
+  );
+}
+
+function EmptyState({ message }: { message: string }) {
+  return (
+    <p className="py-8 text-center text-[12.5px] text-[var(--color-fg-muted)]">
+      {message}
+    </p>
+  );
+}
+
+function FooterLink({
+  href,
+  children,
+}: {
+  href: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="mt-3 border-t border-[var(--color-border-soft)] pt-3 text-left">
+      <Link
+        href={href}
+        className="text-[12px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+      >
+        {children}
+      </Link>
+    </div>
+  );
+}
+
+/* ===========================================================================
+ * Customize drawer
+ * ========================================================================= */
+
+function CustomizeDrawer({
+  open,
+  onClose,
+  order,
+  hidden,
+  onChangeOrder,
+  onChangeHidden,
+}: {
+  open: boolean;
+  onClose: () => void;
+  order: WidgetKey[];
+  hidden: Set<WidgetKey>;
+  onChangeOrder: (next: WidgetKey[]) => void;
+  onChangeHidden: (next: Set<WidgetKey>) => void;
+}) {
+  const [query, setQuery] = React.useState("");
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const toggleHidden = (key: WidgetKey) => {
+    const next = new Set(hidden);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    onChangeHidden(next);
+  };
+
+  const moveWidget = (from: number, to: number) => {
+    if (to < 0 || to >= order.length || from === to) return;
+    const next = [...order];
+    const [w] = next.splice(from, 1);
+    next.splice(to, 0, w);
+    onChangeOrder(next);
+  };
+
+  const filtered = WIDGET_CATALOG.filter(
+    (w) =>
+      !query.trim() ||
+      w.label.includes(query.trim()) ||
+      w.description.includes(query.trim()),
+  );
+
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        className="dialog-anim-backdrop fixed inset-0 z-[70] bg-black/30 backdrop-blur-sm"
+      />
+      <aside
+        role="dialog"
+        aria-modal="true"
+        aria-label="התאמת דשבורד"
+        dir="rtl"
+        className="dialog-anim-card fixed inset-y-0 left-0 z-[80] flex w-full max-w-[420px] flex-col bg-white shadow-[12px_0_32px_rgba(15,17,21,0.08)]"
+      >
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border-soft)] px-5 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="סגור"
+            className="grid h-9 w-9 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+          <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
+            התאמת דשבורד
+          </h2>
+        </div>
+        <div className="px-5 py-4">
+          <p className="rounded-2xl bg-[var(--color-primary-bg)]/40 px-4 py-3 text-[12.5px] leading-relaxed text-[var(--color-fg)]">
+            <span className="me-1 font-bold">התאימו את הדשבורד שלכם.</span>
+            הציגו או הסתירו ווידג'טים והעבירו אותם למעלה ולמטה כדי לסדר את
+            המידע שהכי חשוב לכם.
+          </p>
+        </div>
+        <div className="px-5">
+          <div className="relative">
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="חפש ווידג'ט..."
+              className="h-10 w-full rounded-xl bg-[var(--color-bg-soft)] px-4 ps-10 text-right text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-1 focus:ring-[var(--color-primary)]"
+            />
+            <span className="pointer-events-none absolute inset-y-0 start-3 grid place-items-center text-[var(--color-fg-subtle)]">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+            </span>
+          </div>
+        </div>
+        <ul className="scrollbar-modern min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-4">
+          {filtered.map((meta) => {
+            const idx = order.indexOf(meta.key);
+            const isHidden = hidden.has(meta.key);
+            return (
+              <li
+                key={meta.key}
+                className="flex items-center gap-2 rounded-2xl border border-[var(--color-border-soft)] bg-white px-3 py-3 text-right"
+              >
+                <div className="flex shrink-0 flex-col gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => moveWidget(idx, idx - 1)}
+                    disabled={idx <= 0}
+                    aria-label="העבר למעלה"
+                    className="grid h-5 w-5 place-items-center rounded text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-30"
+                  >
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m18 15-6-6-6 6" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveWidget(idx, idx + 1)}
+                    disabled={idx >= order.length - 1}
+                    aria-label="העבר למטה"
+                    className="grid h-5 w-5 place-items-center rounded text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-30"
+                  >
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </button>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
+                    {meta.label}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11.5px] text-[var(--color-fg-muted)]">
+                    {meta.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={!isHidden}
+                  aria-label={isHidden ? "הצג" : "הסתר"}
+                  onClick={() => toggleHidden(meta.key)}
+                  className={[
+                    "relative h-6 w-10 shrink-0 rounded-full transition-colors",
+                    isHidden ? "bg-[var(--color-border)]" : "bg-[var(--color-primary)]",
+                  ].join(" ")}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={[
+                      "absolute top-0.5 grid h-5 w-5 place-items-center rounded-full bg-white shadow-[0_1px_3px_rgba(15,17,21,0.18)] transition-all",
+                      isHidden ? "right-[19px]" : "right-0.5",
+                    ].join(" ")}
+                  />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </aside>
+    </>
+  );
+}
+
+/* ===========================================================================
+ * Helpers
+ * ========================================================================= */
+
+function getGreetingPrefix(): string {
+  const h = new Date().getHours();
+  if (h < 12) return "בוקר טוב";
+  if (h < 17) return "צהריים טובים";
+  if (h < 21) return "ערב טוב";
+  return "לילה טוב";
+}
+
+const DAYS_HE = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
+const MONTHS_HE_LONG = [
+  "ינואר",
+  "פברואר",
+  "מרץ",
+  "אפריל",
+  "מאי",
+  "יוני",
+  "יולי",
+  "אוגוסט",
+  "ספטמבר",
+  "אוקטובר",
+  "נובמבר",
+  "דצמבר",
+];
+
+function formatTodayHebrew(): string {
+  const d = new Date();
+  return `יום ${DAYS_HE[d.getDay()]}, ${d.getDate()} ב${MONTHS_HE_LONG[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+function formatMeetingTime(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  const isToday =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const isTomorrow =
+    d.getFullYear() === tomorrow.getFullYear() &&
+    d.getMonth() === tomorrow.getMonth() &&
+    d.getDate() === tomorrow.getDate();
+  const time = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (isToday) return `היום, ${time}`;
+  if (isTomorrow) return `מחר, ${time}`;
+  const day = DAYS_HE[d.getDay()];
+  return `יום ${day}, ${time}`;
+}
+
+/* ===========================================================================
+ * Tiny inline glyphs
+ * ========================================================================= */
+
+function ArrowUpRight() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 17L17 7M9 7h8v8" />
+    </svg>
+  );
+}
+function ArrowDownRight() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 7l10 10M9 17h8V9" />
+    </svg>
+  );
+}
+function GearGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+function CalGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="18" rx="2" />
+      <path d="M16 2v4M8 2v4M3 10h18" />
+    </svg>
+  );
+}
+function PipelineGlyph() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="6" height="18" rx="1.5" />
+      <rect x="10" y="7" width="6" height="14" rx="1.5" />
+      <rect x="17" y="11" width="4" height="10" rx="1.5" />
+    </svg>
+  );
+}
+function SparkleGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2z" />
+    </svg>
+  );
+}
+function AlertGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      <line x1="12" y1="9" x2="12" y2="13" />
+      <line x1="12" y1="17" x2="12.01" y2="17" />
+    </svg>
+  );
+}
+function InfoGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="10" />
+      <line x1="12" y1="16" x2="12" y2="12" />
+      <line x1="12" y1="8" x2="12.01" y2="8" />
+    </svg>
+  );
+}

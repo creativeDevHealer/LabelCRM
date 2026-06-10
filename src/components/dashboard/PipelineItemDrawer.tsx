@@ -7,7 +7,11 @@ import {
   DrawerResizeHandle,
   useDrawerResize,
 } from "@/lib/use-drawer-resize";
-import { BriefcaseIcon, CalendarIcon, MailIcon } from "@/components/icons";
+import {
+  SortableSection,
+  useSectionOrder,
+} from "@/lib/use-section-order";
+import { BriefcaseIcon, CalendarIcon, LayersIcon, MailIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import type { Contact } from "@/lib/db/contact-types";
 import {
@@ -39,6 +43,11 @@ import {
   type MentionOption,
 } from "@/components/dashboard/ActivityComposer";
 import { renderActivityBody } from "@/lib/render-mentions";
+import {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  triggerAttachmentDownload,
+  validateAttachmentFile,
+} from "@/lib/allowed-attachments";
 import { TaskFormDialog } from "@/components/dashboard/TasksView";
 import { ContactDrawer } from "@/components/dashboard/ContactsView";
 import { createTaskAction } from "@/app/dashboard/tasks/actions";
@@ -112,7 +121,29 @@ export function PipelineItemDrawer({
   // Activity & documentation collapsed by default. Expanding caps the
   // card at 60vh with internal scroll so the opportunity details above
   // remain reachable via the outer scroll.
-  const [actExpanded, setActExpanded] = React.useState(false);
+  // Activity & history is open by default per the collapsible-sections
+  // spec ("Default open: Main Details, Activity & History").
+  const [actExpanded, setActExpanded] = React.useState(true);
+  // On every fresh drawer open, jump the activity feed to the bottom
+  // so the newest entry is visible immediately (feed is rendered
+  // oldest → newest). Reset when the item changes so swapping the
+  // open item re-runs the scroll.
+  const didInitialActScrollRef = React.useRef(false);
+  React.useEffect(() => {
+    didInitialActScrollRef.current = false;
+  }, [item.id]);
+  React.useEffect(() => {
+    if (didInitialActScrollRef.current) return;
+    if (!actExpanded) return;
+    if (activities.length === 0) return;
+    didInitialActScrollRef.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = activityListRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    });
+  }, [activities, actExpanded]);
   const [attachments, setAttachments] = React.useState<PipelineItemAttachment[]>(
     [],
   );
@@ -123,6 +154,12 @@ export function PipelineItemDrawer({
   const [taskDialogOpen, setTaskDialogOpen] = React.useState(false);
   // User-controlled drawer width (resets to default per open).
   const { width: drawerWidth, startResize } = useDrawerResize();
+  // User-customisable section order (drag-and-drop). Persisted to
+  // localStorage so the layout survives reload + reopen.
+  const { order: sectionOrder, reorder: reorderSection } = useSectionOrder(
+    "labelcrm-pipeline-drawer-section-order",
+    ["main", "description", "fields", "attachments"],
+  );
   // "Open linked contact" opens the contact's drawer as an OVERLAY on
   // top of this pipeline drawer, rather than navigating away from the
   // pipelines route. We resolve the contact from `linkableContacts` (the
@@ -291,7 +328,17 @@ export function PipelineItemDrawer({
       }
       setActivities((p) => [r.data!, ...p]);
       setActAt(new Date().toISOString());
-      if (activityListRef.current) activityListRef.current.scrollTop = 0;
+      // List renders chronologically (oldest → newest), so scroll to
+      // the BOTTOM where the freshly-added entry now lives. Two nested
+      // `requestAnimationFrame`s defer the scroll until React has
+      // committed the new <li> — otherwise `scrollHeight` is read
+      // before the new row exists and we land one row short.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = activityListRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+      });
     });
   };
 
@@ -303,6 +350,14 @@ export function PipelineItemDrawer({
   };
 
   const uploadAttachment = async (file: File) => {
+    // Spec 8 — enforce the allowed types post-pick. The `accept=`
+    // attribute on the input is only a UI hint; drag-and-drop or
+    // misconfigured browsers can still hand us non-spec files.
+    const reject = validateAttachmentFile(file);
+    if (reject) {
+      onToast(reject);
+      return;
+    }
     const fd = new FormData();
     fd.append("file", file);
     const res = await uploadItemAttachmentAction(item.id, fd);
@@ -459,11 +514,70 @@ export function PipelineItemDrawer({
           </div>
         </div>
 
-        {/* Body — single internal scroll container (spec) */}
-        <div className="scrollbar-modern flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {/* Meta panel */}
-          <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-            <div className="grid grid-cols-2 gap-x-8 gap-y-5">
+        {/* Body — single internal scroll container (spec). `@container`
+            lets the form grids inside respond to the drawer's own width
+            (drag-resize), not the viewport. */}
+        <div className="scrollbar-modern @container flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {/* Date-picker popups for deadline / follow-up / reminder.
+              They're position:absolute anchors triggered by buttons
+              inside the Main details section. Rendered up here, before
+              the reorderable section list, so their DOM position is
+              stable regardless of how the user has shuffled the
+              sections. */}
+          {deadlineAnchor && (
+            <DatePicker
+              value={(item.deadline ?? "").split("T")[0] || null}
+              time={((item.deadline ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+              initialWithTime={(item.deadline ?? "").includes("T")}
+              anchorRect={deadlineAnchor}
+              onChange={(d, t) => {
+                if (d === null) onUpdate(item.id, { deadline: null });
+                else onUpdate(item.id, { deadline: t ? `${d}T${t}` : d });
+              }}
+              onClose={() => setDeadlineAnchor(null)}
+            />
+          )}
+          {followUpAnchor && (
+            <DatePicker
+              value={(item.followUpAt ?? "").split("T")[0] || null}
+              time={((item.followUpAt ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+              initialWithTime={(item.followUpAt ?? "").includes("T")}
+              anchorRect={followUpAnchor}
+              onChange={(d, t) => {
+                if (d === null) onUpdate(item.id, { followUpAt: null });
+                else onUpdate(item.id, { followUpAt: t ? `${d}T${t}` : d });
+              }}
+              onClose={() => setFollowUpAnchor(null)}
+            />
+          )}
+          {reminderAnchor && (
+            <DatePicker
+              value={(item.reminderAt ?? "").split("T")[0] || null}
+              time={((item.reminderAt ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
+              initialWithTime={(item.reminderAt ?? "").includes("T")}
+              anchorRect={reminderAnchor}
+              onChange={(d, t) => {
+                if (d === null) onUpdate(item.id, { reminderAt: null });
+                else onUpdate(item.id, { reminderAt: t ? `${d}T${t}` : d });
+              }}
+              onClose={() => setReminderAnchor(null)}
+            />
+          )}
+
+          {/* Reorderable sections — each section's JSX lives in the
+              map below; the actual render order is driven by
+              `sectionOrder`, persisted across reloads via localStorage.
+              `SortableSection` adds drag-and-drop affordances around
+              each entry: drag a header onto another section to swap. */}
+          {(() => {
+            const sectionContent: Record<string, React.ReactNode> = {
+              main: (
+                <CollapsibleCard
+                  title="פרטים עיקריים"
+                  icon={<LayersIcon size={16} />}
+                  defaultOpen
+                >
+            <div className="grid grid-cols-1 gap-x-8 gap-y-5 @[560px]:grid-cols-2">
               <DrawerMeta label="קשר ל" icon={<LinkGlyph />}>
                 <ContactQuickPicker
                   contacts={linkableContacts}
@@ -614,7 +728,7 @@ export function PipelineItemDrawer({
                 only the audit timestamps + author and intentionally omits
                 technical IDs (item.id, createdBy UUID) to keep the surface
                 user-facing. */}
-            <div className="mt-4 grid grid-cols-2 gap-x-8 gap-y-2 border-t border-[var(--color-border-soft)] pt-3 text-[11px] text-[var(--color-fg-muted)]">
+            <div className="mt-4 grid grid-cols-1 gap-x-8 gap-y-2 border-t border-[var(--color-border-soft)] pt-3 text-[11px] text-[var(--color-fg-muted)] @[420px]:grid-cols-2">
               <span>נוצר על ידי: {currentUser || "—"}</span>
               <span>נוצר: {fmtDateTime(item.createdAt)}</span>
               <span>
@@ -624,76 +738,28 @@ export function PipelineItemDrawer({
                 שינוי סטטוס אחרון: {fmtDateTime(item.lastStatusChangeAt)}
               </span>
             </div>
-          </div>
-
-          {deadlineAnchor && (
-            <DatePicker
-              value={(item.deadline ?? "").split("T")[0] || null}
-              time={((item.deadline ?? "").split("T")[1] ?? "09:00").slice(0, 5)}
-              initialWithTime={(item.deadline ?? "").includes("T")}
-              anchorRect={deadlineAnchor}
-              onChange={(d, t) => {
-                if (d === null) onUpdate(item.id, { deadline: null });
-                else onUpdate(item.id, { deadline: t ? `${d}T${t}` : d });
-              }}
-              onClose={() => setDeadlineAnchor(null)}
-            />
-          )}
-          {followUpAnchor && (
-            <DatePicker
-              value={(item.followUpAt ?? "").split("T")[0] || null}
-              time={((item.followUpAt ?? "").split("T")[1] ?? "09:00").slice(
-                0,
-                5,
-              )}
-              initialWithTime={(item.followUpAt ?? "").includes("T")}
-              anchorRect={followUpAnchor}
-              onChange={(d, t) => {
-                if (d === null) onUpdate(item.id, { followUpAt: null });
-                else onUpdate(item.id, { followUpAt: t ? `${d}T${t}` : d });
-              }}
-              onClose={() => setFollowUpAnchor(null)}
-            />
-          )}
-          {reminderAnchor && (
-            <DatePicker
-              value={(item.reminderAt ?? "").split("T")[0] || null}
-              time={((item.reminderAt ?? "").split("T")[1] ?? "09:00").slice(
-                0,
-                5,
-              )}
-              initialWithTime={(item.reminderAt ?? "").includes("T")}
-              anchorRect={reminderAnchor}
-              onChange={(d, t) => {
-                if (d === null) onUpdate(item.id, { reminderAt: null });
-                else onUpdate(item.id, { reminderAt: t ? `${d}T${t}` : d });
-              }}
-              onClose={() => setReminderAnchor(null)}
-            />
-          )}
-
-          {/* Description */}
-          <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-            <h3 className="mb-2 text-[13px] font-semibold text-[var(--color-fg)]">
-              תיאור
-            </h3>
-            <textarea
-              value={descriptionDraft}
-              onChange={(e) => setDescriptionDraft(e.target.value)}
-              onBlur={commitDescription}
-              placeholder="הוסף תיאור או הקשר…"
-              rows={3}
-              className="w-full resize-y rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
-            />
-          </div>
-
-          {/* Dynamic fields */}
-          {pipeline.fieldDefs.length > 0 && (
-            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-              <h3 className="mb-3 text-[13px] font-semibold text-[var(--color-fg)]">
-                שדות מותאמים
-              </h3>
-              <div className="grid grid-cols-2 gap-x-8 gap-y-4">
+                </CollapsibleCard>
+              ),
+              description: (
+                <CollapsibleCard title="תיאור" icon={<DescriptionGlyph />}>
+                  <textarea
+                    value={descriptionDraft}
+                    onChange={(e) => setDescriptionDraft(e.target.value)}
+                    onBlur={commitDescription}
+                    placeholder="הוסף תיאור או הקשר…"
+                    rows={3}
+                    className="w-full resize-y rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+                  />
+                </CollapsibleCard>
+              ),
+              ...(pipeline.fieldDefs.length > 0
+                ? {
+                    fields: (
+                      <CollapsibleCard
+                        title="שדות מותאמים"
+                        icon={<LayersIcon size={16} />}
+                      >
+                        <div className="grid grid-cols-1 gap-x-8 gap-y-4 @[560px]:grid-cols-2">
                 {pipeline.fieldDefs.map((f) => (
                   <DynamicFieldEditor
                     key={f.key}
@@ -703,26 +769,27 @@ export function PipelineItemDrawer({
                   />
                 ))}
               </div>
-            </div>
-          )}
-
-          {/* Attachments */}
-          <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-[13px] font-semibold text-[var(--color-fg)]">
-                קבצים מצורפים
-                {attachments.length > 0 && (
-                  <span className="mr-2 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
-                    {attachments.length}
-                  </span>
-                )}
-              </h3>
+                      </CollapsibleCard>
+                    ),
+                  }
+                : {}),
+              attachments: (
+                <CollapsibleCard
+                  title="קבצים מצורפים"
+                  icon={<PaperclipGlyph />}
+                  badge={attachments.length || undefined}
+                >
+            {/* Attach button row — title already lives in the
+                CollapsibleCard header, so we only render the attach
+                affordance here, right-aligned. */}
+            <div className="mb-3 flex items-center justify-start">
               <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[var(--color-bg-soft)] px-3 py-1.5 text-[12px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-border-soft)]">
                 <PaperclipGlyph />
                 <span>צרף קובץ</span>
                 <input
                   type="file"
                   multiple
+                  accept={ALLOWED_ATTACHMENT_ACCEPT}
                   onChange={(e) => {
                     if (e.target.files) attachFiles(e.target.files);
                     e.target.value = "";
@@ -742,6 +809,9 @@ export function PipelineItemDrawer({
                     key={a.id}
                     className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2"
                   >
+                    {/* Spec 8 — Open is the primary affordance (whole
+                        filename is clickable). Opens in a new tab so
+                        the drawer stays put. */}
                     <a
                       href={a.url}
                       target="_blank"
@@ -751,23 +821,56 @@ export function PipelineItemDrawer({
                       <PaperclipGlyph />
                       <span className="truncate">{a.name}</span>
                     </a>
-                    <button
-                      type="button"
-                      onClick={() => removeAttachment(a.id)}
-                      aria-label="הסר"
-                      className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-subtle)] hover:bg-[#FFE0E2] hover:text-[#FF2056]"
-                    >
-                      <TrashTinyGlyph />
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {/* Spec 8 — Download action. Forces a save-as
+                          via `triggerAttachmentDownload` rather than
+                          relying on the browser's default open-inline
+                          behavior for PDFs / images. */}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          triggerAttachmentDownload(a.url, a.name)
+                        }
+                        aria-label={`הורד ${a.name}`}
+                        title="הורד"
+                        className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+                      >
+                        <DownloadTinyGlyph />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeAttachment(a.id)}
+                        aria-label="הסר"
+                        className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-subtle)] hover:bg-[#FFE0E2] hover:text-[#FF2056]"
+                      >
+                        <TrashTinyGlyph />
+                      </button>
+                    </div>
                   </li>
                 ))}
               </ul>
             )}
-          </div>
+                </CollapsibleCard>
+              ),
+            };
+            return sectionOrder.map((key) => {
+              const node = sectionContent[key];
+              if (!node) return null;
+              return (
+                <SortableSection
+                  key={key}
+                  sectionKey={key}
+                  onReorder={reorderSection}
+                >
+                  {node}
+                </SortableSection>
+              );
+            });
+          })()}
 
-          {/* Collapsible activity & documentation. Flows with the other
-              detail sections (no longer pinned). Default collapsed; when
-              expanded the card caps at 60vh and scrolls internally. */}
+          {/* Collapsible activity & documentation. Open by default per the
+              spec. When expanded the card caps at 60vh and scrolls
+              internally. */}
           <div
             className={[
               "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
@@ -819,7 +922,10 @@ export function PipelineItemDrawer({
                     aria-hidden
                     className="absolute bottom-3 right-[15px] top-3 w-px bg-[var(--color-border-soft)]"
                   />
-                  {activities.map((a) => {
+                  {/* Render chronologically (oldest first, newest last)
+                      so the timeline reads as a natural chat-style
+                      feed. The DB returns activities newest-first. */}
+                  {[...activities].reverse().map((a) => {
                     const isSystem =
                       a.author === "מערכת" ||
                       a.role === "מערכת" ||
@@ -970,6 +1076,107 @@ export function PipelineItemDrawer({
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Local card-style section with a collapse/expand header. Used for the
+ * drawer's "Main Details", "Description", "Custom Fields", and
+ * "Attachments" panels so each one can be toggled independently. The
+ * chrome matches the Contact drawer's `DrawerSection` so every entity
+ * drawer in the app reads as one system: soft lavender icon tile on
+ * the visual right (RTL start), bold title in the middle, simple
+ * chevron on the visual left.
+ *
+ * `alwaysOpen` hides the chevron and pins the section open — used by
+ * sections the spec says must stay visible.
+ */
+function CollapsibleCard({
+  title,
+  icon,
+  badge,
+  defaultOpen = false,
+  alwaysOpen = false,
+  children,
+}: {
+  title: string;
+  /** Icon rendered inside the lavender tile on the RTL start. A
+   *  default placeholder is used if none is provided so the section
+   *  still has consistent visual rhythm. */
+  icon?: React.ReactNode;
+  badge?: number;
+  defaultOpen?: boolean;
+  alwaysOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(alwaysOpen || defaultOpen);
+  const isOpen = alwaysOpen || open;
+  return (
+    <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+      <div
+        role={alwaysOpen ? undefined : "button"}
+        tabIndex={alwaysOpen ? undefined : 0}
+        aria-expanded={alwaysOpen ? undefined : isOpen}
+        onClick={alwaysOpen ? undefined : () => setOpen((o) => !o)}
+        onKeyDown={
+          alwaysOpen
+            ? undefined
+            : (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setOpen((o) => !o);
+                }
+              }
+        }
+        className={[
+          "flex w-full select-none items-center justify-between gap-3 px-4 py-3.5 transition-colors",
+          alwaysOpen ? "" : "cursor-pointer hover:bg-[var(--color-bg-soft)]",
+        ].join(" ")}
+      >
+        <div className="flex min-w-0 items-center gap-2.5 text-right">
+          <span
+            aria-hidden="true"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+          >
+            {icon ?? <LayersIcon size={16} />}
+          </span>
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="truncate text-[15px] font-bold text-[var(--color-fg)]">
+              {title}
+            </h3>
+            {typeof badge === "number" && (
+              <span className="shrink-0 grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                {badge}
+              </span>
+            )}
+          </div>
+        </div>
+        {!alwaysOpen && (
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className={[
+              "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+              isOpen ? "" : "rotate-180",
+            ].join(" ")}
+          >
+            <path d="m6 15 6-6 6 6" />
+          </svg>
+        )}
+      </div>
+      {isOpen && (
+        <div className="border-t border-[var(--color-border-soft)] p-4">
+          {children}
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -1789,6 +1996,26 @@ function TrashTinyGlyph() {
     </svg>
   );
 }
+/** Spec 8 — download glyph for attachment-row Download action. */
+function DownloadTinyGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <path d="m7 10 5 5 5-5" />
+      <path d="M12 15V3" />
+    </svg>
+  );
+}
 function PencilTinyGlyph() {
   return (
     <svg
@@ -1984,6 +2211,24 @@ function PaperclipGlyph() {
       aria-hidden="true"
     >
       <path d="m21 11-8.5 8.5a5 5 0 1 1-7-7L14 4a3.5 3.5 0 0 1 5 5L10.5 17.5a2 2 0 1 1-3-3L15 7" />
+    </svg>
+  );
+}
+/** Document-with-lines glyph for the Description section tile. */
+function DescriptionGlyph() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 6h16M4 12h16M4 18h10" />
     </svg>
   );
 }

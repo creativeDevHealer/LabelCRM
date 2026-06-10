@@ -20,6 +20,10 @@ import {
   useDrawerResize,
 } from "@/lib/use-drawer-resize";
 import {
+  SortableSection,
+  useSectionOrder,
+} from "@/lib/use-section-order";
+import {
   updateContactAction,
   deleteContactsAction,
 } from "@/app/dashboard/contacts/actions";
@@ -27,6 +31,7 @@ import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-a
 import type { ContactInput } from "@/lib/db/contact-types";
 import { createPortal } from "react-dom";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import type { Contact } from "@/lib/db/contact-types";
 import {
   type CrmDocument,
@@ -101,6 +106,48 @@ function fmtDateTime(iso: string): string {
 }
 
 /**
+ * Spec 7.8 — formats one delivery into a deterministic, parseable
+ * audit-trail entry. Stores every spec field:
+ *
+ *   Sender         → labelled line in body + activity.author column
+ *   Recipient      → labelled line
+ *   Email          → labelled line
+ *   WhatsApp Number → labelled line ("טלפון/וואטסאפ")
+ *   Delivery Method → first line, label/header
+ *   Message Content → final block (full text the recipient sees)
+ *   Timestamp      → server-stamped activity.occurredAt column
+ *
+ * The fields live as labelled lines inside the body string so a
+ * future migration can parse the labels back into discrete columns
+ * without losing data, AND the activity feed renders the entry as a
+ * single readable audit block today.
+ */
+function formatAuditTrailEntry(opts: {
+  sender: string;
+  deliveryMethod: "email" | "whatsapp";
+  recipient: string;
+  email: string;
+  phone: string;
+  subject?: string;
+  message: string;
+}): string {
+  const methodLabel =
+    opts.deliveryMethod === "email" ? "מייל" : "וואטסאפ";
+  const lines = [
+    `נשלח באמצעות ${methodLabel}`,
+    `שולח: ${opts.sender || "—"}`,
+    `נמען: ${opts.recipient || "—"}`,
+    `מייל: ${opts.email || "—"}`,
+    `טלפון/וואטסאפ: ${opts.phone || "—"}`,
+  ];
+  if (opts.subject) lines.push(`נושא: ${opts.subject}`);
+  lines.push("");
+  lines.push("תוכן ההודעה:");
+  lines.push(opts.message.trim());
+  return lines.join("\n");
+}
+
+/**
  * Right-edge slide-in drawer mirroring the contact/task drawer. Shows the
  * three top-row action buttons (copy link / email / whatsapp), the recipient
  * + linked-pipeline section, the PDF preview, and the activity log composer.
@@ -121,6 +168,41 @@ export function DocumentDrawerPanel({
   const [actErr, setActErr] = React.useState<string | null>(null);
   // User-controlled drawer width (resets to default per open).
   const { width: drawerWidth, startResize } = useDrawerResize();
+  // User-customisable section order (drag-and-drop). Persisted to
+  // localStorage so the layout survives reload + reopen.
+  const { order: sectionOrder, reorder: reorderSection } = useSectionOrder(
+    "labelcrm-document-drawer-section-order",
+    ["recipients", "pipeline", "security", "main"],
+  );
+  // Spec 7.2 — inline password edit state. `passwordDraft` is the
+  // unsaved value the user typed; commit happens on the Save button
+  // (we don't write on every keystroke since the value gets hashed
+  // server-side). `passwordVisible` flips the input between text/
+  // password mode per spec 7.1.
+  const [passwordDraft, setPasswordDraft] = React.useState("");
+  const [passwordSubmitting, setPasswordSubmitting] = React.useState(false);
+  const [passwordError, setPasswordError] = React.useState<string | null>(null);
+  const [passwordSavedFlash, setPasswordSavedFlash] = React.useState(false);
+  React.useEffect(() => {
+    if (!passwordSavedFlash) return;
+    const t = setTimeout(() => setPasswordSavedFlash(false), 1500);
+    return () => clearTimeout(t);
+  }, [passwordSavedFlash]);
+  const submitPasswordPatch = async (patch: { password?: string }) => {
+    setPasswordSubmitting(true);
+    setPasswordError(null);
+    try {
+      await onUpdate(doc.id, patch);
+      setPasswordDraft("");
+      setPasswordSavedFlash(true);
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error ? err.message : "עדכון הסיסמה נכשל",
+      );
+    } finally {
+      setPasswordSubmitting(false);
+    }
+  };
   // Ref to the scrollable activity list. After adding a new entry we
   // jump back to the top so the newest item is visible without the user
   // hunting for it. The list is sorted newest-first.
@@ -128,7 +210,29 @@ export function DocumentDrawerPanel({
   // Activity & documentation collapsed by default. When expanded, the
   // card caps at 60vh and the list scrolls inside it so the document
   // details above stay readable in the outer scroll area.
-  const [actExpanded, setActExpanded] = React.useState(false);
+  // Activity & history is open by default per the collapsible-sections
+  // spec ("Default open: Main Details, Activity & History").
+  const [actExpanded, setActExpanded] = React.useState(true);
+  // On every fresh drawer open, jump the activity feed to the bottom
+  // so the newest entry is visible immediately (feed is rendered
+  // oldest → newest). Reset when the doc changes so swapping the open
+  // document re-runs the scroll.
+  const didInitialActScrollRef = React.useRef(false);
+  React.useEffect(() => {
+    didInitialActScrollRef.current = false;
+  }, [doc.id]);
+  React.useEffect(() => {
+    if (didInitialActScrollRef.current) return;
+    if (!actExpanded) return;
+    if (activities.length === 0) return;
+    didInitialActScrollRef.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = activityListRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    });
+  }, [activities, actExpanded]);
   // Clicked @-mention contact opens here as overlay so the user stays on
   // the documents page. Falls back to navigation when the contact isn't
   // in `linkableContacts` — see the renderActivityBody handler below.
@@ -300,35 +404,62 @@ export function DocumentDrawerPanel({
 
   const sendEmail = async () => {
     if (!publicSignUrl) return;
-    const subject = encodeURIComponent(`חתימה דיגיטלית: ${doc.title || doc.docNumber}`);
-    const body = encodeURIComponent(
-      `שלום ${doc.recipientName || ""},\n\nנשלח אליך מסמך לחתימה.\nליחצו כאן לחתימה: ${publicSignUrl}\n`,
-    );
+    const subject = `חתימה דיגיטלית: ${doc.title || doc.docNumber}`;
+    const messageBody = `שלום ${doc.recipientName || ""},\n\nנשלח אליך מסמך לחתימה.\nליחצו כאן לחתימה: ${publicSignUrl}\n`;
     window.location.assign(
-      `mailto:${doc.recipientEmail}?subject=${subject}&body=${body}`,
+      `mailto:${doc.recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(messageBody)}`,
     );
-    await markSent("נשלח באמצעות מייל.");
+    // Spec 7.8 — full audit trail. Each delivery records sender,
+    // recipient, contact channels, delivery method, message content,
+    // timestamp. We embed the structured details in the activity body
+    // (the existing activity feed reads as the audit trail surface).
+    await markSent(
+      formatAuditTrailEntry({
+        sender: currentUser,
+        deliveryMethod: "email",
+        recipient: doc.recipientName,
+        email: doc.recipientEmail,
+        phone: doc.recipientPhone,
+        subject,
+        message: messageBody,
+      }),
+    );
   };
 
   const sendWhatsapp = async () => {
     if (!publicSignUrl) return;
-    const text = encodeURIComponent(
-      `שלום ${doc.recipientName || ""},\nנשלח אליך מסמך לחתימה: ${publicSignUrl}`,
-    );
+    const messageBody = `שלום ${doc.recipientName || ""},\nנשלח אליך מסמך לחתימה: ${publicSignUrl}`;
     const phone = doc.recipientPhone.replace(/[^\d]/g, "");
     const url = phone
-      ? `https://wa.me/${phone}?text=${text}`
-      : `https://wa.me/?text=${text}`;
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(messageBody)}`
+      : `https://wa.me/?text=${encodeURIComponent(messageBody)}`;
     window.open(url, "_blank", "noopener,noreferrer");
-    await markSent("נשלח באמצעות וואטסאפ.");
+    await markSent(
+      formatAuditTrailEntry({
+        sender: currentUser,
+        deliveryMethod: "whatsapp",
+        recipient: doc.recipientName,
+        email: doc.recipientEmail,
+        phone: doc.recipientPhone,
+        message: messageBody,
+      }),
+    );
   };
 
   const logAuto = async (body: string) => {
+    // Spec 7.8 — audit entries must capture the SENDER (the user who
+    // clicked Send), not a generic "אוטומציה" stamp. Activity rows
+    // store author + role; we pass the real signed-in user so the
+    // audit trail reads "Aiden Lee sent this email" instead of
+    // "Automation sent this email". Falls back to "אוטומציה" only
+    // when no current user is available (e.g. background jobs).
+    const author = currentUser?.trim() || "אוטומציה";
+    const role = currentUser?.trim() ? "שולח" : "מערכת";
     const res = await createDocumentActivityAction(
       doc.id,
       body,
-      "אוטומציה",
-      "מערכת",
+      author,
+      role,
     );
     if (res.data) setActivities((prev) => [res.data!, ...prev]);
   };
@@ -377,8 +508,17 @@ export function DocumentDrawerPanel({
       }
       setActivities((p) => [r.data!, ...p]);
       setActAt(new Date().toISOString());
-      // Scroll the list back to the top so the new entry is in view.
-      if (activityListRef.current) activityListRef.current.scrollTop = 0;
+      // List renders chronologically (oldest → newest), so scroll to
+      // the BOTTOM where the freshly-added entry now lives. Two nested
+      // `requestAnimationFrame`s defer the scroll until React has
+      // committed the new <li> — otherwise `scrollHeight` is read
+      // before the new row exists and we land one row short.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = activityListRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+      });
     });
   };
 
@@ -490,78 +630,252 @@ export function DocumentDrawerPanel({
           </div>
         </div>
 
-        {/* Scrollable body */}
-        <div className="scrollbar-modern flex-1 space-y-4 overflow-y-auto px-5 py-5">
-          {/* Action row — three buttons */}
+        {/* Scrollable body. `@container` lets the form grids inside
+            respond to the drawer's own width (drag-resize), not the
+            viewport. */}
+        <div className="scrollbar-modern @container flex-1 space-y-4 overflow-y-auto px-5 py-5">
+          {/* Action row — three buttons. Stays single-row on narrow
+              drawers via three equal columns; the columns naturally
+              widen as the drawer grows. */}
           <div className="grid grid-cols-3 gap-3">
             <DrawerCommButton onClick={copyLink} label="העתק קישור" icon={<LinkGlyph />} />
             <DrawerCommButton onClick={sendEmail} label="שליחה במייל" icon={<MailIcon size={18} />} />
             <DrawerCommButton onClick={sendWhatsapp} label="שליחה בוואטסאפ" icon={<WhatsappGlyph />} />
           </div>
 
-          {/* Linked contacts — chip-style picker matching the design. */}
-          <DrawerSection
-            icon={<PersonGlyph />}
-            title="אנשי קשר מקושרים"
-          >
-            <RecipientChipRow
-              doc={doc}
-              contacts={linkableContacts}
-              onChange={async (next) => {
-                await onUpdate(doc.id, { recipients: next });
-              }}
-            />
-          </DrawerSection>
-
-          {/* Linked pipeline — single-value chip with edit/delete. */}
-          <DrawerSection
-            icon={<LayersIcon size={16} />}
-            title="פייפליין מקושר"
-          >
-            <PipelineChipRow
-              value={doc.linkedPipeline}
-              onChange={(v) => onUpdate(doc.id, { linkedPipeline: v })}
-            />
-          </DrawerSection>
-
-          {/* Status + expiration on the same row. Status renders as a
-              clickable pill (matches the table & Tasks' StatusCell);
-              expiration carries an optional time component, same shape as
-              tasks.due_date. */}
-          <div className="grid grid-cols-2 gap-4">
-            <DrawerMeta
-              icon={<LayersIcon size={14} />}
-              label="סטטוס"
-              value={
-                <DocStatusCell
-                  status={doc.status}
-                  onChange={(s) => onUpdate(doc.id, { status: s })}
-                />
-              }
-            />
-            <DrawerMeta
-              icon={<CalendarIcon size={14} />}
-              label="פג תוקף"
-              value={
-                <button
-                  ref={expiresBtnRef}
-                  type="button"
-                  onClick={() => {
-                    setExpiresAnchor(
-                      expiresBtnRef.current?.getBoundingClientRect() ?? null,
-                    );
-                  }}
-                  className={
-                    doc.expiresAt
-                      ? "font-bold text-[var(--color-fg)] hover:underline"
-                      : "font-medium text-[var(--color-fg-subtle)] hover:underline"
-                  }
+          {/* Reorderable sections — each section's JSX lives in the
+              map below; the actual render order is driven by
+              `sectionOrder`, persisted across reloads via localStorage.
+              `SortableSection` adds drag-and-drop affordances around
+              each entry: drag a header onto another section to swap. */}
+          {(() => {
+            const sectionContent: Record<string, React.ReactNode> = {
+              recipients: (
+                <DrawerSection
+                  icon={<PersonGlyph />}
+                  title="אנשי קשר מקושרים"
                 >
-                  {doc.expiresAt ? fmtDateWithTime(doc.expiresAt) : "—"}
-                </button>
-              }
-            />
-          </div>
+                  <RecipientChipRow
+                    doc={doc}
+                    contacts={linkableContacts}
+                    onChange={async (next) => {
+                      await onUpdate(doc.id, { recipients: next });
+                    }}
+                  />
+                </DrawerSection>
+              ),
+              pipeline: (
+                <DrawerSection
+                  icon={<LayersIcon size={16} />}
+                  title="תהליך מקושר"
+                >
+                  <PipelineChipRow
+                    value={doc.linkedPipeline}
+                    onChange={(v) => onUpdate(doc.id, { linkedPipeline: v })}
+                  />
+                </DrawerSection>
+              ),
+              // Spec 7.2 — password edit lives inside the drawer in
+              // its own collapsible section. Hashing happens
+              // server-side via `updateDocumentAction`, so the input
+              // is only a local draft until the user clicks "שמור".
+              security: (
+                <DrawerSection
+                  icon={
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <rect x="3" y="11" width="18" height="11" rx="2" />
+                      <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                    </svg>
+                  }
+                  title="אבטחה וסיסמה"
+                >
+                  <div className="space-y-3 text-right">
+                    <div className="flex items-center justify-between gap-2 text-[13px] text-[var(--color-fg-muted)]">
+                      <span>סטטוס:</span>
+                      <span
+                        className={[
+                          "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-semibold",
+                          doc.passwordSet
+                            ? "bg-[#D1FADF] text-[#027A48]"
+                            : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]",
+                        ].join(" ")}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{
+                            backgroundColor: doc.passwordSet
+                              ? "#12B76A"
+                              : "#94A3B8",
+                          }}
+                        />
+                        {doc.passwordSet ? "מוגן בסיסמה" : "ללא הגנת סיסמה"}
+                      </span>
+                    </div>
+                    <PasswordInput
+                      value={passwordDraft}
+                      onChange={(e) => setPasswordDraft(e.target.value)}
+                      placeholder={
+                        doc.passwordSet
+                          ? "הזן סיסמה חדשה להחלפה"
+                          : "הוסף סיסמה לחדש"
+                      }
+                      dir="rtl"
+                      autoComplete="new-password"
+                      disabled={passwordSubmitting}
+                    />
+                    {passwordError && (
+                      <p className="text-[12px] text-[#FF2056]">
+                        {passwordError}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          passwordSubmitting || passwordDraft.trim().length === 0
+                        }
+                        onClick={() =>
+                          void submitPasswordPatch({
+                            password: passwordDraft.trim(),
+                          })
+                        }
+                        className="inline-flex h-9 items-center justify-center rounded-lg bg-[var(--color-primary)] px-4 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {passwordSubmitting ? "שומר…" : "שמור סיסמה"}
+                      </button>
+                      {doc.passwordSet && (
+                        <button
+                          type="button"
+                          disabled={passwordSubmitting}
+                          onClick={() =>
+                            void submitPasswordPatch({ password: "" })
+                          }
+                          className="inline-flex h-9 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white px-4 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          הסר הגנה
+                        </button>
+                      )}
+                      {passwordSavedFlash && (
+                        <span className="text-[12px] font-medium text-[#027A48]">
+                          ✓ נשמר
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11.5px] text-[var(--color-fg-muted)]">
+                      הסיסמה תידרש מהנמען בעמוד החתימה לפני פתיחת המסמך.
+                    </p>
+                  </div>
+                </DrawerSection>
+              ),
+              // Main details — status, expiration, email body notes,
+              // and internal notes all grouped under one section header.
+              main: (
+                <DrawerSection
+                  icon={<LayersIcon size={16} />}
+                  title="פרטים עיקריים"
+                  defaultOpen
+                >
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 gap-4 @[480px]:grid-cols-2">
+                      <DrawerMeta
+                        icon={<LayersIcon size={14} />}
+                        label="סטטוס"
+                        value={
+                          <DocStatusCell
+                            status={doc.status}
+                            onChange={(s) => onUpdate(doc.id, { status: s })}
+                          />
+                        }
+                      />
+                      <DrawerMeta
+                        icon={<CalendarIcon size={14} />}
+                        label="פג תוקף"
+                        value={
+                          <button
+                            ref={expiresBtnRef}
+                            type="button"
+                            onClick={() => {
+                              setExpiresAnchor(
+                                expiresBtnRef.current?.getBoundingClientRect() ?? null,
+                              );
+                            }}
+                            className={
+                              doc.expiresAt
+                                ? "font-bold text-[var(--color-fg)] hover:underline"
+                                : "font-medium text-[var(--color-fg-subtle)] hover:underline"
+                            }
+                          >
+                            {doc.expiresAt ? fmtDateWithTime(doc.expiresAt) : "—"}
+                          </button>
+                        }
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--color-fg-muted)]">
+                        <MailIcon size={14} />
+                        הערות בגוף ההודעה ללקוח
+                      </label>
+                      <textarea
+                        value={emailNotesDraft}
+                        onChange={(e) => setEmailNotesDraft(e.target.value)}
+                        onBlur={() => {
+                          if (emailNotesDraft !== doc.emailNotes) {
+                            void onUpdate(doc.id, { emailNotes: emailNotesDraft });
+                          }
+                        }}
+                        rows={3}
+                        placeholder="טקסט שיופיע בהודעה ללקוח (לא במסמך עצמו)…"
+                        className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+                      />
+                      <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
+                        ייכלל בגוף ההודעה שתישלח ללקוח יחד עם הקישור לחתימה.
+                      </p>
+                    </div>
+                    <div>
+                      <label className="mb-1.5 flex items-center gap-1.5 text-[12px] font-semibold text-[var(--color-fg-muted)]">
+                        <LayersIcon size={14} />
+                        הערות פנימיות
+                      </label>
+                      <textarea
+                        value={internalNotesDraft}
+                        onChange={(e) => setInternalNotesDraft(e.target.value)}
+                        onBlur={() => {
+                          if (internalNotesDraft !== doc.notes) {
+                            void onUpdate(doc.id, { notes: internalNotesDraft });
+                          }
+                        }}
+                        rows={3}
+                        placeholder="הערות לשימוש הצוות בלבד…"
+                        className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+                      />
+                      <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
+                        הערות אלו לא יישלחו ללקוח ולא יוצגו במסמך.
+                      </p>
+                    </div>
+                  </div>
+                </DrawerSection>
+              ),
+            };
+            return sectionOrder.map((key) => (
+              <SortableSection
+                key={key}
+                sectionKey={key}
+                onReorder={reorderSection}
+              >
+                {sectionContent[key]}
+              </SortableSection>
+            ));
+          })()}
           {expiresAnchor && (
             <DatePicker
               value={(doc.expiresAt ?? "").split("T")[0] || null}
@@ -577,53 +891,8 @@ export function DocumentDrawerPanel({
             />
           )}
 
-          {/* Customer-facing email body — sent with the doc, never inside
-              the PDF. Saved on blur so the user can compose without
-              triggering a server round-trip per keystroke. */}
-          <DrawerSection
-            icon={<MailIcon size={16} />}
-            title="הערות בגוף ההודעה ללקוח"
-          >
-            <textarea
-              value={emailNotesDraft}
-              onChange={(e) => setEmailNotesDraft(e.target.value)}
-              onBlur={() => {
-                if (emailNotesDraft !== doc.emailNotes) {
-                  void onUpdate(doc.id, { emailNotes: emailNotesDraft });
-                }
-              }}
-              rows={3}
-              placeholder="טקסט שיופיע בהודעה ללקוח (לא במסמך עצמו)…"
-              className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
-            />
-            <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
-              ייכלל בגוף ההודעה שתישלח ללקוח יחד עם הקישור לחתימה.
-            </p>
-          </DrawerSection>
-
-          {/* Internal notes — strictly for the sending team. We keep the
-              helper text explicit because the previous "הערות" field used
-              to be ambiguous. */}
-          <DrawerSection
-            icon={<LayersIcon size={16} />}
-            title="הערות פנימיות"
-          >
-            <textarea
-              value={internalNotesDraft}
-              onChange={(e) => setInternalNotesDraft(e.target.value)}
-              onBlur={() => {
-                if (internalNotesDraft !== doc.notes) {
-                  void onUpdate(doc.id, { notes: internalNotesDraft });
-                }
-              }}
-              rows={3}
-              placeholder="הערות לשימוש הצוות בלבד…"
-              className="w-full resize-none rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
-            />
-            <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
-              הערות אלו לא יישלחו ללקוח ולא יוצגו במסמך.
-            </p>
-          </DrawerSection>
+          {/* (Email body notes + internal notes moved into the
+              "פרטים עיקריים" main details section above.) */}
 
           {/* Reset Signatures — destructive, double-confirmed. Only
               actionable when there's at least one captured signature. */}
@@ -875,7 +1144,10 @@ export function DocumentDrawerPanel({
                     aria-hidden
                     className="absolute bottom-3 right-[15px] top-3 w-px bg-[var(--color-border-soft)]"
                   />
-                  {activities.map((a) => {
+                  {/* Render chronologically (oldest first, newest last)
+                      so the timeline reads as a natural chat-style
+                      feed. The DB returns activities newest-first. */}
+                  {[...activities].reverse().map((a) => {
                     const isSystem =
                       a.author === "מערכת" ||
                       a.role === "מערכת" ||
@@ -905,7 +1177,11 @@ export function DocumentDrawerPanel({
                               <ClockTinyGlyph />
                             </span>
                           </div>
-                          <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                          {/* `whitespace-pre-wrap` preserves the line
+                              breaks that audit-trail entries embed
+                              (spec 7.8). Hand-typed activities don't
+                              insert newlines so they read identically. */}
+                          <p className="mt-2.5 whitespace-pre-wrap text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                             {renderActivityBody(a.body, mentionOptions, {
                               onContactClick: (id) => {
                                 const found = linkableContacts.find(
@@ -1207,29 +1483,75 @@ function DrawerSection({
   icon,
   title,
   badge,
+  defaultOpen = false,
   children,
 }: {
   icon: React.ReactNode;
   title: string;
   badge?: number;
+  /** Initial open state. `false` keeps the section collapsed until the
+   *  user clicks the header, per the spec that "Main Details + Activity"
+   *  are the only sections open by default. */
+  defaultOpen?: boolean;
   children: React.ReactNode;
 }) {
+  const [open, setOpen] = React.useState(defaultOpen);
   return (
-    <section className="rounded-2xl bg-white p-4 ring-1 ring-[var(--color-border-soft)]">
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-[var(--color-fg-muted)]">{icon}</span>
-          <h3 className="text-[13px] font-bold text-[var(--color-fg)]">
-            {title}
-          </h3>
-        </div>
-        {typeof badge === "number" && (
-          <span className="grid h-6 min-w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
-            {badge}
+    <section className="rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+      {/* Whole header row toggles the section. Icon sits in a soft
+          lavender tile on the RTL start (visual right), title in the
+          middle, chevron on the visual left — same chrome as the
+          Contact drawer's DrawerSection so the surfaces are unified. */}
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            setOpen((o) => !o);
+          }
+        }}
+        className="flex w-full cursor-pointer select-none items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--color-bg-soft)]"
+      >
+        <div className="flex min-w-0 items-center gap-2.5 text-right">
+          <span
+            aria-hidden="true"
+            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+          >
+            {icon}
           </span>
-        )}
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="truncate text-[15px] font-bold text-[var(--color-fg)]">
+              {title}
+            </h3>
+            {typeof badge === "number" && (
+              <span className="shrink-0 grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-bg-soft)] px-1.5 text-[11px] font-bold text-[var(--color-fg-muted)]">
+                {badge}
+              </span>
+            )}
+          </div>
+        </div>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className={[
+            "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+            open ? "" : "rotate-180",
+          ].join(" ")}
+        >
+          <path d="m6 15 6-6 6 6" />
+        </svg>
       </div>
-      {children}
+      {open && <div className="border-t border-[var(--color-border-soft)] p-4">{children}</div>}
     </section>
   );
 }
@@ -1496,7 +1818,7 @@ function PipelineChipRow({
               setEditing(false);
             }
           }}
-          placeholder="שם פייפליין…"
+          placeholder="שם תהליך…"
           className="h-8 min-w-[160px] rounded-full border border-[var(--color-primary)] bg-white px-3 text-[12px] outline-none placeholder:text-[var(--color-fg-subtle)]"
         />
       )}

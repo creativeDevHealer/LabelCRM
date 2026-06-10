@@ -5,6 +5,7 @@ import {
   createDocument,
   updateDocument,
   deleteDocuments,
+  listDocuments,
   setDocumentsStatus,
   uploadDocumentPdf,
   signedPdfUrl,
@@ -21,8 +22,20 @@ import {
   type DocumentStatus,
   type DocumentActivity,
 } from "@/lib/db/documents";
+import { createClient } from "@/lib/supabase/server";
+import { createNotification } from "@/lib/db/notifications";
 
 const touch = () => revalidatePath("/dashboard/documents");
+
+/** Server-action wrapper around `listDocuments`. Used by the contact
+ *  drawer's "Attach existing signature" picker. */
+export async function listDocumentsAction(): Promise<CrmDocument[]> {
+  try {
+    return await listDocuments();
+  } catch {
+    return [];
+  }
+}
 
 export async function createDocumentAction(
   input: DocumentInput,
@@ -122,7 +135,34 @@ export async function submitSignatureAction(
   signaturesById: Record<string, string>,
 ): Promise<{ error?: string }> {
   const res = await submitSignature(token, signaturesById);
-  if (!res.error) touch();
+  if (!res.error) {
+    // Spec 14 — fan a notification out to the document OWNER (the
+    // sender) so they know the recipient has signed. Best-effort —
+    // a notification failure shouldn't roll back the signature.
+    try {
+      const supabase = await createClient();
+      const { data: doc } = await supabase
+        .from("documents")
+        .select("user_id, doc_number, title, recipient_name, id")
+        .eq("sign_token", token)
+        .maybeSingle();
+      if (doc?.user_id) {
+        const docId: string = doc.id;
+        const recipientName: string = doc.recipient_name || "הנמען";
+        const docLabel: string = doc.title || `#${doc.doc_number}`;
+        await createNotification({
+          userId: doc.user_id,
+          type: "document.signed",
+          title: `המסמך "${docLabel}" נחתם`,
+          body: `${recipientName} השלים את החתימה הדיגיטלית.`,
+          linkUrl: `/dashboard/documents?openDoc=${docId}`,
+        });
+      }
+    } catch (err) {
+      console.warn("[submitSignatureAction] notification fan-out failed:", err);
+    }
+    touch();
+  }
   return res;
 }
 

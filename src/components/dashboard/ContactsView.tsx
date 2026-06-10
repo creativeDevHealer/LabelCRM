@@ -78,12 +78,14 @@ import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 import {
   addConditionToGroup,
   addGroupToGroup,
   countConditions,
   computeAutofitWidth,
   emptyTree,
+  fmtDate,
   highlightMatch,
   normalizeFilters as normalizeFiltersShared,
   removeNode,
@@ -96,6 +98,10 @@ import {
 } from "@/lib/dashboard-utils";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
+import {
+  ALLOWED_ATTACHMENT_ACCEPT,
+  validateAttachmentFile,
+} from "@/lib/allowed-attachments";
 import {
   DrawerResizeHandle,
   useDrawerResize,
@@ -1689,6 +1695,11 @@ export function ContactsView({
       >
         <table
           ref={tableRef}
+          // See TasksView for full rationale: opting the table out of
+          // browser auto-translation prevents the React `removeChild`
+          // error caused by translate-inserted <font> wrappers around
+          // text nodes when rows re-render.
+          translate="no"
           className={[
             "cv-grid border-collapse text-right",
             wrapText ? "cv-grid--wrap" : "",
@@ -2494,10 +2505,12 @@ function NewContactDialog({
   const markTouched = (k: string) =>
     setTouched((prev) => ({ ...prev, [k]: true }));
 
-  // Per-field validity → inline red error message.
+  // Per-field validity → inline red error message. Required fields
+  // per the spec: Full Name, Email, Phone, Contact Type. Company is
+  // optional — the user may be a freelance contact with no employer.
   const errors = {
     fullName: !fullName.trim() ? "שם מלא הוא שדה חובה" : "",
-    company: !company.trim() ? "שם החברה הוא שדה חובה" : "",
+    company: "",
     phone: !phone.trim()
       ? "טלפון הוא שדה חובה"
       : !isPhone(phone)
@@ -2510,7 +2523,8 @@ function NewContactDialog({
         : "",
   };
 
-  const valid = !errors.fullName && !errors.company && !errors.phone && !errors.email;
+  const valid =
+    !errors.fullName && !errors.phone && !errors.email && typeIdx >= 0;
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2595,13 +2609,15 @@ function NewContactDialog({
                   placeholder="ישראל ישראלי"
                 />
               </Field>
-              <Field label="שם העסק/החברה/ארגון" required error={touched.company ? errors.company : ""}>
+              {/* Company is OPTIONAL per the spec (a contact may be
+                  a freelancer with no employer). The asterisk is
+                  removed and the field no longer blocks `valid`. */}
+              <Field label="שם העסק/החברה/ארגון">
                 <input
                   className={inputCls}
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
-                  onBlur={() => markTouched("company")}
-                  placeholder="שם החברה"
+                  placeholder="שם החברה (אופציונלי)"
                 />
               </Field>
               <Field label="טלפון" required error={touched.phone ? errors.phone : ""}>
@@ -2898,13 +2914,23 @@ function NewContactDialog({
               ref={fileInputRef}
               type="file"
               multiple
+              accept={ALLOWED_ATTACHMENT_ACCEPT}
               className="hidden"
               onChange={(e) => {
                 const picked = e.target.files
                   ? Array.from(e.target.files)
                   : [];
-                if (picked.length)
-                  setAttachments((prev) => [...prev, ...picked]);
+                // Spec 8 — accept= is only a UI hint, so also run the
+                // post-pick validator before queueing the upload. We
+                // silently drop invalid picks here (no toast surface in
+                // this dialog); the server upload action rejects them
+                // anyway, and the OS file picker already filtered via
+                // `accept=` for most users.
+                const valid = picked.filter(
+                  (f) => validateAttachmentFile(f) === null,
+                );
+                if (valid.length)
+                  setAttachments((prev) => [...prev, ...valid]);
                 e.target.value = "";
               }}
             />
@@ -3407,6 +3433,14 @@ export function ContactDrawer({
   }, [onClose]);
 
   const initial = (contact.fullName || "?").trim().charAt(0);
+  // Mirrors Tasks / Documents header convention: first 4 chars of the
+  // UUID surfaced as an "ID-" badge so users can reference the record
+  // in conversations without exposing the full GUID. Optimistic temp
+  // ids (e.g. `tmp_…`) render as "—" until the server hands us a real
+  // id.
+  const shortContactId = contact.id.startsWith("tmp_")
+    ? "—"
+    : contact.id.slice(0, 4);
 
   return (
     <>
@@ -3439,6 +3473,18 @@ export function ContactDrawer({
                 <p className="mt-0.5 truncate text-[13px] text-[var(--color-fg-muted)]">
                   {contact.company} - {contactTypeLabel(contact.type)}
                 </p>
+                {/* ID + creation date — same chrome the Tasks and
+                    Documents drawer headers use, so the three modules
+                    share one identity row pattern. Pipe separators in
+                    a muted color keep the row readable on the narrow
+                    drawer. */}
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-fg-muted)]">
+                  <span className="text-[11px]">ID-{shortContactId}</span>
+                  <span className="text-[var(--color-fg-subtle)]">|</span>
+                  <span className="text-[11px]">
+                    נוצר ב-{fmtDate(contact.createdAt)}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -3587,6 +3633,10 @@ export function ContactDrawer({
             onErrorToast={onErrorToast}
             childrenRefreshKey={childrenRefreshKey}
             onMentionContactClick={onMentionContactClick}
+            allContacts={allContacts}
+            pipelines={pipelines}
+            tasks={tasks}
+            opportunities={opportunities}
           />
 
         </div>
@@ -3797,13 +3847,19 @@ function BodyCell({
   switch (colKey) {
     case "fullName":
       return (
-        <Td className="font-bold text-[var(--color-fg)]">
+        <Td className="group p-0 font-bold text-[var(--color-fg)]">
+          {/* Whole cell is clickable (the button fills the Td with
+              `w-full h-full px-4`), not just the name text. The
+              `group` class on the Td triggers the OpenItemIndicator's
+              hover-visibility — the arrow pill at the visual left
+              fades in only while the cell is hovered. */}
           <button
             type="button"
             onClick={onOpenDrawer}
-            className="text-right hover:underline"
+            className="flex h-full w-full items-center justify-between gap-2 px-4 text-right hover:underline"
           >
-            {hl(c.fullName)}
+            <span className="min-w-0 truncate">{hl(c.fullName)}</span>
+            <OpenItemIndicator />
           </button>
         </Td>
       );

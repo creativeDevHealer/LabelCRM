@@ -108,6 +108,12 @@ type DatePickerProps = {
   time?: string;
   /** Initial state of the date/time clock toggle (defaults to off). */
   initialWithTime?: boolean;
+  /** Hide the clock toggle button entirely. Use this for surfaces
+   *  that are conceptually date-only (e.g. the custom-recurrence
+   *  end-on-date picker) so the user doesn't even see the option to
+   *  enable a time. The time toggle stays at its default (off) and
+   *  no time component is ever emitted via `onChange`. */
+  hideTimeToggle?: boolean;
   onChange: (isoDate: string | null, time?: string) => void;
   onClose: () => void;
   anchorRect: DOMRect | null;
@@ -457,6 +463,7 @@ export function DatePicker({
   value,
   time,
   initialWithTime,
+  hideTimeToggle = false,
   onChange,
   onClose,
   anchorRect,
@@ -680,36 +687,45 @@ export function DatePicker({
         >
           היום
         </button>
-        <button
-          type="button"
-          aria-label="כלול שעה"
-          aria-pressed={withTime}
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            toggleWithTime();
-          }}
-          className={[
-            "grid h-9 w-9 place-items-center rounded-xl transition-colors",
-            withTime
-              ? "bg-[var(--color-primary)] text-white"
-              : "bg-[var(--color-primary-bg)] text-[var(--color-primary)]",
-          ].join(" ")}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+        {/* Clock toggle — surface for opting into a time component
+            alongside the date. Hidden when the caller passes
+            `hideTimeToggle` (date-only surfaces). When hidden, an
+            invisible spacer keeps the "היום" button flush at the
+            visual right so the header stays balanced. */}
+        {!hideTimeToggle ? (
+          <button
+            type="button"
+            aria-label="כלול שעה"
+            aria-pressed={withTime}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleWithTime();
+            }}
+            className={[
+              "grid h-9 w-9 place-items-center rounded-xl transition-colors",
+              withTime
+                ? "bg-[var(--color-primary)] text-white"
+                : "bg-[var(--color-primary-bg)] text-[var(--color-primary)]",
+            ].join(" ")}
           >
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-        </button>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+          </button>
+        ) : (
+          <span aria-hidden="true" className="h-9 w-9" />
+        )}
       </div>
 
       {/* Date (right) + time slot trigger (left, only in date+time mode) */}

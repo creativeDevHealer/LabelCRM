@@ -19,6 +19,10 @@ type Props = {
   onChange: (value: EntityLinkValue) => void;
   /** When wrapped in a parent field label (e.g. NTField). */
   hideLabel?: boolean;
+  /** Restrict autocomplete results to CONTACTS only. Used by the
+   *  new-task dialog so the dropdown matches the "איש קשר" label
+   *  semantics (no tasks, no pipelines). */
+  contactsOnly?: boolean;
 };
 
 type SearchHit =
@@ -70,9 +74,13 @@ function EntityAvatar({
   label: string;
   variant: "contact" | "task" | "pipeline";
 }) {
+  // Contact tile uses the same mint-green chip the document dialog's
+  // RecipientChipPicker uses, so the autocomplete card on both forms
+  // looks identical. Task / pipeline keep their own brand colours so
+  // hit types are still distinguishable in mixed result lists.
   const bg =
     variant === "contact"
-      ? "bg-[#E8F0FF] text-[var(--color-primary-strong)]"
+      ? "bg-[#9DD9B8] text-white"
       : variant === "task"
         ? "bg-[#F4F3FF] text-[#5C4DFF]"
         : "bg-[#EEF0F4] text-[var(--color-fg-muted)]";
@@ -85,8 +93,11 @@ function EntityAvatar({
   );
 }
 
+// Match the document dialog's RecipientChipPicker chrome: white fill,
+// subtle border, primary-coloured focus-within ring — same surface as
+// every other form field in the new-task / new-document dialogs.
 const INPUT_WRAP_CLS =
-  "flex h-11 w-full items-center gap-2 rounded-xl bg-[var(--color-bg-soft)] px-2 transition-colors focus-within:ring-1 focus-within:ring-[var(--color-primary)]";
+  "flex h-11 w-full items-center gap-2 rounded-xl border border-[var(--color-border)] bg-white px-3 transition-colors focus-within:border-[var(--color-primary)]";
 
 const INPUT_CLS =
   "min-w-0 flex-1 border-0 bg-transparent text-right text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]";
@@ -144,21 +155,38 @@ function buildSearchHits(
   excludeTaskId: string | undefined,
   pipelineNames: string[],
   emptyShowsContacts: boolean,
+  contactsOnly = false,
 ): SearchHit[] {
   const q = query.trim().toLowerCase();
   if (!q) {
     if (!emptyShowsContacts) return [];
     return contacts.slice(0, 8).map((c) => ({ kind: "contact", contact: c }));
   }
+  // In contacts-only mode the field is labelled "איש קשר", so the
+  // match set is restricted to fields a person identifies themselves
+  // by — name, email, phone. Company / role / etc. are excluded so a
+  // search for "sdf" doesn't surface a person whose employer just
+  // happens to contain those letters. In mixed mode (drawer footer
+  // legacy use) we keep the wider company match for back-compat.
   const contactHits: SearchHit[] = contacts
-    .filter(
-      (c) =>
-        c.fullName.toLowerCase().includes(q) ||
-        c.company.toLowerCase().includes(q) ||
-        c.phone.replace(/\s/g, "").includes(q.replace(/\s/g, "")),
-    )
+    .filter((c) => {
+      const nameMatch = c.fullName.toLowerCase().includes(q);
+      const emailMatch = !!c.email && c.email.toLowerCase().includes(q);
+      const phoneMatch = c.phone
+        .replace(/\s/g, "")
+        .includes(q.replace(/\s/g, ""));
+      const companyMatch =
+        !!c.company && c.company.toLowerCase().includes(q);
+      return contactsOnly
+        ? nameMatch || emailMatch || phoneMatch
+        : nameMatch || companyMatch || phoneMatch;
+    })
     .slice(0, 8)
     .map((c) => ({ kind: "contact", contact: c }));
+  // Contacts-only mode (used by the new-task dialog where the field's
+  // label is just "איש קשר") suppresses task / pipeline matches so the
+  // search results match the field label.
+  if (contactsOnly) return contactHits;
   const taskHits: SearchHit[] = tasks
     .filter(
       (t) =>
@@ -259,6 +287,7 @@ export function EntityLinkSearchPanel({
   query: controlledQuery,
   onQueryChange,
   hideSearchInput = false,
+  contactsOnly = false,
 }: {
   contacts: Contact[];
   tasks?: Task[];
@@ -269,6 +298,10 @@ export function EntityLinkSearchPanel({
   query?: string;
   onQueryChange?: (q: string) => void;
   hideSearchInput?: boolean;
+  /** Restrict autocomplete results to CONTACTS only (no tasks, no
+   *  pipelines, no "create pipeline" CTA). Used by the task drawer's
+   *  footer `איש קשר` picker. */
+  contactsOnly?: boolean;
 }) {
   const [internalQuery, setInternalQuery] = React.useState("");
   const query = controlledQuery ?? internalQuery;
@@ -300,6 +333,7 @@ export function EntityLinkSearchPanel({
         excludeTaskId,
         pipelineNames,
         showContactsWhenEmpty,
+        contactsOnly,
       ),
     [
       query,
@@ -308,10 +342,12 @@ export function EntityLinkSearchPanel({
       excludeTaskId,
       pipelineNames,
       showContactsWhenEmpty,
+      contactsOnly,
     ],
   );
 
   const showCreatePipeline =
+    !contactsOnly &&
     query.trim() &&
     !pipelineNames.some(
       (n) => n.toLowerCase() === query.trim().toLowerCase(),
@@ -386,6 +422,7 @@ export function TaskEntityLinkField({
   value,
   onChange,
   hideLabel = false,
+  contactsOnly = false,
 }: Props) {
   const [query, setQuery] = React.useState("");
   const [open, setOpen] = React.useState(false);
@@ -422,6 +459,10 @@ export function TaskEntityLinkField({
 
   const displayQuery = query || linkedLabel;
 
+  // `emptyShowsContacts: true` so simply focusing the field already
+  // surfaces a short contact list — same affordance the document
+  // dialog's RecipientChipPicker uses. Users don't have to type a
+  // character first to see what's available.
   const hits = React.useMemo(
     () =>
       buildSearchHits(
@@ -430,9 +471,10 @@ export function TaskEntityLinkField({
         tasks,
         excludeTaskId,
         pipelineNames,
-        false,
+        true,
+        contactsOnly,
       ),
-    [query, contacts, tasks, excludeTaskId, pipelineNames],
+    [query, contacts, tasks, excludeTaskId, pipelineNames, contactsOnly],
   );
 
   React.useEffect(() => {
@@ -458,7 +500,11 @@ export function TaskEntityLinkField({
     if (!text.trim()) onChange(EMPTY_LINK);
   };
 
+  // Contacts-only mode (new-task dialog) also suppresses the "create
+  // pipeline named <query>" CTA so the dropdown never offers a
+  // non-contact action.
   const showCreatePipeline =
+    !contactsOnly &&
     query.trim() &&
     !pipelineNames.some(
       (n) => n.toLowerCase() === query.trim().toLowerCase(),
@@ -468,7 +514,7 @@ export function TaskEntityLinkField({
     <div ref={rootRef} className={hideLabel ? "" : "space-y-2"}>
       {!hideLabel && (
         <p className="text-right text-[13px] font-medium text-[var(--color-fg)]">
-          קישור ללקוח / ישות
+          איש קשר
         </p>
       )}
 
@@ -483,7 +529,7 @@ export function TaskEntityLinkField({
             value={displayQuery}
             onChange={(e) => onInputChange(e.target.value)}
             onFocus={() => setOpen(true)}
-            placeholder="חפש לקוח או משימה..."
+            placeholder="חפש איש קשר..."
             className={INPUT_CLS}
             aria-expanded={open && (hits.length > 0 || !!showCreatePipeline)}
             aria-autocomplete="list"
@@ -594,6 +640,7 @@ export function TaskDrawerEntityLink({
   value,
   onChange,
   communicationActions,
+  contactsOnly = false,
 }: Props & { communicationActions?: React.ReactNode }) {
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -604,8 +651,14 @@ export function TaskDrawerEntityLink({
     ? contacts.find((c) => c.id === value.linkedContactId)
     : undefined;
 
+  // Pill label prefers the contact's NAME — the previous version led
+  // with company, which surfaced employer text instead of the person
+  // the task is linked to (and printed garbage when the company field
+  // held junk content). Falls back to the denormalised `linkedEntity`
+  // string (split at "•" because that's how we encode "Name • Company"
+  // when persisting) only when the FK contact isn't in scope.
   const pillLabel =
-    linkedContact?.company?.trim() ||
+    linkedContact?.fullName?.trim() ||
     value.linkedEntity.split("•")[0]?.trim() ||
     value.linkedEntity ||
     "";
@@ -638,7 +691,7 @@ export function TaskDrawerEntityLink({
             <span className="text-[#B8C4D4]">
               <LinkGlyphSmall />
             </span>
-            קשור ל
+            איש קשר
           </p>
 
           {hasLink ? (
@@ -690,7 +743,7 @@ export function TaskDrawerEntityLink({
                   setPickerOpen(true);
                 }}
                 onFocus={() => setPickerOpen(true)}
-                placeholder="חפש לקוח או משימה..."
+                placeholder="חפש איש קשר..."
                 className="min-w-0 flex-1 border-0 bg-transparent text-right text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[#8E9AAF]"
               />
             </div>
@@ -706,7 +759,10 @@ export function TaskDrawerEntityLink({
                 query={hasLink ? undefined : searchQuery}
                 onQueryChange={hasLink ? undefined : setSearchQuery}
                 hideSearchInput={!hasLink}
-                placeholder="חפש לקוח או משימה..."
+                placeholder="חפש איש קשר..."
+                // Mirror the surrounding label — the task drawer's
+                // "איש קשר" pill is contacts-only too.
+                contactsOnly={contactsOnly}
               />
             </div>
           )}

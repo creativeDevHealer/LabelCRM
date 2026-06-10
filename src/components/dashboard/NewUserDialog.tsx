@@ -9,7 +9,10 @@ import {
   type TeamMember,
   type TeamRole,
 } from "@/lib/db/team-types";
-import { uploadAvatarAction } from "@/app/dashboard/users/actions";
+import {
+  resendVerificationEmailAction,
+  uploadAvatarAction,
+} from "@/app/dashboard/users/actions";
 
 /**
  * Add / edit a team member. Avatar is a placeholder upload square — the
@@ -85,21 +88,83 @@ export function NewUserDialog({
       setError("יש להזין שם מלא");
       return;
     }
-    if (!email.trim()) {
-      setError("יש להזין אימייל");
+    // Spec 11.2 — Email and Phone are MANDATORY for every user.
+    // Validate format too so a typo like "user" can't slip through.
+    const emailValue = email.trim();
+    if (!emailValue) {
+      setError("יש להזין כתובת אימייל (שדה חובה)");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) {
+      setError("כתובת האימייל אינה תקינה");
+      return;
+    }
+    const phoneValue = phone.trim();
+    if (!phoneValue) {
+      setError("יש להזין מספר טלפון (שדה חובה)");
+      return;
+    }
+    if (phoneValue.replace(/\D/g, "").length < 7) {
+      setError("מספר הטלפון אינו תקין");
       return;
     }
     setSubmitting(true);
     const result = await onSave({
       fullName: fullName.trim(),
-      email: email.trim(),
-      phone: phone.trim(),
+      email: emailValue,
+      phone: phoneValue,
       avatarUrl,
       roleId: roleId || null,
       roleName: selectedRole?.name ?? "",
     });
     setSubmitting(false);
     if (result && "error" in result && result.error) setError(result.error);
+  };
+
+  // Spec 11.3 — resend verification UX. Disabled while editing a
+  // brand-new user (no id yet) and rate-limited for 60s after a click.
+  const [resending, setResending] = React.useState(false);
+  const [resendCooldownUntil, setResendCooldownUntil] = React.useState<
+    number | null
+  >(null);
+  const [resendFlash, setResendFlash] = React.useState<string | null>(null);
+  // Tick once a second while the cooldown is active so the button
+  // label / disabled state updates.
+  const [, setNowTick] = React.useState(0);
+  React.useEffect(() => {
+    if (!resendCooldownUntil) return;
+    const id = setInterval(() => setNowTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [resendCooldownUntil]);
+  const resendDisabled =
+    !initial?.id ||
+    initial?.emailVerified === true ||
+    resending ||
+    (resendCooldownUntil !== null && Date.now() < resendCooldownUntil);
+  const cooldownLeft = resendCooldownUntil
+    ? Math.max(0, Math.ceil((resendCooldownUntil - Date.now()) / 1000))
+    : 0;
+  const handleResendVerification = async () => {
+    if (!initial?.id) return;
+    setResending(true);
+    setResendFlash(null);
+    const res = await resendVerificationEmailAction(initial.id);
+    setResending(false);
+    if (res.error) {
+      setResendFlash(res.error);
+      return;
+    }
+    setResendCooldownUntil(Date.now() + 60_000);
+    // Spec 11.3 — the action returns a `mode` flag telling us
+    // whether Supabase resent the existing signup confirmation
+    // ("resend") or sent a fresh invite that created the auth user
+    // ("invite"). The admin gets to know which one actually went
+    // out instead of a generic "sent" flash.
+    setResendFlash(
+      res.mode === "invite"
+        ? "ההזמנה נשלחה — בקש מהמשתמש לבדוק את תיבת הדואר ולסיים הרשמה."
+        : "אימייל אימות נשלח — בדוק את תיבת הדואר.",
+    );
   };
 
   return (
@@ -177,7 +242,9 @@ export function NewUserDialog({
             </label>
           </div>
 
-          {/* Two-column form */}
+          {/* Two-column form. Email + Phone are marked required per
+              spec 11.2; the asterisk is a visual affordance — the
+              actual blocking validation runs in `submit()`. */}
           <div className="grid grid-cols-2 gap-3">
             <Field label="שם מלא">
               <input
@@ -187,7 +254,7 @@ export function NewUserDialog({
                 className={INPUT_CLS}
               />
             </Field>
-            <Field label="אימייל">
+            <Field label="אימייל" required>
               <IconInput
                 value={email}
                 onChange={setEmail}
@@ -196,7 +263,7 @@ export function NewUserDialog({
                 type="email"
               />
             </Field>
-            <Field label="טלפון">
+            <Field label="טלפון" required>
               <IconInput
                 value={phone}
                 onChange={setPhone}
@@ -214,6 +281,64 @@ export function NewUserDialog({
               />
             </Field>
           </div>
+
+          {/* Spec 11.3 — email verification status + resend control.
+              Only shown when editing an EXISTING user (a brand-new
+              user has no id yet to verify).
+
+              ⚠️ TODO(client-confirmation) — the meaning of the
+              verified chip + the behavior of the resend button are
+              both pending product sign-off. The admin doesn't have
+              access to the team member's inbox, so the UX semantics
+              depend on whether team members log in themselves or
+              are pure reference records. See the full discussion in
+              `app/dashboard/users/actions.ts` →
+              `resendVerificationEmailAction` header comment. If we
+              switch to the admin-manual-toggle interpretation, this
+              entire block becomes a single click-to-toggle pill and
+              the resend cooldown state above can be deleted. */}
+          {isEdit && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-white px-4 py-3">
+              <div className="flex items-center gap-2.5">
+                <MailGlyph />
+                <span className="text-[13px] font-medium text-[var(--color-fg)]">
+                  אימות אימייל:
+                </span>
+                {initial?.emailVerified ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D1FADF] px-2.5 py-1 text-[12px] font-semibold text-[#027A48]">
+                    <CheckTinyGlyph />
+                    מאומת
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[12px] font-semibold text-[#92400E]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+                    לא מאומת
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {resendFlash && (
+                  <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
+                    {resendFlash}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleResendVerification}
+                  disabled={resendDisabled}
+                  className="inline-flex h-9 items-center rounded-lg border border-[var(--color-border)] bg-white px-3 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {initial?.emailVerified
+                    ? "כבר מאומת"
+                    : resending
+                      ? "שולח…"
+                      : cooldownLeft > 0
+                        ? `שלח שוב (${cooldownLeft}ש׳)`
+                        : "שלח אימייל אימות"}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Permissions preview (read-only) */}
           <div className="rounded-2xl bg-[var(--color-bg-soft)]/60 px-4 py-4">
@@ -319,14 +444,27 @@ function IconInput({
 function Field({
   label,
   children,
+  required = false,
 }: {
   label: string;
   children: React.ReactNode;
+  /** Spec 11.2 — required-field affordance. Renders a red asterisk
+   *  after the label; the actual blocking validation lives in the
+   *  submit handler. */
+  required?: boolean;
 }) {
   return (
     <label className="block">
       <span className="mb-1.5 block text-[12px] font-medium text-[var(--color-fg-muted)]">
         {label}
+        {required && (
+          <span
+            aria-hidden="true"
+            className="ms-1 text-[var(--color-error,#FF2056)]"
+          >
+            *
+          </span>
+        )}
       </span>
       {children}
     </label>

@@ -70,11 +70,27 @@ export type TeamRoleInput = {
   systemPermissions?: SystemPermissions;
 };
 
-export type TeamMemberStatus =
+/**
+ * Spec 11 — user status is binary: Active or Inactive. The legacy
+ * `on_hold`, `pending`, and `suspended` values still appear in old
+ * DB rows; `normalizeStatus()` projects them onto `inactive` so the
+ * UI never has to know about the deprecated buckets.
+ */
+export type TeamMemberStatus = "active" | "inactive";
+
+export type TeamMemberStatusPersisted =
   | "active"
+  | "inactive"
   | "on_hold"
   | "pending"
   | "suspended";
+
+/** Project a possibly-legacy status value onto the new binary set. */
+export function normalizeStatus(
+  s: TeamMemberStatusPersisted | string | null | undefined,
+): TeamMemberStatus {
+  return s === "active" ? "active" : "inactive";
+}
 
 /**
  * Status options shown in the user-management pill's dropdown menu.
@@ -98,22 +114,8 @@ export const TEAM_MEMBER_STATUS_OPTIONS: {
     pillFg: "#3C5400",
   },
   {
-    value: "on_hold",
-    label: "השהייה",
-    dot: "#D8B4FE",
-    pillBg: "#F3E8FF",
-    pillFg: "#6B21A8",
-  },
-  {
-    value: "pending",
-    label: "בהמתנה",
-    dot: "#FCA5A5",
-    pillBg: "#FEE2E2",
-    pillFg: "#9F1239",
-  },
-  {
-    value: "suspended",
-    label: "מושהה",
+    value: "inactive",
+    label: "לא פעיל",
     dot: "#CBD5E1",
     pillBg: "#E5E7EB",
     pillFg: "#475569",
@@ -121,11 +123,11 @@ export const TEAM_MEMBER_STATUS_OPTIONS: {
 ];
 
 /** Convenience lookup for a status by value (label, colors). Falls back
- *  to the suspended row when an unknown legacy value sneaks in. */
+ *  to the inactive row when an unknown legacy value sneaks in. */
 export function teamStatusMeta(s: TeamMemberStatus) {
   return (
     TEAM_MEMBER_STATUS_OPTIONS.find((o) => o.value === s) ??
-    TEAM_MEMBER_STATUS_OPTIONS[3]
+    TEAM_MEMBER_STATUS_OPTIONS[1]
   );
 }
 
@@ -141,6 +143,27 @@ export type TeamMember = {
   status: TeamMemberStatus;
   lastLoginAt: string | null;
   createdAt: string;
+  /** Spec 11.4 — soft-delete / deactivation timestamp. Null while
+   *  the user is active; set when the status transitions to inactive
+   *  or the row is archived. */
+  removedAt: string | null;
+  /** Spec 11.3 — whether the email has been verified. Stored on the
+   *  user row so the management grid can show a chip without an
+   *  extra round-trip.
+   *
+   *  ⚠️ TODO(client-confirmation) — the SEMANTICS of "verified" are
+   *  not yet pinned down for the team-member model. The admin can't
+   *  see the team member's inbox, so the meaning depends on whether
+   *  team members log in themselves (auto-verify via Supabase auth)
+   *  or are pure reference records (admin-manual toggle). See the
+   *  full discussion in `app/dashboard/users/actions.ts` →
+   *  `resendVerificationEmailAction` header comment. */
+  emailVerified: boolean;
+  /** Timestamp of the last verification email sent — drives the
+   *  "Resend Verification" rate limit on the client. (See the
+   *  `emailVerified` note above — this field's meaning shifts if we
+   *  switch to the manual-toggle interpretation.) */
+  verificationSentAt: string | null;
 };
 
 export type TeamMemberInput = {
@@ -151,6 +174,11 @@ export type TeamMemberInput = {
   roleId?: string | null;
   roleName?: string;
   status?: TeamMemberStatus;
+  /** Spec 11.4 — set when transitioning to inactive (a deactivation
+   *  date). Pass `null` to revert. */
+  removedAt?: string | null;
+  emailVerified?: boolean;
+  verificationSentAt?: string | null;
 };
 
 /* ===========================================================================
@@ -167,17 +195,21 @@ export type UserColKey =
   | "permissions"
   | "lastLoginAt"
   | "status"
-  | "createdAt";
+  | "emailVerified"
+  | "createdAt"
+  | "removedAt";
 
 export const USER_COLUMNS: { key: UserColKey; label: string }[] = [
   { key: "fullName", label: "משתמש" },
   { key: "email", label: "אימייל" },
+  { key: "emailVerified", label: "אימות אימייל" },
   { key: "phone", label: "טלפון" },
   { key: "roleName", label: "תפקיד" },
   { key: "permissions", label: "הרשאות גישה" },
   { key: "lastLoginAt", label: "כניסה אחרונה" },
   { key: "status", label: "סטטוס" },
   { key: "createdAt", label: "תאריך הוספה" },
+  { key: "removedAt", label: "תאריך הסרה" },
 ];
 
 /** Hebrew status labels for inline display in the grid. Derived from
@@ -213,8 +245,12 @@ export function userColumnValue(
       return formatDate(m.lastLoginAt);
     case "status":
       return TEAM_STATUS_LABEL[m.status];
+    case "emailVerified":
+      return m.emailVerified ? "מאומת" : "לא מאומת";
     case "createdAt":
       return formatDate(m.createdAt);
+    case "removedAt":
+      return formatDate(m.removedAt);
   }
 }
 

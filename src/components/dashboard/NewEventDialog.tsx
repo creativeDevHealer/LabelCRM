@@ -10,6 +10,8 @@ import {
   REMINDER_PRESETS,
 } from "@/lib/db/calendar-types";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { DatePicker } from "@/components/ui/DatePicker";
+import type { Contact } from "@/lib/db/contact-types";
 
 /**
  * "אירוע חדש" — minimal first-pass event-create dialog. Title, date+time
@@ -42,23 +44,87 @@ export type NewEventTaskInput = {
   linkedEntity: string;
 };
 
+/* -------------------------------------------------------------------------
+ * Custom-recurrence editor types
+ * -----------------------------------------------------------------------
+ * Surfaced via a secondary dialog when the user picks "מותאם אישית" in
+ * the recurrence dropdown. The shape mirrors RRULE-style configuration —
+ * interval + unit + (for weekly) days-of-week + end condition — but is
+ * stored locally on the dialog for now; the server still receives the
+ * literal `"custom"` recurrence preset and we'll wire the full rule
+ * round-trip in a follow-up.
+ * --------------------------------------------------------------------- */
+type CustomRecurrenceUnit = "day" | "week" | "month" | "year";
+type CustomRecurrenceEnd = "forever" | "on_date" | "after_count";
+
+const CUSTOM_RECURRENCE_UNITS: { value: CustomRecurrenceUnit; label: string }[] =
+  [
+    { value: "day", label: "יום" },
+    { value: "week", label: "שבוע" },
+    { value: "month", label: "חודש" },
+    { value: "year", label: "שנה" },
+  ];
+
+// Day index → short Hebrew label. Indexes match `Date.getDay()`:
+// 0 = Sunday (א), 6 = Saturday (ש).
+const HEBREW_DAY_SHORT = ["א'", "ב'", "ג'", "ד'", "ה'", "ו'", "ש'"];
+
 export function NewEventDialog({
   calendars,
+  contacts = [],
   initial,
   initialLinkedEntity = "",
+  initialParticipants = "",
   initialMode = "event",
+  initialValues,
+  editingEventId,
   onClose,
   onSave,
   onSaveTask,
+  hideLinkedEntity = false,
 }: {
   calendars: Calendar[];
+  /** Internal contacts surfaced as autocomplete suggestions in the
+   *  participants picker. Free-text email entries are still allowed —
+   *  this list just gives users a quick path to add existing people
+   *  by name instead of typing their email from memory. */
+  contacts?: Contact[];
   initial: { start: Date };
   /** Pre-filled value for the "linked entity" field. Used by the contact
    *  drawer's "Schedule Meeting" quick action so the new meeting is
    *  immediately tied to that contact's name. */
   initialLinkedEntity?: string;
+  /** Pre-filled participants (comma-separated). Used by the contact
+   *  drawer's "Schedule Meeting" quick action to auto-add the contact
+   *  themselves as a participant — they're the person the meeting is
+   *  being scheduled with. */
+  initialParticipants?: string;
+  /** Hide the "Linked Entity" pill. Set by callers that already know
+   *  the link target (e.g. the contact drawer's "Schedule Meeting"
+   *  quick action). The value still flows through `initialLinkedEntity`
+   *  and submits with the event. */
+  hideLinkedEntity?: boolean;
   /** Which mode the toggle starts in. Default "event". */
   initialMode?: "event" | "task";
+  /** Spec 6.3 — edit mode. When supplied (alongside `editingEventId`),
+   *  the dialog pre-fills every field from the existing event and the
+   *  header reads "עריכת פגישה" instead of "פגישה חדשה". The save
+   *  handler still routes through `onSave`; the parent checks
+   *  `editingEventId` to decide create vs update. */
+  initialValues?: {
+    title?: string;
+    description?: string;
+    location?: string;
+    linkedEntity?: string;
+    calendarId?: string;
+    startsAt?: string;
+    endsAt?: string;
+    allDay?: boolean;
+    reminderMinutes?: number;
+    recurrence?: RecurrencePreset;
+    availability?: EventAvailability;
+  };
+  editingEventId?: string;
   onClose: () => void;
   onSave: (input: {
     calendarId: string;
@@ -79,26 +145,62 @@ export function NewEventDialog({
     input: NewEventTaskInput,
   ) => Promise<{ error?: string } | void> | { error?: string } | void;
 }) {
-  const defaultEnd = new Date(initial.start);
-  defaultEnd.setHours(defaultEnd.getHours() + 1);
+  // Seed start/end from `initialValues` (edit mode) when present,
+  // otherwise fall back to `initial.start` (create mode default).
+  const seedStart = initialValues?.startsAt
+    ? new Date(initialValues.startsAt)
+    : initial.start;
+  const seedEnd = initialValues?.endsAt
+    ? new Date(initialValues.endsAt)
+    : (() => {
+        const d = new Date(initial.start);
+        d.setHours(d.getHours() + 1);
+        return d;
+      })();
+  const isEdit = !!editingEventId;
 
-  const [title, setTitle] = React.useState("");
-  const [description, setDescription] = React.useState("");
-  const [location, setLocation] = React.useState("");
-  const [linkedEntity, setLinkedEntity] = React.useState(initialLinkedEntity);
-  const [calendarId, setCalendarId] = React.useState(
-    calendars[0]?.id ?? "",
+  const [title, setTitle] = React.useState(initialValues?.title ?? "");
+  const [description, setDescription] = React.useState(
+    initialValues?.description ?? "",
   );
-  const [dateStr, setDateStr] = React.useState(toDateInput(initial.start));
-  const [startTime, setStartTime] = React.useState(toTimeInput(initial.start));
-  const [endTime, setEndTime] = React.useState(toTimeInput(defaultEnd));
-  const [allDay, setAllDay] = React.useState(false);
-  const [reminderMinutes, setReminderMinutes] = React.useState(30);
-  const [recurrence, setRecurrence] = React.useState<RecurrencePreset>("none");
+  const [location, setLocation] = React.useState(initialValues?.location ?? "");
+  const [linkedEntity, setLinkedEntity] = React.useState(
+    initialValues?.linkedEntity ?? initialLinkedEntity,
+  );
+  const [calendarId, setCalendarId] = React.useState(
+    initialValues?.calendarId ?? calendars[0]?.id ?? "",
+  );
+  const [dateStr, setDateStr] = React.useState(toDateInput(seedStart));
+  const [startTime, setStartTime] = React.useState(toTimeInput(seedStart));
+  const [endTime, setEndTime] = React.useState(toTimeInput(seedEnd));
+  const [allDay, setAllDay] = React.useState(initialValues?.allDay ?? false);
+  const [reminderMinutes, setReminderMinutes] = React.useState(
+    initialValues?.reminderMinutes ?? 30,
+  );
+  const [recurrence, setRecurrence] = React.useState<RecurrencePreset>(
+    initialValues?.recurrence ?? "none",
+  );
+  // Custom recurrence config — surfaced via a secondary dialog when the
+  // user selects "מותאם אישית" in the recurrence dropdown. Defaults
+  // match a typical "every 1 week on the selected day forever" rule.
+  const [customRecurrenceOpen, setCustomRecurrenceOpen] = React.useState(false);
+  const [customInterval, setCustomInterval] = React.useState(1);
+  const [customUnit, setCustomUnit] = React.useState<CustomRecurrenceUnit>(
+    "week",
+  );
+  const [customDays, setCustomDays] = React.useState<number[]>(() => [
+    initial.start.getDay(),
+  ]);
+  const [customEndType, setCustomEndType] = React.useState<CustomRecurrenceEnd>(
+    "forever",
+  );
+  const [customEndDate, setCustomEndDate] = React.useState<string>("");
+  const [customEndCount, setCustomEndCount] = React.useState(13);
   // Busy / Free attribute per the spec. Defaults to "busy" — the historic
   // behavior. Only meaningful for events; tasks don't carry it.
-  const [availability, setAvailability] =
-    React.useState<EventAvailability>("busy");
+  const [availability, setAvailability] = React.useState<EventAvailability>(
+    initialValues?.availability ?? "busy",
+  );
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   // אירוע / משימה toggle. Task mode swaps event-only fields (Meet, participants,
@@ -110,7 +212,11 @@ export function NewEventDialog({
   // Event-only: participants email chip input (free text for now). Stored
   // as a single string the parent splits later — keeps the save signature
   // unchanged for this iteration.
-  const [participants, setParticipants] = React.useState<string>("");
+  // In edit mode, seed participants from the event's linkedEntity
+  // string (current storage format) so chips render immediately.
+  const [participants, setParticipants] = React.useState<string>(
+    initialValues?.linkedEntity ?? initialParticipants,
+  );
   // Google Meet link — attached on demand. `null` = not attached. Clicking
   // the "הצטרפות באמצעות Google Meet" line generates a placeholder URL.
   const [meetLink, setMeetLink] = React.useState<string | null>(null);
@@ -211,7 +317,7 @@ export function NewEventDialog({
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
-            אירוע חדש
+            {isEdit ? "עריכת פגישה" : "אירוע חדש"}
           </h2>
           <button
             type="button"
@@ -228,7 +334,9 @@ export function NewEventDialog({
               right) per the design. Only rendered when the parent supplied
               an onSaveTask handler; without it the dialog stays event-only
               and the toggle would be a dead control. */}
-          {onSaveTask && (
+          {/* Edit mode hides the event/task toggle — an existing event
+              can't morph into a task. */}
+          {onSaveTask && !isEdit && (
             <div className="flex justify-start">
               <div className="inline-flex rounded-full bg-[var(--color-bg-soft)] p-0.5 ring-1 ring-[var(--color-border-soft)]">
                 {(["event", "task"] as const).map((m) => (
@@ -302,7 +410,14 @@ export function NewEventDialog({
             <div className="w-[160px]">
               <Dropdown
                 value={recurrence}
-                onChange={(v) => setRecurrence(v as RecurrencePreset)}
+                onChange={(v) => {
+                  const next = v as RecurrencePreset;
+                  setRecurrence(next);
+                  // Opening the custom-recurrence editor as soon as
+                  // the user picks "מותאם אישית" lets them configure
+                  // the rule without an extra "set up" click.
+                  if (next === "custom") setCustomRecurrenceOpen(true);
+                }}
                 options={RECURRENCE_PRESETS.map((r) => ({
                   value: r.value,
                   label: r.label,
@@ -348,39 +463,10 @@ export function NewEventDialog({
             </button>
           </div>
 
-          {/* Busy / Free — event-only attribute per the spec. Default
-              "busy" matches the historic implicit behavior. Cluster at
-              the RTL start so the label + pill sit on the visual right. */}
-          {mode === "event" && (
-            <div className="flex items-center justify-start gap-2">
-              <span className="text-[12.5px] font-medium text-[var(--color-fg-muted)]">
-                סטטוס זמינות:
-              </span>
-              <div
-                role="radiogroup"
-                aria-label="סטטוס זמינות"
-                className="inline-flex rounded-full bg-[var(--color-bg-soft)] p-0.5 ring-1 ring-[var(--color-border-soft)]"
-              >
-                {EVENT_AVAILABILITY_OPTIONS.map((o) => (
-                  <button
-                    key={o.value}
-                    type="button"
-                    role="radio"
-                    aria-checked={availability === o.value}
-                    onClick={() => setAvailability(o.value)}
-                    className={[
-                      "rounded-full px-4 py-1 text-[12.5px] font-semibold transition-colors",
-                      availability === o.value
-                        ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
-                        : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-                    ].join(" ")}
-                  >
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {/* (Busy / Free moved into the bottom row next to the
+              reminder dropdown — see below — so it shares the same
+              chrome and lives in the same grid as the rest of the
+              two-column controls.) */}
 
           {/* Task-mode-only: deadline date input. A soft-gray pill with a
               leading calendar-icon button matching the calendar selector
@@ -481,13 +567,18 @@ export function NewEventDialog({
                 </button>
               )}
 
-              {/* Participants — soft pill with people icon prefix. */}
-              <PillInputWithIcon
+              {/* Participants — chip picker that mixes internal
+                  contacts (autocomplete from `contacts`) and external
+                  emails (any free-text email, added on Enter / blur).
+                  Selected participants render as chips with an "X" to
+                  remove. The picker writes back a comma-separated
+                  string so the rest of the dialog (and the server
+                  payload) treats it identically to the old text input. */}
+              <ParticipantsChipPicker
                 value={participants}
                 onChange={setParticipants}
+                contacts={contacts}
                 placeholder="הוסף משתתפים... (כתובות אימייל)"
-                leadingIcon={<PeopleIcon />}
-                noChevron
               />
 
               {/* Location / video chat — soft pill with video-camera icon. */}
@@ -524,15 +615,27 @@ export function NewEventDialog({
             }))}
           />
 
-          {/* Linked entity + reminder — two soft pills side-by-side, the
-              last row before the description. */}
+          {/* Busy/Free + reminder — two soft pills side-by-side, the
+              last row before the description. Replaces what used to be
+              the standalone "linked entity" pill: callers that need to
+              link the event to a customer now do it via the parent
+              surface (the contact drawer pre-fills `linkedEntity`
+              through `initialLinkedEntity`, so the value still flows
+              with the submit payload — it just isn't editable inside
+              this dialog anymore). */}
           <div className="grid grid-cols-2 gap-2">
-            <PillInputWithIcon
-              value={linkedEntity}
-              onChange={setLinkedEntity}
-              placeholder="עסק/ה"
-              leadingIcon={<BriefcaseIcon />}
-            />
+            {mode === "event" && (
+              <Dropdown
+                value={availability}
+                onChange={(v) => setAvailability(v as EventAvailability)}
+                leadingIcon={<BriefcaseIcon />}
+                ariaLabel="סטטוס זמינות"
+                options={EVENT_AVAILABILITY_OPTIONS.map((o) => ({
+                  value: o.value,
+                  label: o.label,
+                }))}
+              />
+            )}
             <Dropdown
               value={String(reminderMinutes)}
               onChange={(v) => setReminderMinutes(Number(v))}
@@ -583,11 +686,41 @@ export function NewEventDialog({
               disabled={submitting}
               className="h-11 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              {mode === "task" ? "שמור משימה" : "שמור אירוע"}
+              {mode === "task"
+                ? "שמור משימה"
+                : isEdit
+                  ? "עדכן פגישה"
+                  : "שמור אירוע"}
             </button>
           </div>
         </div>
       </div>
+
+      {customRecurrenceOpen && (
+        <CustomRecurrenceDialog
+          interval={customInterval}
+          unit={customUnit}
+          days={customDays}
+          endType={customEndType}
+          endDate={customEndDate}
+          endCount={customEndCount}
+          onChange={(next) => {
+            setCustomInterval(next.interval);
+            setCustomUnit(next.unit);
+            setCustomDays(next.days);
+            setCustomEndType(next.endType);
+            setCustomEndDate(next.endDate);
+            setCustomEndCount(next.endCount);
+          }}
+          onClose={() => setCustomRecurrenceOpen(false)}
+          onCancel={() => {
+            // Cancel reverts the recurrence preset back to "none" so
+            // the user isn't left with an unconfigured "custom" rule.
+            setRecurrence("none");
+            setCustomRecurrenceOpen(false);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -633,6 +766,472 @@ function PillInputWithIcon({
         <ChevronDownGlyph className="pointer-events-none absolute inset-y-0 left-3 my-auto" />
       )}
     </div>
+  );
+}
+
+/* =========================================================================
+ * Custom recurrence dialog
+ * -------------------------------------------------------------------------
+ * Opens on top of the main NewEventDialog when the user picks
+ * "מותאם אישית" from the recurrence dropdown. Lets them configure:
+ *   - Repeat interval ("every N {day|week|month|year}")
+ *   - Days-of-week pills (relevant when unit === "week")
+ *   - End condition: forever / on a specific date / after N occurrences
+ *
+ * State is lifted into the parent dialog so the configured rule survives
+ * close/re-open and ships with the event payload.
+ * ======================================================================= */
+function CustomRecurrenceDialog({
+  interval,
+  unit,
+  days,
+  endType,
+  endDate,
+  endCount,
+  onChange,
+  onClose,
+  onCancel,
+}: {
+  interval: number;
+  unit: CustomRecurrenceUnit;
+  days: number[];
+  endType: CustomRecurrenceEnd;
+  endDate: string;
+  endCount: number;
+  onChange: (next: {
+    interval: number;
+    unit: CustomRecurrenceUnit;
+    days: number[];
+    endType: CustomRecurrenceEnd;
+    endDate: string;
+    endCount: number;
+  }) => void;
+  onClose: () => void;
+  onCancel: () => void;
+}) {
+  // Local drafts let the user iterate without committing on every
+  // keystroke; we flush via onChange when the user clicks "סיום".
+  const [draftInterval, setDraftInterval] = React.useState(interval);
+  const [draftUnit, setDraftUnit] = React.useState(unit);
+  const [draftDays, setDraftDays] = React.useState<number[]>(days);
+  const [draftEndType, setDraftEndType] = React.useState(endType);
+  const [draftEndDate, setDraftEndDate] = React.useState(endDate);
+  // Anchor rect for the modern DatePicker popover (date-only, no time).
+  // Stored once on first open so the popover survives re-renders without
+  // jumping. Cleared on close.
+  const [endDateAnchor, setEndDateAnchor] = React.useState<DOMRect | null>(
+    null,
+  );
+  const endDateBtnRef = React.useRef<HTMLButtonElement | null>(null);
+  const [draftEndCount, setDraftEndCount] = React.useState(endCount);
+
+  const toggleDay = (i: number) => {
+    setDraftDays((prev) =>
+      prev.includes(i) ? prev.filter((d) => d !== i) : [...prev, i].sort(),
+    );
+  };
+
+  const commit = () => {
+    onChange({
+      interval: Math.max(1, draftInterval),
+      unit: draftUnit,
+      days: draftDays,
+      endType: draftEndType,
+      endDate: draftEndDate,
+      endCount: Math.max(1, draftEndCount),
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="תדירות מותאמת אישית"
+      onMouseDown={onCancel}
+      className="dialog-anim-backdrop fixed inset-0 z-[110] flex items-center justify-center bg-black/40 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="dialog-anim-card w-[440px] max-w-[92vw] overflow-hidden rounded-3xl bg-white shadow-[0_24px_60px_rgba(15,17,21,0.28)]"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-5">
+          <h2 className="text-[16px] font-bold text-[var(--color-fg)]">
+            תדירות מותאמת אישית
+          </h2>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="סגור"
+            className="grid h-8 w-8 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <CloseGlyph />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="space-y-5 px-6 py-5">
+          {/* Repeat every N {unit} */}
+          <div className="flex items-center justify-between gap-4">
+            <span className="text-[13px] font-semibold text-[var(--color-fg)]">
+              חזרה כל:
+            </span>
+            <div className="flex flex-1 items-center justify-end gap-2">
+              <SpinnerNumber
+                value={draftInterval}
+                onChange={(n) => setDraftInterval(n)}
+                min={1}
+              />
+              <div className="w-[200px]">
+                <Dropdown
+                  value={draftUnit}
+                  onChange={(v) => setDraftUnit(v as CustomRecurrenceUnit)}
+                  options={CUSTOM_RECURRENCE_UNITS.map((u) => ({
+                    value: u.value,
+                    label: u.label,
+                  }))}
+                  ariaLabel="יחידת זמן"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Days of week — only meaningful for weekly recurrence */}
+          {draftUnit === "week" && (
+            <div className="space-y-2">
+              <span className="block text-[13px] font-semibold text-[var(--color-fg)]">
+                חזרה בימים
+              </span>
+              {/* DOM order matches the design: Sunday (א) first → Saturday
+                  (ש) last. With RTL flex, DOM[0] sits at the visual
+                  right (א) and DOM[6] at the visual left (ש). */}
+              <div className="flex items-center justify-end gap-2">
+                {HEBREW_DAY_SHORT.map((label, idx) => {
+                  const active = draftDays.includes(idx);
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={() => toggleDay(idx)}
+                      aria-pressed={active}
+                      className={[
+                        "grid h-9 w-9 place-items-center rounded-xl text-[13px] font-semibold transition-colors",
+                        active
+                          ? "bg-[var(--color-primary)] text-white"
+                          : "bg-[var(--color-bg-soft)] text-[var(--color-fg)] hover:bg-[var(--color-border-soft)]",
+                      ].join(" ")}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* End condition */}
+          <div className="space-y-3">
+            <span className="block text-[13px] font-semibold text-[var(--color-fg)]">
+              סיום
+            </span>
+
+            <EndRow
+              checked={draftEndType === "forever"}
+              onSelect={() => setDraftEndType("forever")}
+              label="כל הזמן"
+            />
+
+            <EndRow
+              checked={draftEndType === "on_date"}
+              onSelect={() => setDraftEndType("on_date")}
+              label="בתאריך"
+            >
+              {/* Modern, date-only picker. The button mimics a regular
+                  pill input — click to open the calendar popover, pick
+                  a day, value formats as DD/MM/YYYY. No time component
+                  is offered (DatePicker's clock toggle defaults to off
+                  and the user can't flip it through this surface). */}
+              <button
+                ref={endDateBtnRef}
+                type="button"
+                onClick={() => {
+                  setDraftEndType("on_date");
+                  setEndDateAnchor(
+                    endDateBtnRef.current?.getBoundingClientRect() ?? null,
+                  );
+                }}
+                className={`${PILL_BASE} flex w-full items-center justify-between gap-2 px-3 text-right`}
+              >
+                <span
+                  className={
+                    draftEndDate
+                      ? "font-semibold text-[var(--color-fg)]"
+                      : "text-[var(--color-fg-subtle)]"
+                  }
+                >
+                  {draftEndDate
+                    ? formatDateDisplay(draftEndDate)
+                    : "בחר תאריך"}
+                </span>
+                <CalendarPillGlyph />
+              </button>
+              {endDateAnchor && (
+                <DatePicker
+                  value={draftEndDate || null}
+                  anchorRect={endDateAnchor}
+                  // Date-only surface — the clock toggle is suppressed
+                  // so users can't accidentally attach a time to the
+                  // recurrence's end date.
+                  hideTimeToggle
+                  onChange={(iso) => {
+                    if (iso !== null) setDraftEndDate(iso);
+                  }}
+                  onClose={() => setEndDateAnchor(null)}
+                />
+              )}
+            </EndRow>
+
+            <EndRow
+              checked={draftEndType === "after_count"}
+              onSelect={() => setDraftEndType("after_count")}
+              label="אחרי"
+            >
+              {/* Single combined pill — see SpinnerNumber's "suffix"
+                  mode. Reading right-to-left:
+                    `[13] [מופעים] [↑↓]` */}
+              <SpinnerNumber
+                value={draftEndCount}
+                onChange={(n) => setDraftEndCount(n)}
+                min={1}
+                suffixLabel="מופעים"
+              />
+            </EndRow>
+          </div>
+        </div>
+
+        {/* Footer — primary "סיום" on the visual left, secondary "ביטול"
+            to its right. Reading right-to-left: ביטול → סיום. */}
+        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+          >
+            ביטול
+          </button>
+          <button
+            type="button"
+            onClick={commit}
+            className="rounded-xl bg-[#0F1115] px-5 py-2 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            סיום
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Number input with stacked up/down arrows. Two render modes:
+ *
+ *  - Without `suffixLabel`: a small two-piece control — number cell on
+ *    the right + arrow stack on its left. Used for "חזרה כל:" where
+ *    the unit dropdown sits beside the spinner separately.
+ *  - With `suffixLabel`: ONE combined pill containing, right-to-left,
+ *    `[number] [suffix label] [arrows]`. Matches the design's
+ *    "אחרי [arrows][מופעים][13]" layout. */
+function SpinnerNumber({
+  value,
+  onChange,
+  min = 1,
+  suffixLabel,
+}: {
+  value: number;
+  onChange: (n: number) => void;
+  min?: number;
+  /** When provided, the whole control renders as one combined pill
+   *  with the label inline between the number and the arrows. */
+  suffixLabel?: string;
+}) {
+  const arrowStack = (
+    <div className="flex flex-col">
+      <button
+        type="button"
+        onClick={() => onChange(value + 1)}
+        aria-label="הגדל"
+        className="grid h-4 w-5 place-items-center rounded text-[var(--color-fg-muted)] transition-colors hover:bg-white/60 hover:text-[var(--color-fg)]"
+      >
+        <SpinnerArrowGlyph direction="up" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onChange(Math.max(min, value - 1))}
+        aria-label="הקטן"
+        className="grid h-4 w-5 place-items-center rounded text-[var(--color-fg-muted)] transition-colors hover:bg-white/60 hover:text-[var(--color-fg)]"
+      >
+        <SpinnerArrowGlyph direction="down" />
+      </button>
+    </div>
+  );
+  if (suffixLabel) {
+    // Single-pill mode. DOM order: [number, suffix, arrows] so RTL flex
+    // puts the number flush at the right, the suffix label in the
+    // middle (flex-1, faded color like a unit hint), and the arrow
+    // stack at the visual left edge of the pill.
+    return (
+      <div className="flex h-11 w-full items-center gap-3 rounded-xl bg-[var(--color-bg-soft)] px-3">
+        <input
+          type="number"
+          value={value}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (Number.isFinite(n)) onChange(Math.max(min, n));
+          }}
+          min={min}
+          className="w-12 shrink-0 bg-transparent text-right text-[14px] font-semibold text-[var(--color-fg)] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:hidden [&::-webkit-outer-spin-button]:hidden"
+        />
+        <span className="min-w-0 flex-1 truncate text-right text-[13px] text-[var(--color-fg-subtle)]">
+          {suffixLabel}
+        </span>
+        {arrowStack}
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-1">
+      <input
+        type="number"
+        value={value}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          if (Number.isFinite(n)) onChange(Math.max(min, n));
+        }}
+        min={min}
+        className="h-11 w-14 rounded-xl bg-[var(--color-bg-soft)] text-center text-[14px] font-semibold text-[var(--color-fg)] outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:hidden [&::-webkit-outer-spin-button]:hidden"
+      />
+      {arrowStack}
+    </div>
+  );
+}
+
+function SpinnerArrowGlyph({ direction }: { direction: "up" | "down" }) {
+  return (
+    <svg
+      width="9"
+      height="6"
+      viewBox="0 0 12 8"
+      fill="currentColor"
+      aria-hidden="true"
+      className={direction === "down" ? "rotate-180" : ""}
+    >
+      <path d="M6 0 0 7h12L6 0Z" />
+    </svg>
+  );
+}
+
+/** One row in the "סיום" section. Layout reading right-to-left:
+ *    `[radio] [label] ............... [inline control]`
+ *
+ *  DOM order:
+ *    [0] radio  → visual right (RTL start)
+ *    [1] label  → just to its left (fixed-width cell so different
+ *                  label strings don't shift the inline control's
+ *                  start position from row to row)
+ *    [2] control (optional, flex-1) → visual left (RTL end)
+ *
+ *  The control sits ON THE SAME ROW as the radio + label so the
+ *  layout reads like a single line of options, matching the design.
+ *  Tap anywhere on the radio or label to flip the row's selection;
+ *  the control has its own click handler. */
+function EndRow({
+  checked,
+  onSelect,
+  label,
+  children,
+}: {
+  checked: boolean;
+  onSelect: () => void;
+  label: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex items-center gap-3">
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex shrink-0 items-center gap-3"
+      >
+        <span
+          aria-hidden="true"
+          className={[
+            "grid h-5 w-5 shrink-0 place-items-center rounded-full border-2 transition-colors",
+            checked
+              ? "border-[var(--color-primary)]"
+              : "border-[var(--color-border)]",
+          ].join(" ")}
+        >
+          {checked && (
+            <span className="h-2.5 w-2.5 rounded-full bg-[var(--color-primary)]" />
+          )}
+        </span>
+        {/* Fixed-width label cell keeps every row's child-control left
+            edge in the same column regardless of the label's text
+            length (e.g. "בתאריך" vs "אחרי"). */}
+        <span className="w-16 text-right text-[13px] font-medium text-[var(--color-fg)]">
+          {label}
+        </span>
+      </button>
+      {children && <div className="min-w-0 flex-1">{children}</div>}
+    </div>
+  );
+}
+
+/** Format an ISO yyyy-mm-dd as DD/MM/YYYY for the pill button label. */
+function formatDateDisplay(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso.trim());
+  if (!m) return iso;
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+/** Small calendar icon for the date pill — visual cue that the
+ *  control opens a calendar popover. */
+function CalendarPillGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="text-[var(--color-fg-muted)]"
+    >
+      <rect x="3" y="5" width="18" height="16" rx="2.5" />
+      <path d="M8 3v4M16 3v4M3 10h18" />
+    </svg>
+  );
+}
+
+function CloseGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
   );
 }
 
@@ -783,6 +1382,283 @@ function BellIcon() {
     >
       <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
       <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </svg>
+  );
+}
+
+/* -------------------------------------------------------------------------
+ * Participants chip picker
+ * -----------------------------------------------------------------------
+ * Replaces the original plain-text participants input. Each chip is either
+ * an internal contact (matched against the `contacts` prop on add) or a
+ * free-text email/name that the user typed. The picker:
+ *
+ *   - Stores its state as a `string` (comma-separated) so the existing
+ *     event payload format is unchanged.
+ *   - Splits / re-joins around `,` whenever the parent value mutates so
+ *     external resets (initial seed, "save & new" reuse, etc.) still
+ *     populate the chips correctly.
+ *   - Shows a dropdown of contact suggestions when the user types and
+ *     there are matches. Enter / clicking a row commits an entry.
+ *   - Falls back to the typed text as a free-form chip (intended for
+ *     external email addresses) if Enter is pressed without a contact
+ *     match, OR on blur if the field has content.
+ * --------------------------------------------------------------------- */
+function ParticipantsChipPicker({
+  value,
+  onChange,
+  contacts,
+  placeholder,
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  contacts: Contact[];
+  placeholder?: string;
+}) {
+  const items = React.useMemo(
+    () =>
+      value
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    [value],
+  );
+  const [query, setQuery] = React.useState("");
+  const [open, setOpen] = React.useState(false);
+  const wrapRef = React.useRef<HTMLDivElement>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
+
+  // Click-outside closes the suggestion dropdown.
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    return () => document.removeEventListener("mousedown", onPointer);
+  }, [open]);
+
+  const filtered = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [] as Contact[];
+    // Skip contacts already added (matched via either their name or
+    // their email, both of which can end up as the chip label).
+    // The filter matches ONLY name + email — company isn't searched
+    // because it leads to confusing "why did this row appear?"
+    // results (the user expects participants to be searched by their
+    // own identity, not by who they work for).
+    const taken = new Set(items.map((it) => it.toLowerCase()));
+    return contacts
+      .filter((c) => {
+        const nameKey = c.fullName.trim().toLowerCase();
+        const emailKey = c.email?.trim().toLowerCase() ?? "";
+        if (taken.has(nameKey)) return false;
+        if (emailKey && taken.has(emailKey)) return false;
+        return (
+          nameKey.includes(q) || (emailKey && emailKey.includes(q))
+        );
+      })
+      .slice(0, 8);
+  }, [query, contacts, items]);
+
+  const addItem = (label: string) => {
+    const t = label.trim();
+    if (!t) return;
+    const tLower = t.toLowerCase();
+    const itemsLower = items.map((i) => i.toLowerCase());
+    // Plain-string duplicate (same exact chip already exists).
+    if (itemsLower.includes(tLower)) {
+      setQuery("");
+      return;
+    }
+    // Cross-identifier duplicate: the same contact is already in the
+    // chip list under their OTHER identifier. e.g. `Aiden lee` is in
+    // the list and the user now types `codehealer55@gmail.com`
+    // (Aiden's email) — the email and the name resolve to the same
+    // person, so adding the email would surface a misleading second
+    // chip. We look the typed text up in the contacts list and, if it
+    // matches a contact, also forbid the case where that contact's
+    // OTHER identifier is already in the chip list.
+    const matched = contacts.find((c) => {
+      const nameKey = c.fullName.trim().toLowerCase();
+      const emailKey = c.email?.trim().toLowerCase() ?? "";
+      return nameKey === tLower || emailKey === tLower;
+    });
+    if (matched) {
+      const nameKey = matched.fullName.trim().toLowerCase();
+      const emailKey = matched.email?.trim().toLowerCase() ?? "";
+      if (
+        itemsLower.includes(nameKey) ||
+        (emailKey && itemsLower.includes(emailKey))
+      ) {
+        setQuery("");
+        return;
+      }
+    }
+    onChange([...items, t].join(", "));
+    setQuery("");
+    inputRef.current?.focus();
+  };
+
+  /** Add the typed text as an EXTERNAL participant. External entries
+   *  must be valid-looking email addresses; otherwise the input keeps
+   *  the raw text so the user can finish typing or correct typos. */
+  const tryAddExternal = (text: string) => {
+    const t = text.trim();
+    if (!t) return;
+    if (!isLikelyEmail(t)) return;
+    addItem(t);
+  };
+
+  const removeAt = (idx: number) => {
+    onChange(items.filter((_, i) => i !== idx).join(", "));
+  };
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <div
+        onClick={() => {
+          inputRef.current?.focus();
+          setOpen(true);
+        }}
+        className="flex min-h-11 w-full flex-wrap items-center gap-1.5 rounded-xl bg-[var(--color-bg-soft)] px-3 py-1.5 text-[14px] focus-within:ring-1 focus-within:ring-[var(--color-primary)]"
+      >
+        {/* People icon FIRST in DOM → visual right (RTL start). Chips
+            and the typing input flow to its visual left. */}
+        <span
+          className="shrink-0 text-[var(--color-fg-muted)]"
+          aria-hidden="true"
+        >
+          <PeopleIcon />
+        </span>
+        {items.map((it, i) => (
+          <span
+            key={`${it}-${i}`}
+            className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[12.5px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]"
+          >
+            <span className="truncate max-w-[180px]">{it}</span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                removeAt(i);
+              }}
+              aria-label="הסר משתתף"
+              className="grid h-4 w-4 place-items-center rounded-full text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <ChipCloseGlyph />
+            </button>
+          </span>
+        ))}
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              // Internal-contact match → commit the contact's NAME so
+              // the chip reads as a person, not an inbox.
+              // No match → only commit if the typed text looks like
+              // an email (external participant). Anything else stays
+              // in the input so the user can correct it.
+              if (filtered.length > 0) {
+                addItem(filtered[0].fullName.trim());
+              } else {
+                tryAddExternal(query);
+              }
+            } else if (e.key === "Backspace" && !query && items.length > 0) {
+              removeAt(items.length - 1);
+            }
+          }}
+          onBlur={() => {
+            // Blur-commit only when the typed text looks like an
+            // email. Random partial text isn't auto-converted into a
+            // chip — that was leading to "sdf" turning into a chip
+            // when the user actually meant to click a dropdown row.
+            tryAddExternal(query);
+          }}
+          placeholder={items.length === 0 ? placeholder : ""}
+          className="min-w-[120px] flex-1 bg-transparent text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)]"
+        />
+      </div>
+      {open && filtered.length > 0 && (
+        <div className="absolute inset-x-0 top-full z-30 mt-1 max-h-[220px] overflow-y-auto rounded-xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)]">
+          {filtered.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              // `onMouseDown` (with preventDefault) fires BEFORE the
+              // input's `onBlur`, which is the only way to stop the
+              // blur handler from grabbing the raw query as an
+              // external chip when the user actually meant to pick
+              // this contact. We commit the chip as the contact's
+              // FULL NAME so internal contacts read as names — emails
+              // are only used for external participants.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setQuery("");
+                addItem(c.fullName.trim());
+                inputRef.current?.focus();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-right text-[13px] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#9DD9B8] text-[10px] font-bold text-white">
+                {participantInitials(c.fullName)}
+              </span>
+              <span className="min-w-0 flex-1 text-right">
+                <span className="block truncate font-semibold text-[var(--color-fg)]">
+                  {c.fullName}
+                </span>
+                {c.email && (
+                  <span
+                    dir="ltr"
+                    className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                  >
+                    {c.email}
+                  </span>
+                )}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Loose email shape check — `local@domain.tld`. Intentionally lenient
+ *  (no full RFC compliance) so plus-tagged, sub-domain, and Hebrew TLD
+ *  addresses all pass. Used to gate when free-text input gets
+ *  converted into a chip. */
+function isLikelyEmail(text: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text.trim());
+}
+
+function participantInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return parts[0][0] + parts[1][0];
+  return name.trim().slice(0, 2) || "?";
+}
+
+function ChipCloseGlyph() {
+  return (
+    <svg
+      width="9"
+      height="9"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 6 6 18M6 6l12 12" />
     </svg>
   );
 }

@@ -69,7 +69,9 @@ const USER_COLUMN_TYPES: Record<UserColKey, FilterColumnType> = {
   permissions: "text",
   lastLoginAt: "date",
   status: "dropdown",
+  emailVerified: "dropdown",
   createdAt: "date",
+  removedAt: "date",
 };
 
 const userColumnType = (key: string): FilterColumnType =>
@@ -85,7 +87,9 @@ const DEFAULT_COL_WIDTH: Record<UserColKey, number> = {
   permissions: 260,
   lastLoginAt: 180,
   status: 160,
+  emailVerified: 140,
   createdAt: 160,
+  removedAt: 160,
 };
 const FALLBACK_COL_WIDTH = 180;
 const MIN_COL_WIDTH = 80;
@@ -964,6 +968,11 @@ export function UsersView({
       >
         <table
           ref={tableRef}
+          // See TasksView for full rationale: opting the table out of
+          // browser auto-translation prevents the React `removeChild`
+          // error caused by translate-inserted <font> wrappers around
+          // text nodes when rows re-render.
+          translate="no"
           className={[
             "cv-grid border-collapse text-right",
             // `cv-grid--wrap` is the shared class that flips cell
@@ -1469,10 +1478,31 @@ function renderCell(
           onChange={actions.onSetStatus}
         />
       );
+    case "emailVerified":
+      // Spec 11.3 — Verified / Unverified chip in the grid.
+      return m.emailVerified ? (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D1FADF] px-2.5 py-1 text-[12px] font-semibold text-[#027A48]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#12B76A]" />
+          מאומת
+        </span>
+      ) : (
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[12px] font-semibold text-[#92400E]">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+          לא מאומת
+        </span>
+      );
     case "createdAt":
       return (
         <span className="text-[13px] text-[var(--color-fg-muted)]">
           {fmtDate(m.createdAt)}
+        </span>
+      );
+    case "removedAt":
+      // Spec 11.4 — show "—" while still active, formatted date once
+      // the user has been deactivated/soft-deleted.
+      return (
+        <span className="text-[13px] text-[var(--color-fg-muted)]">
+          {m.removedAt ? fmtDate(m.removedAt) : "—"}
         </span>
       );
   }
@@ -1695,84 +1725,46 @@ function StatusPill({
   );
 }
 
-/** Circled glyph at the RTL start of the status pill — switches per
- *  state so the user can recognise the status at a glance even before
- *  reading the label. Stroke uses currentColor so each variant inherits
- *  its pill's foreground tone (dark green for active, deep purple for
- *  on_hold, etc.). */
+/** Spec 11.1 — status is binary now (active / inactive). The legacy
+ *  `on_hold` / `pending` / `suspended` cases are gone; any value that
+ *  isn't `active` projects onto the inactive glyph in the type
+ *  layer's `normalizeStatus`. */
 function StatusIcon({ status }: { status: TeamMemberStatus }) {
-  switch (status) {
-    case "active":
-      // Circle with checkmark — "alive and working".
-      return (
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <path d="m8.5 12.5 2.5 2.5 4.5-5.5" />
-        </svg>
-      );
-    case "on_hold":
-      // Circle with two vertical bars — universal "pause" symbol.
-      return (
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <path d="M10 8.5v7M14 8.5v7" />
-        </svg>
-      );
-    case "pending":
-      // Circle with clock hands — "waiting to start".
-      return (
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 7.5V12l3 2" />
-        </svg>
-      );
-    case "suspended":
-      // Circle with an X — "blocked / disabled".
-      return (
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="9" />
-          <path d="m9 9 6 6M15 9l-6 6" />
-        </svg>
-      );
+  if (status === "active") {
+    // Circle with checkmark — "alive and working".
+    return (
+      <svg
+        width="12"
+        height="12"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <path d="m8.5 12.5 2.5 2.5 4.5-5.5" />
+      </svg>
+    );
   }
+  // Inactive — circle with horizontal bar, reads as "off".
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8 12h8" />
+    </svg>
+  );
 }
 
 export function Avatar({

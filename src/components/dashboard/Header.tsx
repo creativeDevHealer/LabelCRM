@@ -11,130 +11,22 @@ import {
   UsersIcon,
   XIcon,
 } from "@/components/icons";
-
-type NotificationType =
-  | "lead"
-  | "task-urgent"
-  | "meeting"
-  | "quote"
-  | "task-complete";
-
-type AppNotification = {
-  id: string;
-  type: NotificationType;
-  title: string;
-  description: string;
-  timestamp: string;
-  unread: boolean;
-  /** Render timestamp in the urgent red color (overdue tasks, etc.). */
-  timestampUrgent?: boolean;
-};
-
-const SAMPLE_NOTIFICATIONS: AppNotification[] = [
-  {
-    id: "1",
-    type: "lead",
-    title: "ליד חדש התקבל",
-    description: 'התקבל ליד חדש "אורן זרוג" מקמפיין פייסבוק...',
-    timestamp: "לפני 5 דקות",
-    unread: true,
-  },
-  {
-    id: "2",
-    type: "task-urgent",
-    title: "משימה פגת תוקף",
-    description: "יש לך משימה דחופה לטיפול שלא בוצעה אתמול.",
-    timestamp: "לפני שעה",
-    unread: true,
-    timestampUrgent: true,
-  },
-  {
-    id: "3",
-    type: "meeting",
-    title: "פגישה בעוד חצי שעה",
-    description: "פגישת זום עם חברת רוביקס מערכות תחל בקרוב.",
-    timestamp: "היום, 14:00",
-    unread: false,
-  },
-  {
-    id: "4",
-    type: "quote",
-    title: "הצעת מחיר אושרה",
-    description: 'הלקוח "כהן ובניו בע״מ" אישר את הצעת המחיר...',
-    timestamp: "אתמול, 11:00",
-    unread: false,
-  },
-  {
-    id: "5",
-    type: "task-complete",
-    title: "משימה הושלמה",
-    description: 'המשימה "איסוף" ...',
-    timestamp: "אתמול, 09:30",
-    unread: false,
-  },
-];
-
-const TYPE_VISUAL: Record<
-  NotificationType,
-  { bg: string; fg: string; icon: React.ReactNode }
-> = {
-  lead: {
-    bg: "#DBE6FF",
-    fg: "#3B82F6",
-    icon: <UsersIcon size={18} />,
-  },
-  "task-urgent": {
-    bg: "#FFE9D6",
-    fg: "#F97316",
-    icon: (
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <circle cx="12" cy="12" r="10" />
-        <line x1="12" y1="8" x2="12" y2="12" />
-        <line x1="12" y1="16" x2="12.01" y2="16" />
-      </svg>
-    ),
-  },
-  meeting: {
-    bg: "#E5F4D1",
-    fg: "#7CB342",
-    icon: <CalendarIcon size={18} />,
-  },
-  quote: {
-    bg: "#E0E0FF",
-    fg: "#6366F1",
-    icon: (
-      <span className="text-[15px] font-bold leading-none">₪</span>
-    ),
-  },
-  "task-complete": {
-    bg: "#F0E0FF",
-    fg: "#A855F7",
-    icon: <CheckSquareIcon size={18} />,
-  },
-};
+import { NotificationCenter } from "@/components/dashboard/NotificationCenter";
+import {
+  countUnreadNotificationsAction,
+} from "@/app/dashboard/notifications/actions";
+import { useNotificationStream } from "@/lib/use-notification-stream";
 
 type HeaderProps = {
   fullName: string;
   role?: string;
   avatarUrl?: string | null;
-  hasNotification?: boolean;
 };
 
 export function Header({
   fullName,
   role = "מנהל מערכת",
   avatarUrl,
-  hasNotification = true,
 }: HeaderProps) {
   // ⌘ on macOS, Ctrl on everything else. Rendered client-side so it stays in
   // sync with the user's device.
@@ -173,8 +65,11 @@ export function Header({
         </div>
       </label>
 
-      {/* Notification bell — opens a dropdown panel on click. */}
-      <NotificationMenu hasNotification={hasNotification} />
+      {/* Spec 14 — bell now opens the full Notification Center
+          slide-in panel (Unread / Read / All tabs). The dropdown
+          chrome is gone; the bell is just a launcher with a live
+          unread-count badge. */}
+      <NotificationLauncher />
 
       {/* Divider between notification and profile. */}
       <span
@@ -192,49 +87,78 @@ export function Header({
   );
 }
 
-function NotificationMenu({ hasNotification }: { hasNotification: boolean }) {
+/**
+ * Spec 14 — bell launcher. Renders the bell icon with a live
+ * unread-count badge fetched from the DB (not the old hard-coded
+ * sample data) and opens the full NotificationCenter slide-in panel
+ * on click. The center handles its own list, tabs, and actions.
+ *
+ * Badge refresh: we re-fetch the count on mount, on `window.focus`
+ * (so opening the tab after working elsewhere updates the badge),
+ * and every time the center closes (so dismissals reflect on the
+ * bell immediately).
+ */
+function NotificationLauncher() {
   const [open, setOpen] = React.useState(false);
-  const [notifications, setNotifications] =
-    React.useState<AppNotification[]>(SAMPLE_NOTIFICATIONS);
-  const wrapperRef = React.useRef<HTMLDivElement>(null);
+  const [unreadCount, setUnreadCount] = React.useState(0);
 
-  const unreadCount = notifications.filter((n) => n.unread).length;
-  const hasItems = notifications.length > 0;
-
-  const markAllAsRead = () => {
-    setNotifications((prev) => prev.map((n) => ({ ...n, unread: false })));
-  };
+  const refresh = React.useCallback(async () => {
+    try {
+      const c = await countUnreadNotificationsAction();
+      setUnreadCount(c);
+    } catch {
+      /* leave stale count rather than crashing the header */
+    }
+  }, []);
 
   React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      if (
-        wrapperRef.current &&
-        !wrapperRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
+    void refresh();
+    const onFocus = () => {
+      void refresh();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refresh]);
+
+  // Spec 14 follow-up — Supabase Realtime push. Always subscribed
+  // while the launcher is mounted (i.e. user is signed in) so the
+  // badge bumps the moment an event source fires `createNotification`.
+  // We optimistically nudge the count instead of re-querying so the
+  // user sees the change with zero latency.
+  useNotificationStream(
+    true,
+    React.useCallback((evt) => {
+      if (evt.kind === "insert") {
+        if (!evt.notification.readAt) setUnreadCount((c) => c + 1);
+      } else if (evt.kind === "update") {
+        // A row flipped read/unread; safer to re-query than to
+        // diff old vs new state we don't have here.
+        void refresh();
+      } else if (evt.kind === "delete") {
+        // Could have been read or unread; safest to re-query.
+        void refresh();
       }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+    }, [refresh]),
+  );
+
+  const handleClose = () => {
+    setOpen(false);
+    // Re-sync the badge once the center has potentially marked
+    // things read / cleared the inbox.
+    void refresh();
+  };
 
   return (
-    <div ref={wrapperRef} className="relative">
+    // The wrapper is `relative` so the dropdown inside
+    // `NotificationCenter` can anchor itself via `absolute top-full`.
+    <div className="relative">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-label="התראות"
         aria-haspopup="dialog"
         aria-expanded={open}
-        className="relative grid h-10 w-10 shrink-0 place-items-center rounded-full transition-colors hover:bg-[var(--color-bg-soft)]"
+        className="grid h-10 w-10 shrink-0 place-items-center rounded-full transition-colors hover:bg-[var(--color-bg-soft)]"
       >
         <img
           src="/assets/header-icons/notification.svg"
@@ -244,137 +168,16 @@ function NotificationMenu({ hasNotification }: { hasNotification: boolean }) {
           className="select-none"
           draggable={false}
         />
-        {hasNotification && unreadCount > 0 && (
+        {unreadCount > 0 && (
           <span
-            aria-hidden="true"
-            className="absolute left-2 top-2 h-2 w-2 rounded-full bg-[var(--color-error)] ring-2 ring-white"
-          />
+            aria-label={`${unreadCount} התראות חדשות`}
+            className="pointer-events-none absolute left-1 top-1 inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[var(--color-error)] px-1 text-[10px] font-bold text-white ring-2 ring-white"
+          >
+            {unreadCount > 99 ? "99+" : unreadCount}
+          </span>
         )}
       </button>
-
-      {open && (
-        <div
-          role="dialog"
-          aria-label="התראות"
-          className="dialog-anim-card absolute left-0 top-full z-50 mt-3 w-[360px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)]"
-        >
-          {/* Header: title (with unread count when there are unreads) on the
-              right; "mark all as read" on the left. */}
-          <div className="flex items-center justify-between px-5 py-4">
-            <h3 className="text-[16px] font-bold text-[var(--color-fg)]">
-              התראות
-              {unreadCount > 0 && (
-                <span className="text-[var(--color-primary-strong)]">
-                  {" "}
-                  ({unreadCount} חדשות)
-                </span>
-              )}
-            </h3>
-            <button
-              type="button"
-              onClick={markAllAsRead}
-              className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--color-primary-strong)] hover:underline"
-            >
-              <span>סמן הכל כנקרא</span>
-              <CheckIcon size={14} />
-            </button>
-          </div>
-
-          {hasItems ? (
-            // Populated state: list of notifications + settings footer band.
-            <>
-              <div className="h-px bg-[var(--color-border-soft)]" />
-              <ul className="scrollbar-modern max-h-[440px] overflow-y-auto">
-                {notifications.map((n, idx) => (
-                  <li
-                    key={n.id}
-                    className={
-                      idx > 0 ? "border-t border-[var(--color-border-soft)]" : ""
-                    }
-                  >
-                    <NotificationItem notification={n} />
-                  </li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                className="block w-full border-t border-[var(--color-border-soft)] px-5 py-3 text-center text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                הצג את כל ההתראות בהגדרות
-              </button>
-            </>
-          ) : (
-            // Empty state: settings band above the bell illustration.
-            <>
-              <button
-                type="button"
-                className="block w-full border-y border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 px-5 py-3 text-center text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                הצג את כל ההתראות בהגדרות
-              </button>
-              <div className="flex min-h-[440px] flex-col items-center justify-center px-5 py-10">
-                <img
-                  src="/assets/header-icons/no-notification.svg"
-                  alt=""
-                  width={160}
-                  height={160}
-                  className="select-none"
-                  draggable={false}
-                />
-                <p className="mt-4 text-[14px] text-[var(--color-fg-muted)]">
-                  אין לך התראות עדיין :)
-                </p>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function NotificationItem({ notification }: { notification: AppNotification }) {
-  const visual = TYPE_VISUAL[notification.type];
-  return (
-    <div className="relative flex items-start gap-3 px-5 py-4">
-      {/* Type icon — colored circular swatch on the right (RTL start). */}
-      <span
-        aria-hidden="true"
-        className="grid h-10 w-10 shrink-0 place-items-center rounded-full"
-        style={{ backgroundColor: visual.bg, color: visual.fg }}
-      >
-        {visual.icon}
-      </span>
-
-      {/* Body — title, description, timestamp. */}
-      <div className="min-w-0 flex-1">
-        <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
-          {notification.title}
-        </h4>
-        <p className="mt-1 text-[13px] leading-snug text-[var(--color-fg-muted)]">
-          {notification.description}
-        </p>
-        <p
-          className={[
-            "mt-1.5 text-[12px]",
-            notification.timestampUrgent
-              ? "font-medium text-[#FF2056]"
-              : "text-[var(--color-fg-subtle)]",
-          ].join(" ")}
-        >
-          {notification.timestamp}
-        </p>
-      </div>
-
-      {/* Unread indicator — small vertical pill on the FAR RIGHT (RTL start)
-          of the row, sized to 80% of the row height. */}
-      {notification.unread && (
-        <span
-          aria-hidden="true"
-          className="absolute right-2 top-1/2 h-[70%] w-1 -translate-y-1/2 rounded-full"
-          style={{ backgroundColor: visual.fg }}
-        />
-      )}
+      <NotificationCenter open={open} onClose={handleClose} />
     </div>
   );
 }

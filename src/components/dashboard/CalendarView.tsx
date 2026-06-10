@@ -25,6 +25,7 @@ import {
   deleteCalendarAction,
   deleteCalendarEventAction,
   updateCalendarAction,
+  updateCalendarEventAction,
 } from "@/app/dashboard/calendar/actions";
 import { createTaskAction } from "@/app/dashboard/tasks/actions";
 import {
@@ -32,15 +33,21 @@ import {
   type NewEventTaskInput,
 } from "@/components/dashboard/NewEventDialog";
 import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
+import type { Contact } from "@/lib/db/contact-types";
 
 const VIEW_STORAGE_KEY = "labelcrm-calendar-view";
 
 export function CalendarView({
   initialCalendars = [],
   initialEvents = [],
+  contacts = [],
 }: {
   initialCalendars?: Calendar[];
   initialEvents?: CalendarEvent[];
+  /** Internal contacts used by the new-event dialog's participants
+   *  picker to suggest existing people in addition to accepting plain
+   *  email addresses. Loaded by the calendar page. */
+  contacts?: Contact[];
 }) {
   const [calendars, setCalendars] =
     React.useState<Calendar[]>(initialCalendars);
@@ -53,6 +60,13 @@ export function CalendarView({
     start: Date;
     allDay?: boolean;
   } | null>(null);
+  // Spec 6.3 — edit mode for an existing event. When set, the same
+  // NewEventDialog opens pre-filled from this event's values and
+  // routes its save through `updateCalendarEventAction` instead of
+  // create. Cleared on close.
+  const [editingEvent, setEditingEvent] = React.useState<CalendarEvent | null>(
+    null,
+  );
   // Pre-filled "linked entity" name for the new-event dialog. Set when
   // arriving from a Contact drawer's "Schedule Meeting" quick action via
   // `?new=1&linkedContactName=<name>`.
@@ -207,6 +221,22 @@ export function CalendarView({
     recurrence: RecurrencePreset;
     availability: EventAvailability;
   }): Promise<{ error?: string } | void> => {
+    // Spec 6.3 — same dialog handles edit too. When `editingEvent` is
+    // set, route the save through update instead of create.
+    if (editingEvent) {
+      const res = await updateCalendarEventAction(editingEvent.id, input);
+      if (res.error || !res.data) {
+        return { error: res.error ?? "עדכון הפגישה נכשל" };
+      }
+      setEvents((p) => p.map((e) => (e.id === res.data!.id ? res.data! : e)));
+      setNewEventOpen(false);
+      setNewEventSeed(null);
+      setEditingEvent(null);
+      // Refresh the quick view with the updated values so the user sees
+      // their edit immediately on the right-hand panel.
+      setOpenEvent(res.data!);
+      return;
+    }
     const res = await createCalendarEventAction(input);
     if (res.error || !res.data) {
       return { error: res.error ?? "יצירת האירוע נכשלה" };
@@ -516,6 +546,13 @@ export function CalendarView({
               }
               onClose={() => setOpenEvent(null)}
               onDelete={() => handleDeleteEvent(openEvent.id)}
+              onEdit={() => {
+                // Spec 6.3 — open the same NewEventDialog in edit
+                // mode, pre-filled from the currently-open event.
+                setEditingEvent(openEvent);
+                setNewEventSeed({ start: new Date(openEvent.startsAt) });
+                setNewEventOpen(true);
+              }}
             />
           )}
         </div>
@@ -525,14 +562,38 @@ export function CalendarView({
       {newEventOpen && newEventSeed && calendars.length > 0 && (
         <NewEventDialog
           calendars={calendars}
+          contacts={contacts}
           initial={{ start: newEventSeed.start }}
           initialLinkedEntity={newEventLinkedName}
+          // Spec 6.3 — edit-mode props. Both fall back to undefined in
+          // create mode so the dialog behaves identically to before.
+          editingEventId={editingEvent?.id}
+          initialValues={
+            editingEvent
+              ? {
+                  title: editingEvent.title,
+                  description: editingEvent.description,
+                  location: editingEvent.location,
+                  linkedEntity: editingEvent.linkedEntity,
+                  calendarId: editingEvent.calendarId,
+                  startsAt: editingEvent.startsAt,
+                  endsAt: editingEvent.endsAt,
+                  allDay: editingEvent.allDay,
+                  reminderMinutes: editingEvent.reminderMinutes,
+                  recurrence: editingEvent.recurrence,
+                  availability: editingEvent.availability,
+                }
+              : undefined
+          }
           onClose={() => {
             setNewEventOpen(false);
             setNewEventSeed(null);
             setNewEventLinkedName("");
+            setEditingEvent(null);
           }}
           onSave={handleCreateEvent}
+          // Task toggle is suppressed in edit mode by the dialog
+          // itself (see `!isEdit` check), so this stays safe.
           onSaveTask={handleCreateTaskFromDialog}
         />
       )}
@@ -704,24 +765,30 @@ function MonthGrid({
               </span>
               <span className="mt-1 flex flex-col gap-0.5">
                 {dayEvents.map((e) => (
+                  // Chip stays as the click target. A small arrow-out
+                  // glyph at the visual left telegraphs "click to open"
+                  // even though clicking the chip already does that.
                   <span
                     key={e.id}
                     onClick={(ev) => {
                       ev.stopPropagation();
                       onPickEvent(e);
                     }}
-                    className="line-clamp-1 cursor-pointer rounded-md px-1.5 py-0.5 text-right text-[11px] font-medium"
+                    className="group/event flex cursor-pointer items-center justify-between gap-1 rounded-md px-1.5 py-0.5 text-right text-[11px] font-medium"
                     style={{
                       backgroundColor: calColor(e.calendarId) + "33",
                       color: "#0F1115",
                     }}
                   >
-                    {eventTimeLabel(e) && (
-                      <span className="me-1 font-bold">
-                        {eventTimeLabel(e)}
-                      </span>
-                    )}
-                    {e.title || "ללא כותרת"}
+                    <span className="line-clamp-1 min-w-0">
+                      {eventTimeLabel(e) && (
+                        <span className="me-1 font-bold">
+                          {eventTimeLabel(e)}
+                        </span>
+                      )}
+                      {e.title || "ללא כותרת"}
+                    </span>
+                    <EventOpenGlyph />
                   </span>
                 ))}
                 {overflow > 0 && (
@@ -1228,15 +1295,37 @@ function EventQuickView({
 
   const s = new Date(event.startsAt);
   const en = new Date(event.endsAt);
-  const fmt = (d: Date) =>
+  const fmtTime = (d: Date) =>
     `${String(d.getHours()).padStart(2, "0")}:${String(
       d.getMinutes(),
     ).padStart(2, "0")}`;
+  const fmtDateOnly = (d: Date) =>
+    `${String(d.getDate()).padStart(2, "0")}/${String(
+      d.getMonth() + 1,
+    ).padStart(2, "0")}/${d.getFullYear()}`;
+  const dateLabel = fmtDateOnly(s);
   const timeLabel = event.allDay
     ? "כל היום"
-    : `${fmt(s)} - ${fmt(en)}`;
+    : `${fmtTime(s)} - ${fmtTime(en)}`;
   const isVideoLink =
     !!event.location && /^https?:\/\//i.test(event.location);
+  // Spec 6.3 — show a Meeting Type chip derived from the location
+  // field. A URL → online; non-URL location → in-person; otherwise
+  // "פגישה" (generic meeting).
+  const meetingType = event.allDay
+    ? "אירוע יום"
+    : isVideoLink
+      ? "פגישה אונליין"
+      : event.location
+        ? "פגישה פיזית"
+        : "פגישה";
+  // Participants — surfaced from `linkedEntity` (the current data
+  // model carries the linked-contact name there). When we add a
+  // dedicated `participants` column at the DB layer this row picks up
+  // the new field automatically.
+  const participantsList = event.linkedEntity
+    ? event.linkedEntity.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
+    : [];
 
   return (
     // Direct flex child of the grid+panel row. Default `align-items: stretch`
@@ -1274,12 +1363,20 @@ function EventQuickView({
           </button>
         </div>
 
-        {/* Identity — title, time, calendar chip. All right-aligned. */}
+        {/* Identity — title, date, time, calendar chip. Date and
+            time render as separate lines per spec 6.3 so the user
+            can scan both at a glance. */}
         <div className="mt-6 text-right">
           <h2 className="text-[24px] font-bold leading-tight text-[var(--color-fg)]">
             {event.title || "ללא כותרת"}
           </h2>
-          <p className="mt-2 text-[16px] text-[var(--color-fg)]">{timeLabel}</p>
+          <p
+            dir="ltr"
+            className="mt-2 text-right text-[14px] font-semibold text-[var(--color-fg-muted)]"
+          >
+            {dateLabel}
+          </p>
+          <p className="mt-1 text-[16px] text-[var(--color-fg)]">{timeLabel}</p>
           {calendar && (
             <div className="mt-2 flex items-center justify-start gap-2 text-[13px] text-[var(--color-fg-muted)]">
               <span>
@@ -1294,6 +1391,74 @@ function EventQuickView({
             </div>
           )}
         </div>
+
+        {/* Meeting Type — spec 6.3. Derived from the event's
+            availability/location/all-day shape until we add a
+            dedicated meetingType column. */}
+        <InfoRow
+          icon={
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+              <path d="m7.5 4.21 4.5 2.6 4.5-2.6M3.27 6.96 12 12.01l8.73-5.05M12 22.08V12" />
+            </svg>
+          }
+          label="סוג פגישה"
+          value={
+            <span className="font-medium text-[var(--color-fg)]">
+              {meetingType}
+            </span>
+          }
+        />
+
+        {/* Participants — spec 6.3. Shows each linked person as its
+            own pill so multi-attendee meetings read cleanly. */}
+        {participantsList.length > 0 && (
+          <InfoRow
+            icon={
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+            }
+            label="משתתפים"
+            value={
+              <span className="flex flex-wrap items-center justify-start gap-1.5">
+                {participantsList.map((p) => (
+                  <span
+                    key={p}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-bg-soft)] px-2.5 py-0.5 text-[12.5px] font-medium text-[var(--color-fg)]"
+                  >
+                    <span className="grid h-5 w-5 place-items-center rounded-full bg-[#9DD9B8] text-[10px] font-bold text-white">
+                      {p.trim().charAt(0).toUpperCase()}
+                    </span>
+                    {p}
+                  </span>
+                ))}
+              </span>
+            }
+          />
+        )}
 
         {/* Description callout. */}
         {event.description && (
@@ -1329,23 +1494,9 @@ function EventQuickView({
           />
         )}
 
-        {/* Linked-entity row. */}
-        {event.linkedEntity && (
-          <InfoRow
-            icon={
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="18" rx="2" />
-                <path d="M16 2v4M8 2v4M3 10h18" />
-              </svg>
-            }
-            label="לקוח משויך"
-            value={
-              <span className="font-bold text-[var(--color-fg)]">
-                {event.linkedEntity}
-              </span>
-            }
-          />
-        )}
+        {/* The legacy "לקוח משויך" (Associated customer) row was removed —
+            it duplicated the new Participants row above (both read from
+            `linkedEntity`). */}
 
         {/* AI insights — static placeholder until the AI integration ships;
             the design treats it as part of the resting state of the panel.
@@ -1361,11 +1512,15 @@ function EventQuickView({
           </p>
         </div>
 
-        {/* Actions — black AI button (chat icon on RTL end via source order
-            [text, icon]) + outlined edit-details button. */}
+        {/* Spec 6.4 — AI button stays as a visible placeholder pending
+            Whisper integration. `disabled` so the no-op click doesn't
+            confuse the user; tooltip explains it'll light up later. */}
         <button
           type="button"
-          className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--color-fg)] text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+          disabled
+          title="זמינות עתידית — אינטגרציית Whisper לסיכומי פגישה"
+          aria-label="זמינות עתידית — אינטגרציית Whisper"
+          className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--color-fg)] text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <span>דבר עם AI על הפגישה</span>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1434,6 +1589,28 @@ function PlusGlyph() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
   );
 }
+/** Tiny arrow-out hint at the end of each calendar event chip. Always
+ *  visible — same intent as the OpenItemIndicator on tabular rows, just
+ *  scaled down so it fits inside the day-cell chip. */
+function EventOpenGlyph() {
+  return (
+    <svg
+      width="9"
+      height="9"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0 opacity-60 group-hover/event:opacity-100"
+    >
+      <path d="M14 3h7v7M21 3l-9 9" />
+    </svg>
+  );
+}
+
 function DotsVerticalGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">

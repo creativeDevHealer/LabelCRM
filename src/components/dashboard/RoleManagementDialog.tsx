@@ -49,6 +49,12 @@ export function RoleManagementDialog({
   // Track unsaved edits so the Save button can dim until the user actually
   // changed something.
   const [dirty, setDirty] = React.useState(false);
+  // Spec 12 — delete-role confirmation gate. The role pending delete
+  // is kept in state; the actual `deleteRoleAction` only fires after
+  // the user confirms in the dialog. `null` = no confirm open.
+  const [pendingDelete, setPendingDelete] = React.useState<TeamRole | null>(
+    null,
+  );
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -229,7 +235,7 @@ export function RoleManagementDialog({
                     {!r.isSystem && (
                       <button
                         type="button"
-                        onClick={() => void removeRole(r.id)}
+                        onClick={() => setPendingDelete(r)}
                         aria-label="מחק תפקיד"
                         className={[
                           "grid h-6 w-6 shrink-0 place-items-center rounded-full transition-colors",
@@ -384,6 +390,78 @@ export function RoleManagementDialog({
           </section>
         </div>
       </div>
+      {/* Spec 12 — confirmation dialog before any role delete. Sits
+          on top of the role-management dialog via a higher z-index so
+          the underlying list stays visible behind. */}
+      {pendingDelete && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPendingDelete(null);
+          }}
+          className="dialog-anim-backdrop fixed inset-0 z-[90] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+        >
+          <div
+            dir="rtl"
+            onClick={(e) => e.stopPropagation()}
+            className="dialog-anim-card w-full max-w-[440px] rounded-2xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+          >
+            <div className="mb-4 flex items-center gap-3">
+              <span className="grid h-10 w-10 place-items-center rounded-full bg-[#FFE0E2] text-[#FF2056]">
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+                  <line x1="12" y1="9" x2="12" y2="13" />
+                  <line x1="12" y1="17" x2="12.01" y2="17" />
+                </svg>
+              </span>
+              <h3 className="text-[18px] font-bold text-[var(--color-fg)]">
+                מחיקת תפקיד
+              </h3>
+            </div>
+            <p className="mb-2 text-[14px] text-[var(--color-fg)]">
+              האם למחוק את התפקיד{" "}
+              <span className="font-bold">{pendingDelete.name}</span>?
+            </p>
+            <p className="mb-5 text-[12.5px] text-[var(--color-fg-muted)]">
+              משתמשים המוקצים לתפקיד זה יעברו לללא תפקיד.
+              הפעולה אינה הפיכה.
+            </p>
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPendingDelete(null)}
+                disabled={saving}
+                className="h-10 rounded-xl border border-[var(--color-border)] bg-white px-4 text-[13.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+              >
+                ביטול
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const id = pendingDelete.id;
+                  setPendingDelete(null);
+                  await removeRole(id);
+                }}
+                disabled={saving}
+                className="h-10 rounded-xl bg-[#FF2056] px-4 text-[13.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {saving ? "מוחק…" : "מחק תפקיד"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

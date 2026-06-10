@@ -77,6 +77,7 @@ import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import {
   addConditionToGroup,
@@ -110,6 +111,10 @@ import {
 } from "@/lib/task-mentions";
 import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
 import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
+import { AssigneePicker } from "@/components/dashboard/AssigneePicker";
+import { LinkedContactPicker } from "@/components/dashboard/LinkedContactPicker";
+import { listActiveTeamMembersAction } from "@/app/dashboard/users/actions";
+import type { TeamMember } from "@/lib/db/team-types";
 import {
   DrawerResizeHandle,
   useDrawerResize,
@@ -211,7 +216,12 @@ function isCustomFieldDef(v: unknown): v is CustomFieldDef {
   );
 }
 
-function loadTaskCustomFields(): CustomFieldDef[] {
+// Exported so other modules (currently the contact drawer's "New
+// Task" quick action) can populate `TaskFormDialog.customFields`
+// with the same set the Tasks Board uses — user-defined task fields
+// are stored client-side in localStorage and intended to be shared
+// across every surface that creates tasks.
+export function loadTaskCustomFields(): CustomFieldDef[] {
   if (typeof window === "undefined") return [];
   try {
     const raw = window.localStorage.getItem(CUSTOM_FIELDS_STORAGE_KEY);
@@ -380,6 +390,27 @@ export function TasksView({
   const [emptyRows, setEmptyRows] = React.useState(INITIAL_EMPTY_ROWS);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const tableRef = React.useRef<HTMLTableElement>(null);
+
+  // Active system users — drives the assignee picker in the table
+  // (and is forwarded to the task drawer's inline assignee popover).
+  // Loaded once on mount; refreshed on focus so role/status changes
+  // in another tab show up without a hard reload.
+  const [activeMembers, setActiveMembers] = React.useState<TeamMember[]>([]);
+  React.useEffect(() => {
+    let live = true;
+    const load = () => {
+      void listActiveTeamMembersAction().then((m) => {
+        if (live) setActiveMembers(m);
+      });
+    };
+    load();
+    const onFocus = () => load();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      live = false;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, []);
 
   // Resizable / wrappable columns.
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
@@ -1575,6 +1606,15 @@ export function TasksView({
       >
         <table
           ref={tableRef}
+          // `translate="no"` opts the data table out of browser auto-
+          // translation. Chrome/Edge translate wraps text nodes in
+          // <font> tags after render, and when React then unmounts /
+          // re-orders rows (sort, filter, group, selection toggle,
+          // pagination) the DOM no longer matches what React rendered —
+          // resulting in "removeChild: node is not a child of this node".
+          // User-facing values are still displayed in their original
+          // text; only auto-translate is disabled inside the grid.
+          translate="no"
           className={[
             "cv-grid border-collapse text-right",
             wrapText ? "cv-grid--wrap" : "",
@@ -1689,6 +1729,7 @@ export function TasksView({
                         contact={c}
                         customFields={customFields}
                         linkableContacts={linkableContacts}
+                        activeMembers={activeMembers}
                         selectionMode={selectionMode}
                         editing={
                           editingCell?.id === c.id && editingCell?.col === col.key
@@ -1697,6 +1738,34 @@ export function TasksView({
                         onPriorityChange={(p) =>
                           editContact(c.id, { priority: p }, { silent: true })
                         }
+                        onAssigneeChange={(name) =>
+                          editContact(c.id, { assignee: name }, { silent: true })
+                        }
+                        onLinkedEntityChange={(contact) => {
+                          if (!contact) {
+                            editContact(
+                              c.id,
+                              {
+                                linkedContactId: null,
+                                linkedEntity: "",
+                                linkedEntityType: "",
+                              },
+                              { silent: true },
+                            );
+                            return;
+                          }
+                          editContact(
+                            c.id,
+                            {
+                              linkedContactId: contact.id,
+                              linkedEntity: contact.company
+                                ? `${contact.fullName} • ${contact.company}`
+                                : contact.fullName,
+                              linkedEntityType: "contact",
+                            },
+                            { silent: true },
+                          );
+                        }}
                         onOpenDrawer={() => setOpenContact(c)}
                         onEditStart={() => cellEdit.start(c, col.key)}
                         onEditCommit={(raw) => cellEdit.commit(c, col.key, raw)}
@@ -1977,7 +2046,7 @@ export function TasksView({
       )}
 
       {openContact && (
-        <ContactDrawer
+        <TaskDrawer
           contact={openContact}
           linkableContacts={linkableContacts}
           allTasks={contacts}
@@ -2295,6 +2364,7 @@ export function TaskFormDialog({
   linkableContacts = [],
   linkableTasks = [],
   customFields = [],
+  hideLinkedContact = false,
 }: {
   onClose: () => void;
   onSave: (c: ContactInput) => void;
@@ -2308,8 +2378,20 @@ export function TaskFormDialog({
   linkableContacts?: CrmContact[];
   linkableTasks?: Task[];
   customFields?: CustomFieldDef[];
+  /** Hide the "Linked Contact / Entity" field. Set by callers that
+   *  already know which entity this task belongs to (e.g. the contact
+   *  drawer's "New Task" quick action — the link is already implicit
+   *  from the surface the dialog opened from). The field still gets
+   *  submitted via `defaults`. */
+  hideLinkedContact?: boolean;
 }) {
   const isEdit = !!initial;
+  // Active team members are the source of truth for the assignee
+  // picker per spec 4.4 — replaces the legacy hardcoded list.
+  const [activeMembers, setActiveMembers] = React.useState<TeamMember[]>([]);
+  React.useEffect(() => {
+    void listActiveTeamMembersAction().then((m) => setActiveMembers(m));
+  }, []);
   const [customValues, setCustomValues] = React.useState<
     Record<string, CustomFieldValue>
   >(initial?.customFields ?? defaults?.customFields ?? {});
@@ -2319,8 +2401,16 @@ export function TaskFormDialog({
   const [description, setDescription] = React.useState(
     initial?.description ?? defaults?.description ?? "",
   );
+  // Default due-date = today (spec 4.8) when neither `initial` (edit
+  // mode) nor `defaults` (caller-supplied prefill) override it. ISO
+  // yyyy-mm-dd so the existing date pill formatting still works.
+  const todayIso = (() => {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  })();
   const [dueDate, setDueDate] = React.useState(
-    initial?.dueDate ?? defaults?.dueDate ?? "",
+    initial?.dueDate ?? defaults?.dueDate ?? todayIso,
   );
   const [assignee, setAssignee] = React.useState(
     initial?.assignee ?? defaults?.assignee ?? "",
@@ -2334,10 +2424,16 @@ export function TaskFormDialog({
   const [linkedEntity, setLinkedEntity] = React.useState(
     initial?.linkedEntity ?? defaults?.linkedEntity ?? "",
   );
+  // Default priority = Medium (spec 4.8).
   const [priority, setPriority] = React.useState<TaskPriority>(
-    initial?.priority ?? "גבוהה",
+    initial?.priority ?? "בינונית",
   );
-  const [status] = React.useState<ContactStatus>(initial?.status ?? "פתוח");
+  // Bug fix (spec 4.3): the destructure was `const [status]` — no
+  // setter — so the selector could never update the state. Pull the
+  // setter out and wire it through.
+  const [status, setStatus] = React.useState<ContactStatus>(
+    initial?.status ?? "פתוח",
+  );
   const dateTriggerRef = React.useRef<HTMLButtonElement>(null);
   const [datePickerOpen, setDatePickerOpen] = React.useState(false);
   const [dateAnchor, setDateAnchor] = React.useState<DOMRect | null>(null);
@@ -2399,7 +2495,7 @@ export function TaskFormDialog({
       <div
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card flex max-h-[92vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+        className="dialog-anim-card flex max-h-[92vh] w-full max-w-[840px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-5">
@@ -2460,15 +2556,13 @@ export function TaskFormDialog({
 
           <div className="grid grid-cols-2 gap-4">
             <NTField label="אחראי משימה">
-              <Dropdown
+              {/* Searchable picker over active system users (spec 4.4).
+                  Shows name + email + phone per row; the persisted
+                  value is the member's name. */}
+              <AssigneePicker
                 value={assignee}
+                members={activeMembers}
                 onChange={setAssignee}
-                placeholder="בחר אחראי"
-                menuWidth={220}
-                options={TASK_ASSIGNEE_OPTIONS.map((name) => ({
-                  value: name,
-                  label: name,
-                }))}
               />
             </NTField>
 
@@ -2571,8 +2665,11 @@ export function TaskFormDialog({
             </NTField>
 
             <NTField label="רמת דחיפות">
-              <div className="flex h-11 items-center gap-2">
-                {(["נמוכה", "בינונית", "גבוהה"] as TaskPriority[]).map((p) => {
+              {/* `flex-wrap` keeps the 4 pills (including the new
+                  קריטית option per spec 4.7) on one row at the default
+                  dialog width but wraps gracefully on narrow screens. */}
+              <div className="flex min-h-11 flex-wrap items-center gap-2">
+                {(["קריטית", "גבוהה", "בינונית", "נמוכה"] as TaskPriority[]).map((p) => {
                   const active = p === priority;
                   const c = PRIORITY_CONFIG[p];
                   return (
@@ -2605,24 +2702,74 @@ export function TaskFormDialog({
               </div>
             </NTField>
 
-            <NTField label="קישור ללקוח / ישות">
-              <TaskEntityLinkField
-                hideLabel
-                contacts={linkableContacts}
-                tasks={linkableTasks}
-                excludeTaskId={initial?.id}
-                value={{
-                  linkedEntityType: entityType,
-                  linkedContactId: linkedContactId || null,
-                  linkedEntity,
-                }}
-                onChange={(v) => {
-                  setEntityType(v.linkedEntityType);
-                  setLinkedContactId(v.linkedContactId ?? "");
-                  setLinkedEntity(v.linkedEntity);
-                }}
-              />
+            {/* Status selector (spec 4.3). Was missing entirely — the
+                `status` value was constant-bound, so the field could
+                never be changed from the dialog. Same pill chrome as
+                the priority row above. */}
+            <NTField label="סטטוס">
+              <div className="flex min-h-11 flex-wrap items-center gap-2">
+                {STATUS_MENU.map((s) => {
+                  const active = s.value === status;
+                  const c = STATUS_CONFIG[s.value];
+                  return (
+                    <button
+                      key={s.value}
+                      type="button"
+                      onClick={() => setStatus(s.value)}
+                      className={[
+                        "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-semibold transition-all",
+                        active ? "" : "opacity-70 hover:opacity-100",
+                      ].join(" ")}
+                      style={{
+                        backgroundColor: c.bg,
+                        color: c.fg,
+                        borderColor: active ? c.dot : "transparent",
+                      }}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full ring-1"
+                        style={{
+                          backgroundColor: active ? c.dot : "transparent",
+                          // @ts-expect-error CSS var passthrough
+                          "--tw-ring-color": c.dot,
+                        }}
+                      />
+                      {s.label}
+                    </button>
+                  );
+                })}
+              </div>
             </NTField>
+
+            {/* The contact drawer's quick-action passes
+                `hideLinkedContact` because the link is implicit — the
+                task is being created FROM that contact, so showing the
+                search field would just confuse the user. Values still
+                flow through `defaults`. */}
+            {!hideLinkedContact && (
+              <NTField label="איש קשר">
+                <TaskEntityLinkField
+                  hideLabel
+                  contacts={linkableContacts}
+                  tasks={linkableTasks}
+                  excludeTaskId={initial?.id}
+                  // Field is labelled "איש קשר" — the dropdown should
+                  // mirror that and return contacts only (no tasks, no
+                  // pipelines, no "create pipeline X" CTA).
+                  contactsOnly
+                  value={{
+                    linkedEntityType: entityType,
+                    linkedContactId: linkedContactId || null,
+                    linkedEntity,
+                  }}
+                  onChange={(v) => {
+                    setEntityType(v.linkedEntityType);
+                    setLinkedContactId(v.linkedContactId ?? "");
+                    setLinkedEntity(v.linkedEntity);
+                  }}
+                />
+              </NTField>
+            )}
           </div>
 
           {customFields.length > 0 && (
@@ -2791,7 +2938,14 @@ function CustomFieldDialogRow({
   );
 }
 
-function ContactDrawer({
+/**
+ * Right-edge slide-in TASK detail drawer. The internal name is
+ * `ContactDrawer` (legacy from a copy-paste — the `Contact` type alias
+ * in this file is actually `Task`), but it's exported as `TaskDrawer`
+ * so other modules can open it as an overlay (e.g. the contact drawer
+ * uses it for the "click linked task" flow).
+ */
+export function TaskDrawer({
   contact: task,
   linkableContacts = [],
   allTasks = [],
@@ -2834,7 +2988,29 @@ function ContactDrawer({
   // Activity & documentation collapsed by default — see spec. Expanding
   // grows the card to 60vh with internal scroll; details remain visible
   // above and reachable via the outer drawer scroll.
-  const [actExpanded, setActExpanded] = React.useState(false);
+  // Activity & history is open by default per the collapsible-sections
+  // spec ("Default open: Main Details, Activity & History").
+  const [actExpanded, setActExpanded] = React.useState(true);
+  // On every fresh drawer open, jump the activity feed to the bottom
+  // so the newest entry is visible immediately (feed is rendered
+  // oldest → newest). Reset when the task changes so swapping the
+  // open task re-runs the scroll.
+  const didInitialActScrollRef = React.useRef(false);
+  React.useEffect(() => {
+    didInitialActScrollRef.current = false;
+  }, [task.id]);
+  React.useEffect(() => {
+    if (didInitialActScrollRef.current) return;
+    if (!actExpanded) return;
+    if (!acts || acts.length === 0) return;
+    didInitialActScrollRef.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = activityListRef.current;
+        if (el) el.scrollTop = el.scrollHeight;
+      });
+    });
+  }, [acts, actExpanded]);
   // Clicked @-mention contact opens here as an overlay so the user stays
   // on the tasks page instead of navigating to /dashboard/contacts.
   const [openLinkedContact, setOpenLinkedContact] =
@@ -2892,19 +3068,14 @@ function ContactDrawer({
   );
   const reminderTriggerRef = React.useRef<HTMLButtonElement>(null);
   const [detailsCollapsed, setDetailsCollapsed] = React.useState(false);
-  const [assigneeOpen, setAssigneeOpen] = React.useState(false);
-  const assigneeRef = React.useRef<HTMLDivElement>(null);
-
+  // Active system users — drives the AssigneePicker shown next to
+  // the "מוקצה ל" pill (spec 4.4). Loaded once when the drawer mounts.
+  const [drawerActiveMembers, setDrawerActiveMembers] = React.useState<
+    TeamMember[]
+  >([]);
   React.useEffect(() => {
-    if (!assigneeOpen) return;
-    const onPointer = (e: MouseEvent) => {
-      if (assigneeRef.current && !assigneeRef.current.contains(e.target as Node)) {
-        setAssigneeOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onPointer);
-    return () => document.removeEventListener("mousedown", onPointer);
-  }, [assigneeOpen]);
+    void listActiveTeamMembersAction().then((m) => setDrawerActiveMembers(m));
+  }, []);
 
   const save = (patch: Partial<ContactInput>) =>
     onSave({ ...patchOf(task), ...patch });
@@ -3018,7 +3189,17 @@ function ContactDrawer({
       }
       setActs((p) => [r.data!, ...(p ?? [])]);
       setActAt(new Date().toISOString());
-      if (activityListRef.current) activityListRef.current.scrollTop = 0;
+      // List renders chronologically (oldest → newest), so scroll to
+      // the BOTTOM where the freshly-added entry now lives. Two nested
+      // `requestAnimationFrame`s defer the scroll until React has
+      // committed the new <li> — otherwise `scrollHeight` is read
+      // before the new row exists and we land one row short.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const el = activityListRef.current;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+      });
     });
   };
   const restoreActivity = React.useCallback((activity: TaskActivity) => {
@@ -3200,8 +3381,23 @@ function ContactDrawer({
                   סמן כבוצע
                 </span>
               </button>
+              {/* Spec 4.5 — was a dead button with no onClick. Schedules
+                  a follow-up by writing tomorrow at 09:00 into the
+                  task's `reminderAt`, then surfaces a confirmation
+                  toast. Lightweight in-task action (no calendar event
+                  navigation) so the user stays in the task drawer. */}
               <button
                 type="button"
+                onClick={() => {
+                  const t = new Date();
+                  t.setDate(t.getDate() + 1);
+                  t.setHours(9, 0, 0, 0);
+                  onSave({
+                    ...patchOf(task),
+                    reminderAt: t.toISOString(),
+                  });
+                  onSuccessToast("פולואו-אפ נקבע למחר ב-09:00", false);
+                }}
                 className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--color-border-soft)] bg-white py-4 transition-colors hover:bg-[var(--color-bg-soft)]"
               >
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[var(--color-primary)]">
@@ -3211,11 +3407,15 @@ function ContactDrawer({
                   תאום פגישה/פולואו-אפ
                 </span>
               </button>
+              {/* Spec 4.6 — postpone-to-tomorrow now surfaces a
+                  success toast so the user gets explicit feedback the
+                  action landed. */}
               <button
                 type="button"
-                onClick={() =>
-                  onSave({ ...patchOf(task), dueDate: tomorrowISO() })
-                }
+                onClick={() => {
+                  onSave({ ...patchOf(task), dueDate: tomorrowISO() });
+                  onSuccessToast("המשימה נדחתה למחר", false);
+                }}
                 className="flex flex-col items-center gap-2 rounded-2xl border border-[var(--color-border-soft)] bg-white py-4 transition-colors hover:bg-[var(--color-bg-soft)]"
               >
                 <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[var(--color-primary)]">
@@ -3232,43 +3432,61 @@ function ContactDrawer({
               activity card at the bottom is collapsible (default closed),
               so when it's open it caps at 60vh and scrolls internally
               without shoving the task details off-screen. */}
-          <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+          {/* `@container` makes the form grids inside respond to the
+              drawer's own width (drag-resize), not the viewport. */}
+          <div className="scrollbar-modern @container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
             <div className="space-y-4">
-            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 text-[15px] font-bold text-[var(--color-fg)]">
-                  <TagGlyph />
-                  פרטים
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setDetailsCollapsed((c) => !c)}
-                  aria-expanded={!detailsCollapsed}
-                  aria-label={detailsCollapsed ? "הרחב פרטים" : "צמצם פרטים"}
-                  className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
+            <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+              {/* Whole header row toggles the section — same chrome as
+                  the Contact / Document / Pipeline drawers: lavender
+                  icon tile on the visual right (RTL start), bold title
+                  in the middle, simple chevron on the visual left. */}
+              <div
+                role="button"
+                tabIndex={0}
+                aria-expanded={!detailsCollapsed}
+                aria-label={detailsCollapsed ? "הרחב פרטים" : "צמצם פרטים"}
+                onClick={() => setDetailsCollapsed((c) => !c)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setDetailsCollapsed((c) => !c);
+                  }
+                }}
+                className="flex w-full cursor-pointer select-none items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <div className="flex min-w-0 items-center gap-2.5 text-right">
+                  <span
                     aria-hidden="true"
-                    className={[
-                      "transition-transform",
-                      detailsCollapsed ? "-rotate-90" : "",
-                    ].join(" ")}
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
                   >
-                    <path d="m6 9 6 6 6-6" />
-                  </svg>
-                </button>
+                    <TagGlyph />
+                  </span>
+                  <h3 className="truncate text-[15px] font-bold text-[var(--color-fg)]">
+                    פרטים
+                  </h3>
+                </div>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  className={[
+                    "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+                    detailsCollapsed ? "rotate-180" : "",
+                  ].join(" ")}
+                >
+                  <path d="m6 15 6-6 6 6" />
+                </svg>
               </div>
               {!detailsCollapsed && (
-              <>
-              <span className="mt-3 flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-[#8E9AAF]">
+              <div className="border-t border-[var(--color-border-soft)] p-4">
+              <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold text-[#8E9AAF]">
                 <span className="text-[#B8C4D4]">
                   <TagGlyph />
                 </span>
@@ -3283,7 +3501,10 @@ function ContactDrawer({
                 className="mt-1.5 w-full resize-none border-0 bg-transparent p-0 text-right text-[14px] leading-[1.65] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-0"
               />
 
-              <div className="mt-5 grid grid-cols-2 gap-x-10 gap-y-7 border-t border-[var(--color-border-soft)] pt-5">
+              {/* Single column at narrow drawer widths, two columns
+                  once the drawer is dragged past ~560px (container query
+                  on the parent `@container`). */}
+              <div className="mt-5 grid grid-cols-1 gap-x-10 gap-y-7 border-t border-[var(--color-border-soft)] pt-5 @[560px]:grid-cols-2">
                 <TaskDrawerMeta
                   icon={<ClockGlyph />}
                   label="תאריך לביצוע"
@@ -3308,67 +3529,33 @@ function ContactDrawer({
                   icon={<PersonGlyph />}
                   label="מוקצה ל"
                   value={
-                    <div ref={assigneeRef} className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setAssigneeOpen((o) => !o)}
-                        className="inline-flex items-center gap-1.5 font-bold text-[var(--color-fg)]"
-                      >
-                        {task.assignee ? (
-                          <>
-                            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#E8F0FE] text-[11px] font-bold text-[var(--color-primary-strong)]">
-                              {task.assignee.trim().slice(0, 2)}
+                    <AssigneePicker
+                      value={task.assignee}
+                      members={drawerActiveMembers}
+                      menuWidth={280}
+                      onChange={(name) => save({ assignee: name })}
+                      renderTrigger={({ value, triggerRef, toggle }) => (
+                        <button
+                          ref={triggerRef}
+                          type="button"
+                          onClick={toggle}
+                          className="inline-flex items-center gap-1.5 font-bold text-[var(--color-fg)]"
+                        >
+                          {value ? (
+                            <>
+                              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-[#E8F0FE] text-[11px] font-bold text-[var(--color-primary-strong)]">
+                                {value.trim().slice(0, 2)}
+                              </span>
+                              <span className="font-bold">{value}</span>
+                            </>
+                          ) : (
+                            <span className="text-[var(--color-fg-subtle)]">
+                              בחר אחראי
                             </span>
-                            <span className="font-bold">{task.assignee}</span>
-                          </>
-                        ) : (
-                          <span className="text-[var(--color-fg-subtle)]">
-                            בחר אחראי
-                          </span>
-                        )}
-                      </button>
-                      {assigneeOpen && (
-                        <ul className="absolute left-0 top-full z-20 mt-1 w-[220px] overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]">
-                          {TASK_ASSIGNEE_OPTIONS.map((name) => {
-                            const active = task.assignee === name;
-                            return (
-                              <li key={name}>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    save({ assignee: name });
-                                    setAssigneeOpen(false);
-                                  }}
-                                  className={[
-                                    "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-right text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
-                                    active
-                                      ? "font-semibold text-[var(--color-primary-strong)]"
-                                      : "font-medium text-[var(--color-fg)]",
-                                  ].join(" ")}
-                                >
-                                  <span>{name}</span>
-                                  {active && (
-                                    <svg
-                                      width="14"
-                                      height="14"
-                                      viewBox="0 0 24 24"
-                                      fill="none"
-                                      stroke="currentColor"
-                                      strokeWidth="2.5"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                      aria-hidden="true"
-                                    >
-                                      <path d="M20 6 9 17l-5-5" />
-                                    </svg>
-                                  )}
-                                </button>
-                              </li>
-                            );
-                          })}
-                        </ul>
+                          )}
+                        </button>
                       )}
-                    </div>
+                    />
                   }
                 />
                 <TaskDrawerMeta
@@ -3447,6 +3634,10 @@ function ContactDrawer({
                   contacts={linkableContacts}
                   tasks={allTasks}
                   excludeTaskId={task.id}
+                  // Footer pill is labelled "איש קשר" — restrict the
+                  // autocomplete to contacts only, matching the
+                  // new-task dialog's behavior.
+                  contactsOnly
                   value={{
                     linkedEntityType: task.linkedEntityType,
                     linkedContactId: task.linkedContactId,
@@ -3504,7 +3695,7 @@ function ContactDrawer({
                   }
                 />
               </div>
-              </>
+              </div>
               )}
             </div>
 
@@ -3570,7 +3761,10 @@ function ContactDrawer({
                     aria-hidden
                     className="absolute bottom-3 right-[15px] top-3 w-px bg-[var(--color-border-soft)]"
                   />
-                  {acts?.map((a) => {
+                  {/* Render chronologically (oldest first, newest last)
+                      so the timeline reads as a natural chat-style
+                      feed. The DB returns activities newest-first. */}
+                  {[...(acts ?? [])].reverse().map((a) => {
                     const isSystem =
                       a.author === "מערכת" || a.role === "מערכת";
                     return (
@@ -4017,10 +4211,13 @@ function BodyCell({
   contact: c,
   customFields,
   linkableContacts,
+  activeMembers,
   selectionMode,
   editing,
   onStatusChange,
   onPriorityChange,
+  onAssigneeChange,
+  onLinkedEntityChange,
   onOpenDrawer,
   onEditStart,
   onEditCommit,
@@ -4031,10 +4228,17 @@ function BodyCell({
   contact: Contact;
   customFields: CustomFieldDef[];
   linkableContacts: CrmContact[];
+  /** Active system users — drives the assignee cell's searchable
+   *  picker (spec 4.4). */
+  activeMembers: TeamMember[];
   selectionMode: boolean;
   editing: boolean;
   onStatusChange: (status: ContactStatus) => void;
   onPriorityChange: (priority: TaskPriority) => void;
+  onAssigneeChange: (name: string) => void;
+  /** Persist a new linked-contact selection (or clear it via `null`).
+   *  Wired to the LinkedContactPicker in the linkedEntity cell. */
+  onLinkedEntityChange: (contact: CrmContact | null) => void;
   onOpenDrawer: () => void;
   onEditStart: () => void;
   onEditCommit: (raw: string) => void;
@@ -4050,7 +4254,12 @@ function BodyCell({
     colKey !== "title" &&
     colKey !== "createdAt" &&
     colKey !== "status" &&
-    colKey !== "priority";
+    colKey !== "priority" &&
+    // Assignee uses its own AssigneePicker portal (spec 4.4) — the
+    // inline text editor would defeat the purpose.
+    colKey !== "assignee" &&
+    // linkedEntity uses LinkedContactPicker portal — same reason.
+    colKey !== "linkedEntity";
 
   const wrap = (display: React.ReactNode, dir?: "ltr" | "rtl") => (
     <InlineEditCell
@@ -4071,15 +4280,25 @@ function BodyCell({
       // Keep the title text in flow (so the column keeps its width), then put a
       // full-cell transparent button on top so a click anywhere in the cell
       // opens the drawer. In selection mode the row handles the click instead.
+      // The OpenItemIndicator sits at the visual left of the cell as an
+      // explicit "open item" affordance, mirroring Monday.com's pattern.
       return (
         <Td className="group font-bold text-[var(--color-fg)]">
-          <span
-            className={[
-              "line-clamp-1",
-              selectionMode ? "" : "group-hover:underline",
-            ].join(" ")}
-          >
-            {hl(c.title)}
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className={[
+                "min-w-0 truncate",
+                selectionMode ? "" : "group-hover:underline",
+              ].join(" ")}
+            >
+              {hl(c.title)}
+            </span>
+            {!selectionMode && (
+              <OpenItemIndicator
+                className="relative z-10"
+                onOpen={onOpenDrawer}
+              />
+            )}
           </span>
           {!selectionMode && (
             <button
@@ -4140,20 +4359,57 @@ function BodyCell({
         </Td>
       );
     case "assignee":
+      // Spec 4.4 — cell click opens the searchable AssigneePicker
+      // menu over active system users. Display chrome (avatar + name)
+      // is preserved by overriding the picker's default trigger.
+      //
+      // Click handling notes:
+      //  - `stopPropagation` keeps the click from bubbling to any
+      //    row-level handler (which could clobber it before the
+      //    picker opens).
+      //  - `relative z-10` lifts the trigger above sibling overlays
+      //    such as the title cell's full-cell click button.
+      //  - `onMouseDown.stopPropagation` mirrors the click guard for
+      //    any handler that listens on mousedown instead of click.
       return (
         <Td className="text-[var(--color-fg)]">
-          {wrap(
-            c.assignee ? (
-              <span className="inline-flex items-center gap-2">
-                <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--color-fg)] text-[11px] font-bold text-white">
-                  {c.assignee.trim().charAt(0)}
-                </span>
-                <span className="line-clamp-1">{hl(c.assignee)}</span>
-              </span>
-            ) : (
-              <span className="text-[var(--color-fg-subtle)]">—</span>
-            ),
-          )}
+          <AssigneePicker
+            value={c.assignee}
+            members={activeMembers}
+            onChange={onAssigneeChange}
+            menuWidth={280}
+            renderTrigger={({ value, triggerRef, toggle }) => (
+              <button
+                ref={triggerRef}
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggle();
+                }}
+                className="relative z-10 -m-1 flex w-full items-center gap-2 rounded-md p-1 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                {value ? (
+                  <>
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--color-fg)] text-[11px] font-bold text-white">
+                      {value.trim().charAt(0)}
+                    </span>
+                    <span className="line-clamp-1">{hl(value)}</span>
+                  </>
+                ) : (
+                  // Make the empty state obviously interactive so the
+                  // user can tell the cell opens a picker even before
+                  // an assignee is set.
+                  <span className="inline-flex items-center gap-1 text-[var(--color-fg-subtle)]">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-dashed border-[var(--color-border)] text-[11px]">
+                      +
+                    </span>
+                    <span>בחר</span>
+                  </span>
+                )}
+              </button>
+            )}
+          />
         </Td>
       );
     case "linkedEntity": {
@@ -4161,25 +4417,52 @@ function BodyCell({
         ? linkableContacts.find((lc) => lc.id === c.linkedContactId)
         : null;
       const isContactLink = c.linkedEntityType === "contact" && !!linked;
+      // Spec — inline-edit the linked contact via a searchable picker
+      // (mirrors the assignee cell pattern). Click the chip → portal
+      // menu opens with name/email/phone search; click a row →
+      // `onLinkedEntityChange(contact)` writes the FK + denormalised
+      // display copy. The "ללא" row inside the menu clears the link.
       return (
         <Td className="text-[var(--color-fg-muted)]">
-          {wrap(
-            isContactLink && linked ? (
-              <LinkedContactChip
-                name={linked.fullName}
-                company={linked.company}
-                phone={linked.phone}
-                email={linked.email}
-              />
-            ) : c.linkedEntity ? (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white px-2.5 py-1 text-[12px]">
-                <LayersIcon size={13} className="shrink-0 text-[#8B9BFF]" />
-                {hl(c.linkedEntity)}
-              </span>
-            ) : (
-              <span className="text-[var(--color-fg-subtle)]">—</span>
-            ),
-          )}
+          <LinkedContactPicker
+            value={c.linkedContactId ?? ""}
+            contacts={linkableContacts}
+            onChange={onLinkedEntityChange}
+            renderTrigger={({ triggerRef, toggle }) => (
+              <button
+                ref={triggerRef}
+                type="button"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggle();
+                }}
+                className="relative z-10 -m-1 inline-flex w-full items-center gap-1 rounded-md p-1 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                {isContactLink && linked ? (
+                  <LinkedContactChip
+                    name={linked.fullName}
+                    company={linked.company}
+                    phone={linked.phone}
+                    email={linked.email}
+                  />
+                ) : c.linkedEntity ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] bg-white px-2.5 py-1 text-[12px]">
+                    <LayersIcon size={13} className="shrink-0 text-[#8B9BFF]" />
+                    {hl(c.linkedEntity)}
+                  </span>
+                ) : (
+                  // Empty-state placeholder that reads as clickable.
+                  <span className="inline-flex items-center gap-1 text-[var(--color-fg-subtle)]">
+                    <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full border border-dashed border-[var(--color-border)] text-[11px]">
+                      +
+                    </span>
+                    <span>בחר</span>
+                  </span>
+                )}
+              </button>
+            )}
+          />
         </Td>
       );
     }
@@ -4877,7 +5160,7 @@ function StatusCell({
             role="menu"
             dir="rtl"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[70] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[120] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             {STATUS_MENU.map((opt) => (
               <button
@@ -4991,7 +5274,7 @@ function PriorityCell({
             role="menu"
             dir="rtl"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[70] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[120] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             {PRIORITIES.map((value) => (
               <button

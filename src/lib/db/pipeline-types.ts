@@ -1,9 +1,53 @@
 /** Client-safe pipeline (process) types — no server imports. */
 
 /* =========================================================================
- * Stages — kanban columns. Each stage has a semantic TYPE that drives both
- * its display color and which bottom-segment it rolls up into.
+ * Spec 5.3 — Status / Stage refactor.
+ *
+ * The previous model carried TWO axes per item:
+ *   - `stage_key` (kanban column)        — e.g. "Follow Up"
+ *   - `status_key` (separate state)      — e.g. "ממתין ללקוח"
+ * which confused users.
+ *
+ * The new model collapses to a SINGLE axis the user calls "status":
+ *   - `stage_key` (still the DB column; renamed in UI to "סטטוס") IS
+ *     the kanban column AND the only status the item carries.
+ *   - Each status belongs to a `LifecycleCategory` — the higher-level
+ *     lifecycle banner (Start / In Progress / On Hold / Success /
+ *     Failure) under which the column visually groups.
+ *
+ * `PipelineStageType` stays alive as the persisted enum on the stage
+ * row (so legacy data doesn't break), but everywhere in code we
+ * project it through `stageLifecycleCategory()` to one of the five
+ * spec categories. The legacy `Pipeline.statuses` array isn't read
+ * anywhere user-facing now — it's a no-op shell kept for back-compat
+ * (existing tests, legacy migration imports, etc.).
  * ======================================================================= */
+
+export type LifecycleCategory =
+  | "start"
+  | "in_progress"
+  | "on_hold"
+  | "success"
+  | "failure";
+
+export const LIFECYCLE_CATEGORIES: Record<
+  LifecycleCategory,
+  { label: string; color: string }
+> = {
+  start: { label: "התחלה", color: "#A6E22D" },
+  in_progress: { label: "בתהליך", color: "#7DD3FC" },
+  on_hold: { label: "השהייה", color: "#F472B6" },
+  success: { label: "הצלחה", color: "#8B9BFF" },
+  failure: { label: "כישלון", color: "#FCA5A5" },
+};
+
+export const LIFECYCLE_CATEGORY_ORDER: LifecycleCategory[] = [
+  "start",
+  "in_progress",
+  "on_hold",
+  "success",
+  "failure",
+];
 
 export type PipelineStageType =
   | "start"
@@ -18,11 +62,11 @@ export const STAGE_TYPES: Record<
   { label: string; color: string }
 > = {
   start: { label: "התחלה", color: "#A6E22D" },
-  process: { label: "תהליך", color: "#7DD3FC" },
+  process: { label: "בתהליך", color: "#7DD3FC" },
   pause: { label: "השהייה", color: "#F472B6" },
   success: { label: "הצלחה", color: "#8B9BFF" },
-  failure: { label: "ללא הצלחה", color: "#FCA5A5" },
-  irrelevant: { label: "חוסר רלוונטיות", color: "#94A3B8" },
+  failure: { label: "כישלון", color: "#FCA5A5" },
+  irrelevant: { label: "לא רלוונטי", color: "#94A3B8" },
 };
 
 export const STAGE_TYPE_ORDER: PipelineStageType[] = [
@@ -44,6 +88,50 @@ export function stageColor(stage: PipelineStage): string {
 
 export function stageType(stage: PipelineStage): PipelineStageType {
   return stage.type ?? FALLBACK_STAGE_TYPE;
+}
+
+/** Project the (possibly more granular) `PipelineStageType` onto the
+ *  spec's 5-category lifecycle. Used everywhere the UI shows the
+ *  lifecycle banner above kanban columns / list groupings. */
+export function stageLifecycleCategory(
+  stage: PipelineStage,
+): LifecycleCategory {
+  const t = stage.type ?? FALLBACK_STAGE_TYPE;
+  switch (t) {
+    case "start":
+      return "start";
+    case "process":
+      return "in_progress";
+    case "pause":
+      return "on_hold";
+    case "success":
+      return "success";
+    case "failure":
+      return "failure";
+    case "irrelevant":
+      // Legacy bucket — fold into failure since the new spec doesn't
+      // have a separate "irrelevant" lifecycle category.
+      return "failure";
+  }
+}
+
+/** Convenience inverse — when editing/creating a stage from a spec
+ *  lifecycle category, pick the closest legacy `PipelineStageType`. */
+export function lifecycleCategoryToStageType(
+  cat: LifecycleCategory,
+): PipelineStageType {
+  switch (cat) {
+    case "start":
+      return "start";
+    case "in_progress":
+      return "process";
+    case "on_hold":
+      return "pause";
+    case "success":
+      return "success";
+    case "failure":
+      return "failure";
+  }
 }
 
 export type PipelineStage = {
@@ -395,7 +483,18 @@ export function pipelineItemMatchesTextSearch(
 ): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
+  // Spec 5.2/5.3 — search matches Process ID, Name, Contact, Status
+  // (the kanban-column label that the user now sees as "סטטוס"), and
+  // the lifecycle category banner. The legacy separate-status field
+  // is no longer shown to the user, so it's omitted from the match
+  // set even though the column still exists in the DB.
+  const statusObj = pipeline?.stages.find((s) => s.key === item.stageKey);
+  const statusLabelStr = statusObj?.label ?? item.stageKey;
+  const lifecycleLabel = statusObj
+    ? LIFECYCLE_CATEGORIES[stageLifecycleCategory(statusObj)].label
+    : "";
   const parts = [
+    item.id,
     item.title,
     item.description,
     item.contactName,
@@ -404,7 +503,8 @@ export function pipelineItemMatchesTextSearch(
     item.assignee,
     item.source,
     item.priority,
-    statusLabel(pipeline, item.statusKey),
+    statusLabelStr,
+    lifecycleLabel,
   ];
   for (const v of Object.values(item.customFields ?? {})) {
     if (v == null) continue;

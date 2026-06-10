@@ -9,6 +9,7 @@ import {
   createPipelineItem,
   updatePipelineItem,
   deletePipelineItem,
+  listPipelineItems,
   moveItemsToStage,
   listItemActivities,
   createItemActivity,
@@ -25,8 +26,71 @@ import {
   type PipelineItemAttachment,
   type PipelineItemInput,
 } from "@/lib/db/pipelines";
+import { createClient } from "@/lib/supabase/server";
+import { createNotification } from "@/lib/db/notifications";
 
 const touch = () => revalidatePath("/dashboard/pipeline");
+
+/**
+ * Spec 8 — server-side allow-list for attachment uploads. Mirrors
+ * the client-side `lib/allowed-attachments` predicate, but kept
+ * inline here so the server action doesn't import a "use client"
+ * module (and so a malicious client can't bypass it by skipping the
+ * client validator).
+ */
+function serverValidateAttachment(file: File): string | null {
+  const MAX = 25 * 1024 * 1024;
+  if (file.size > MAX) return "הקובץ גדול מ-25MB";
+  const allowedMimes = new Set([
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "image/svg+xml",
+    "image/heic",
+    "image/heif",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    "text/csv",
+  ]);
+  if (file.type && allowedMimes.has(file.type)) return null;
+  const exts = [
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".heic",
+    ".heif",
+    ".xls",
+    ".xlsx",
+    ".xlsm",
+    ".xlsb",
+    ".xltx",
+    ".csv",
+  ];
+  const lowered = file.name.toLowerCase();
+  if (exts.some((e) => lowered.endsWith(e))) return null;
+  return "סוג הקובץ לא נתמך. ניתן להעלות PDF, תמונות או קבצי Excel.";
+}
+
+/** Server-action wrapper around `listPipelineItems`. Used by the
+ *  contact drawer to lazy-fetch pipeline items so the section reflects
+ *  freshly-created records without needing the parent contacts page
+ *  to refetch. */
+export async function listPipelineItemsAction(): Promise<PipelineItem[]> {
+  try {
+    return await listPipelineItems();
+  } catch {
+    return [];
+  }
+}
 
 // Pipelines ------------------------------------------------------------------
 
@@ -69,8 +133,51 @@ export async function createPipelineItemAction(
   input: PipelineItemInput,
 ): Promise<{ data?: PipelineItem; error?: string }> {
   const res = await createPipelineItem(input);
-  if (!res.error) touch();
+  if (!res.error) {
+    // Spec 14 — notify the assignee of a brand-new item if they're a
+    // mapped team member (silent no-op for free-text assignees).
+    if (res.data?.assignee) {
+      await notifyAssignee(res.data, "הוקצתה לך הזדמנות חדשה");
+    }
+    touch();
+  }
   return res;
+}
+
+/**
+ * Spec 14 — look up a pipeline item's assignee (team_members → email
+ * → profiles.id → auth.users id) and fan a notification to them.
+ * Silent no-op when the assignee isn't a team member.
+ */
+async function notifyAssignee(
+  item: PipelineItem,
+  title: string,
+): Promise<void> {
+  try {
+    if (!item.assignee?.trim()) return;
+    const supabase = await createClient();
+    const { data: member } = await supabase
+      .from("team_members")
+      .select("email")
+      .eq("full_name", item.assignee.trim())
+      .maybeSingle();
+    if (!member?.email) return;
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("id")
+      .eq("email", member.email)
+      .maybeSingle();
+    if (!profile?.id) return;
+    await createNotification({
+      userId: profile.id,
+      type: "pipeline.assigned",
+      title,
+      body: item.title,
+      linkUrl: `/dashboard/pipeline?openItem=${item.id}`,
+    });
+  } catch (err) {
+    console.warn("[pipeline:notifyAssignee] fan-out failed:", err);
+  }
 }
 
 export async function updatePipelineItemAction(
@@ -78,7 +185,23 @@ export async function updatePipelineItemAction(
   patch: Partial<PipelineItemInput>,
 ): Promise<{ data?: PipelineItem; error?: string }> {
   const res = await updatePipelineItem(id, patch);
-  if (!res.error) touch();
+  if (!res.error) {
+    // Spec 14 follow-up — fan notifications on assignee change +
+    // status-key (kanban-column) change. Both target the assignee of
+    // the resulting row; assignment changes also fire the new-owner
+    // notification (so the new assignee learns they got the item).
+    if (res.data) {
+      if (patch.assignee !== undefined) {
+        await notifyAssignee(res.data, "הוקצתה לך הזדמנות חדשה");
+      } else if (patch.statusKey !== undefined && res.data.assignee) {
+        await notifyAssignee(
+          res.data,
+          `סטטוס ההזדמנות עודכן: ${res.data.statusKey}`,
+        );
+      }
+    }
+    touch();
+  }
   return res;
 }
 
@@ -150,6 +273,10 @@ export async function uploadItemAttachmentAction(
 ): Promise<{ data?: PipelineItemAttachment; error?: string }> {
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "קובץ לא תקין" };
+  // Spec 8 — server-side enforcement of the allowed-file policy so
+  // the system doesn't trust the client-side accept= / validator.
+  const rejected = serverValidateAttachment(file);
+  if (rejected) return { error: rejected };
   const buffer = await file.arrayBuffer();
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const up = await uploadItemAttachmentFile(

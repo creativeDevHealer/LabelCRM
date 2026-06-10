@@ -119,7 +119,7 @@ img {
 }
 .cv-grid:not(.cv-grid--wrap) td {
   white-space: nowrap;
-  text-overflow: ellipsis;
+  /* text-overflow: ellipsis; */
 }
 .cv-grid--wrap td {
   white-space: normal;
@@ -129,6 +129,24 @@ img {
   padding-top: 8px;
   padding-bottom: 8px;
   vertical-align: top;
+}
+/* When wrap mode is on, force inline `line-clamp-*` and `truncate`
+ * descendants to render their full content too. Without this rule,
+ * `Wrap Text` toggles `.cv-grid--wrap` on the table, but cells whose
+ * contents use Tailwind's `line-clamp-1` / `truncate` keep showing
+ * a single line because those classes set `display:-webkit-box;
+ * -webkit-line-clamp` / `overflow:hidden;text-overflow:ellipsis`
+ * which beat the td-level white-space rule. */
+.cv-grid--wrap td .line-clamp-1,
+.cv-grid--wrap td .line-clamp-2,
+.cv-grid--wrap td .line-clamp-3,
+.cv-grid--wrap td .truncate {
+  display: block;
+  -webkit-line-clamp: unset;
+  -webkit-box-orient: unset;
+  overflow: visible;
+  text-overflow: clip;
+  white-space: normal;
 }
 /* Drag handle on a header's inline-end edge (the border with the next
  * column). Hit area sits both inside and outside the cell edge so the

@@ -161,7 +161,7 @@ export function PipelineConfigDialog({
             <SectionTab
               active={section === "stages"}
               onClick={() => setSection("stages")}
-              label="שלבים"
+              label="סטטוסים"
               badge={stages.length}
             />
             <SectionTab
@@ -370,7 +370,7 @@ function StagesSection({
     while (used.has(key)) key = `stage_${++i}`;
     onChange([
       ...stages,
-      { key, label: "שלב חדש", type: "process", color: STAGE_TYPES.process.color },
+      { key, label: "סטטוס חדש", type: "process", color: STAGE_TYPES.process.color },
     ]);
   };
 
@@ -378,7 +378,7 @@ function StagesSection({
     <div>
       <div className="mb-2 flex items-center justify-between">
         <span className="text-[13px] font-medium text-[var(--color-fg)]">
-          שלבים (עמודות הקנבן)
+          סטטוסים (עמודות הקנבן)
         </span>
         <button
           type="button"
@@ -386,7 +386,7 @@ function StagesSection({
           className="inline-flex items-center gap-1 text-[13px] font-semibold text-[var(--color-primary-strong)] hover:underline"
         >
           <span className="text-[14px] leading-none">+</span>
-          <span>הוסף שלב</span>
+          <span>הוסף סטטוס</span>
         </button>
       </div>
       <DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd}>
@@ -461,8 +461,10 @@ function StatusesSection({
         </button>
       </div>
       <p className="mb-3 text-[12px] text-[var(--color-fg-muted)]">
-        סטטוסים פועלים בנפרד משלבים — כרטיס יכול להיות בשלב מסוים ועדיין להחזיק
-        סטטוס שונה (למשל: שלב = פולו-אפ, סטטוס = ממתין ללקוח).
+        בלוקים אלו (legacy) משויכים לרשומות ישנות בלבד — המודל החדש
+        משתמש בסטטוסים (עמודות הקנבן) עם קטגוריית מחזור חיים
+        (התחלה / בתהליך / השהייה / הצלחה / כישלון). ניתן להמשיך
+        להחזיק בהם לצורך תאימות לאחור.
       </p>
       <DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext

@@ -4,6 +4,7 @@ import * as React from "react";
 import { XIcon } from "@/components/icons";
 import { unlockDocumentAction } from "@/app/dashboard/documents/actions";
 import type { CrmDocument } from "@/lib/db/document-types";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import { SignClient } from "./SignClient";
 
 /**
@@ -93,20 +94,14 @@ export function SignGate({
               הזינו את הסיסמה שקיבלתם מהשולח כדי להמשיך לחתימה.
             </p>
           </div>
-          <label className="block text-right">
-            <span className="mb-1.5 block text-[13px] font-medium text-[var(--color-fg)]">
-              סיסמה
-            </span>
-            <input
-              type="password"
-              autoFocus
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              dir="ltr"
-              className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-left text-[14px] outline-none transition-colors focus:border-[var(--color-primary)]"
-            />
-          </label>
+          <PasswordInput
+            label="סיסמה"
+            autoFocus
+            autoComplete="current-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            dir="ltr"
+          />
           {error && (
             <p className="flex items-center justify-end gap-2 text-[13px] font-medium text-[#FF2056]">
               <XIcon size={14} />

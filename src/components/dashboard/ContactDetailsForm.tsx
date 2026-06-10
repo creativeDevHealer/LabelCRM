@@ -182,7 +182,13 @@ const STATUS_OPTIONS = CONTACT_STATUSES.map((s) => ({ value: s, label: s }));
  * collapse independently and the Main section can stay always-open.
  * ----------------------------------------------------------------------- */
 
-const GRID_CLS = "grid grid-cols-1 gap-3 sm:grid-cols-2";
+// Container-query breakpoint (Tailwind v4 native syntax). Triggered by
+// the `@container` class on the drawer's scrollable body — when the
+// drawer itself is resized past ~560px wide, fields flow into two
+// columns. The viewport-based `sm:` it replaces would only have kicked
+// in on the screen size, which isn't useful for a drawer that lives
+// inside a wider viewport at any size.
+const GRID_CLS = "grid grid-cols-1 gap-3 @[560px]:grid-cols-2";
 
 /** Always-open main details: identity, primary contact info, classification.
  *  Linked-processes intentionally lives here (not Custom Fields) — it's

@@ -171,6 +171,26 @@ export function SignClient({ document: doc, pdfUrl }: Props) {
             <span>מקומות חתימה מולאו</span>
           </div>
         )}
+        {/* Spec 7.3 — "View Document" button. Lets the recipient
+            review the PDF in a full browser tab before signing
+            anything. Hidden once signed (the dedicated "הורד עותק
+            חתום" link replaces it). */}
+        {!signed && pdfUrl && (
+          <div className="flex justify-center">
+            <a
+              href={pdfUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-[var(--color-border)] bg-white px-4 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+              <span>צפייה במסמך</span>
+            </a>
+          </div>
+        )}
         {/* The recipient sees ONLY the customer-facing notes (the same
             text that goes into the email body). `doc.notes` are internal
             team notes and must never reach the recipient. */}
@@ -290,14 +310,40 @@ export function SignClient({ document: doc, pdfUrl }: Props) {
 
         {!signed && !expired && fields.length > 0 && (
           <div className="flex flex-col items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={submit}
-              disabled={!allSigned || submitting}
-              className="inline-flex h-12 items-center gap-2 rounded-2xl bg-[var(--color-primary)] px-6 text-[15px] font-semibold text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {submitting ? "שולח…" : "סיים ושלח"}
-            </button>
+            {/* Spec 7.5 — Next Signature button. While fields remain
+                unsigned, click jumps to the next unfilled field's page
+                and opens the signature pad. Once every field is
+                filled the button morphs into "סיום" and submits. */}
+            {(() => {
+              const nextUnfilled = fields.find((f) => !signatures[f.id]);
+              const isDone = allSigned;
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDone) {
+                      void submit();
+                      return;
+                    }
+                    if (!nextUnfilled) return;
+                    if (nextUnfilled.page !== currentPage) {
+                      setCurrentPage(nextUnfilled.page);
+                    }
+                    setPadField(nextUnfilled.id);
+                  }}
+                  disabled={submitting}
+                  className="inline-flex h-12 items-center gap-2 rounded-2xl bg-[var(--color-primary)] px-6 text-[15px] font-semibold text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {submitting
+                    ? "שולח…"
+                    : isDone
+                      ? "סיום"
+                      : fields.length > 1
+                        ? "החתימה הבאה"
+                        : "חתום עכשיו"}
+                </button>
+              );
+            })()}
             {!allSigned && (
               <p className="text-center text-[12px] text-[var(--color-fg-muted)]">
                 יש למלא את כל מקומות החתימה לפני שליחה.

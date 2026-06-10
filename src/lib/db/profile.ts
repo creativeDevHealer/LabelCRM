@@ -51,6 +51,14 @@ export async function getCurrentProfile(): Promise<Profile | null> {
 /**
  * Update fields on the current user's profile. RLS allows users to update
  * their own row only. Returns the Supabase error message if anything failed.
+ *
+ * Spec 13 — profile data must stay synchronized across User Profile,
+ * User Management, Header, and Account Settings. The Header + Account
+ * Settings + User Profile all read from `profiles`, so updating that
+ * one row covers three of the four surfaces. The User Management grid
+ * reads from `team_members`, which is a separate table — so when the
+ * current user has a matching `team_members` row (looked up by email),
+ * we mirror the shared fields there too in the same call.
  */
 export async function updateCurrentProfile(
   patch: ProfileUpdate,
@@ -66,6 +74,34 @@ export async function updateCurrentProfile(
     .eq("id", userId);
 
   if (error) return { error: error.message };
+
+  // Spec 13 — fan the user-visible fields out to the matching
+  // team_members row so the User Management grid reflects edits made
+  // on the profile page. Best-effort: an error here doesn't roll
+  // back the primary profile update.
+  const mirrorPatch: Record<string, unknown> = {};
+  if (patch.full_name !== undefined) mirrorPatch.full_name = patch.full_name;
+  if (patch.phone !== undefined) mirrorPatch.phone = patch.phone;
+  if (patch.email !== undefined) mirrorPatch.email = patch.email;
+  if (patch.avatar_url !== undefined) mirrorPatch.avatar_url = patch.avatar_url;
+  if (Object.keys(mirrorPatch).length > 0) {
+    // Look up the current user's `team_members` row by their email
+    // (the canonical join key — no FK exists). When none matches
+    // (e.g. owner-only workspace), the no-op update is harmless.
+    const { data: profileRow } = await supabase
+      .from("profiles")
+      .select("email")
+      .eq("id", userId)
+      .maybeSingle();
+    const lookupEmail = (patch.email as string | undefined) ?? profileRow?.email;
+    if (lookupEmail) {
+      await supabase
+        .from("team_members")
+        .update(mirrorPatch)
+        .eq("email", lookupEmail);
+    }
+  }
+
   return {};
 }
 

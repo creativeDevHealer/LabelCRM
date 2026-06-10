@@ -43,7 +43,11 @@ import {
   pipelineColumnValue,
   pipelineItemMatchesTextSearch,
   stageColor,
+  stageLifecycleCategory,
   statusLabel,
+  LIFECYCLE_CATEGORIES,
+  LIFECYCLE_CATEGORY_ORDER,
+  type LifecycleCategory,
 } from "@/lib/db/pipeline-types";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
@@ -77,6 +81,7 @@ import {
   type FilterTree,
 } from "@/lib/dashboard-utils";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 
 const PIPELINE_COLUMN_TYPES: Record<string, FilterColumnType> = {
   title: "text",
@@ -1398,7 +1403,7 @@ export function PipelinesView({
       });
     } else if (isStageChange) {
       const oldKey = prev.stageKey;
-      showUndoToast("השלב עודכן", async () => {
+      showUndoToast("הסטטוס עודכן", async () => {
         const r = await updatePipelineItemAction(id, { stageKey: oldKey });
         if (r.data) setItems((p) => p.map((i) => (i.id === id ? r.data! : i)));
       });
@@ -1470,7 +1475,7 @@ export function PipelinesView({
 
   const handleAddPipeline = async () => {
     const res = await createPipelineAction({
-      name: `פייפליין חדש`,
+      name: `תהליך חדש`,
       stages: DEFAULT_PIPELINE_STAGES,
       position: pipelines.length,
     });
@@ -1506,12 +1511,12 @@ export function PipelinesView({
     }
     setPipelines((prev) => [...prev, res.data!]);
     setActivePipelineId(res.data.id);
-    showToast("הפייפליין שוכפל");
+    showToast("התהליך שוכפל");
   };
 
   const handleDeletePipeline = async (id: string) => {
     if (pipelines.length <= 1) {
-      showToast("חייב להישאר לפחות פייפליין אחד");
+      showToast("חייב להישאר לפחות תהליך אחד");
       return;
     }
     const res = await deletePipelineAction(id);
@@ -1524,7 +1529,7 @@ export function PipelinesView({
     setItems((prev) => prev.filter((i) => i.pipelineId !== id));
     if (activePipelineId === id) setActivePipelineId(remaining[0]?.id ?? "");
     setPipelineConfigPipeline(null);
-    showToast("הפייפליין נמחק");
+    showToast("התהליך נמחק");
   };
 
   // Render ----------------------------------------------------------------
@@ -1538,7 +1543,7 @@ export function PipelinesView({
             תהליכים
           </h1>
           <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
-            ניהול ומעקב אחר ההזדמנויות עסקיות בשלבים שונים
+            ניהול ומעקב אחר ההזדמנויות עסקיות בסטטוסים שונים
           </p>
         </div>
         <button
@@ -1835,7 +1840,7 @@ export function PipelinesView({
       <div className="flex-1 overflow-hidden border-t border-[var(--color-border-soft)]">
         {!activePipeline ? (
           <div className="flex h-full items-center justify-center text-[14px] text-[var(--color-fg-muted)]">
-            אין פייפליין פעיל
+            אין תהליך פעיל
           </div>
         ) : view === "kanban" ? (
           <KanbanBoard
@@ -3211,7 +3216,7 @@ function StageVisibilityButton({
         ].join(" ")}
       >
         <LayersIcon size={16} />
-        <span>הצג/הסתר שלבים</span>
+        <span>הצג/הסתר סטטוסים</span>
         {hidden.size > 0 && (
           <span
             aria-hidden="true"
@@ -3233,7 +3238,7 @@ function StageVisibilityButton({
           >
             <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
               <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
-                שלבים פעילים
+                סטטוסים פעילים
               </h4>
               <button
                 type="button"
@@ -3246,7 +3251,7 @@ function StageVisibilityButton({
             <div className="max-h-[360px] overflow-y-auto py-1.5">
               {stages.length === 0 ? (
                 <p className="px-4 py-4 text-center text-[12.5px] text-[var(--color-fg-muted)]">
-                  אין שלבים מוגדרים
+                  אין סטטוסים מוגדרים
                 </p>
               ) : (
                 stages.map((s) => (
@@ -3285,7 +3290,7 @@ function StageVisibilityRow({
       <button
         type="button"
         onClick={onToggle}
-        aria-label={visible ? "הסתר שלב" : "הצג שלב"}
+        aria-label={visible ? "הסתר סטטוס" : "הצג סטטוס"}
         aria-pressed={visible}
         className="shrink-0"
       >
@@ -3780,7 +3785,7 @@ function PipelinePicker({
         className="inline-flex h-9 items-center gap-3 rounded-full bg-[var(--color-bg-soft)] pl-2 pr-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]/80"
       >
         <span className="flex items-center gap-2">
-          <span className="text-[var(--color-fg-muted)]">פייפליין:</span>
+          <span className="text-[var(--color-fg-muted)]">תהליך:</span>
           <span className="font-bold text-[var(--color-fg)]">
             {active?.name ?? "—"}
           </span>
@@ -3822,7 +3827,7 @@ function PipelinePicker({
                   <button
                     type="button"
                     onClick={() => onEdit(p)}
-                    aria-label="ערוך פייפליין"
+                    aria-label="ערוך תהליך"
                     className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-fg)]"
                   >
                     <PencilTinyGlyph />
@@ -3836,7 +3841,7 @@ function PipelinePicker({
               className="mt-2 flex w-full items-center justify-center gap-1 rounded-full border border-dashed border-[var(--color-border)] py-2.5 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:border-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
             >
               <span className="text-[14px] leading-none">+</span>
-              <span>הוסף פייפליין אחר</span>
+              <span>הוסף תהליך אחר</span>
             </button>
           </div>,
           document.body,
@@ -3887,21 +3892,66 @@ function KanbanBoard({
     [pipeline.stages, hiddenStages],
   );
 
+  // Spec 5.3 — group kanban columns under their lifecycle category
+  // banner ("Start" / "In Progress" / "On Hold" / "Success" /
+  // "Failure"). Order the groups by `LIFECYCLE_CATEGORY_ORDER` so the
+  // board reads left-to-right as the user expects (start → end). Each
+  // column inside a group keeps its own column behavior.
+  const groupedByLifecycle = React.useMemo(() => {
+    const groups = new Map<LifecycleCategory, PipelineStage[]>();
+    for (const stage of visibleStages) {
+      const cat = stageLifecycleCategory(stage);
+      const arr = groups.get(cat) ?? [];
+      arr.push(stage);
+      groups.set(cat, arr);
+    }
+    return LIFECYCLE_CATEGORY_ORDER.filter((cat) => groups.has(cat)).map(
+      (cat) => ({ category: cat, stages: groups.get(cat) ?? [] }),
+    );
+  }, [visibleStages]);
+
   return (
     <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
-      <div className="flex h-full gap-4 px-8 py-6">
-        {visibleStages.map((stage) => (
-          <KanbanColumn
-            key={stage.key}
-            stage={stage}
-            pipeline={pipeline}
-            items={byStage.get(stage.key) ?? []}
-            onOpen={onOpen}
-            onAdd={() => onAdd(stage.key)}
-            onDrop={(itemId) => onMove(itemId, stage.key)}
-            onInlineUpdate={onInlineUpdate}
-          />
-        ))}
+      <div className="flex h-full gap-6 px-8 py-6">
+        {groupedByLifecycle.map(({ category, stages }) => {
+          const cfg = LIFECYCLE_CATEGORIES[category];
+          return (
+            <div key={category} className="flex h-full shrink-0 flex-col gap-3">
+              {/* Lifecycle category banner — reads as a section header
+                  above the columns inside it. Colour mirrors the
+                  category palette so the eye finds Start/Success/etc
+                  at a glance. */}
+              <div
+                className="inline-flex items-center gap-2 self-end rounded-full px-3 py-1 text-[12px] font-semibold"
+                style={{
+                  backgroundColor: `${cfg.color}26`,
+                  color: cfg.color,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: cfg.color }}
+                />
+                {cfg.label}
+              </div>
+              <div className="flex min-h-0 flex-1 gap-4">
+                {stages.map((stage) => (
+                  <KanbanColumn
+                    key={stage.key}
+                    stage={stage}
+                    pipeline={pipeline}
+                    items={byStage.get(stage.key) ?? []}
+                    onOpen={onOpen}
+                    onAdd={() => onAdd(stage.key)}
+                    onDrop={(itemId) => onMove(itemId, stage.key)}
+                    onInlineUpdate={onInlineUpdate}
+                  />
+                ))}
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -4106,7 +4156,6 @@ function KanbanCard({
     patch: Partial<PipelineItemInput>,
   ) => Promise<PipelineItem | null>;
 }) {
-  const status = pipeline.statuses.find((s) => s.key === item.statusKey);
   // Track whether the most recent pointer cycle was a drag — used to suppress
   // the click that would otherwise fire on mouseup after a drop and re-open
   // the drawer we just dragged a card out of.
@@ -4153,19 +4202,9 @@ function KanbanCard({
         </h4>
       </div>
 
-      {status && (
-        <div
-          className="mb-2 flex justify-end"
-          onMouseDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <InlineStatusPill
-            statuses={pipeline.statuses}
-            value={item.statusKey}
-            onChange={(s) => onInlineUpdate(item.id, { statusKey: s })}
-          />
-        </div>
-      )}
+      {/* Spec 5.3 — the legacy separate "status" pill is removed. The
+          kanban column itself IS the status, surfaced via the
+          lifecycle category banner above the column. */}
 
       <CardRow icon={<PersonGlyph />} label="איש קשר">
         {item.contactName ? (
@@ -4195,6 +4234,12 @@ function KanbanCard({
       </CardRow>
       <CardRow icon={<PersonGlyph />} label="מטפל">
         {item.assignee || <span className="text-[var(--color-fg-subtle)]">—</span>}
+      </CardRow>
+      {/* Priority — added per spec 5.4 ("Display: …, Priority"). The
+          pill colour-codes by tier (Critical / High / Medium / Low)
+          so the lane scans quickly when sorted by stage. */}
+      <CardRow icon={<SourceGlyph />} label="דחיפות">
+        <PriorityChip priority={item.priority} />
       </CardRow>
       <CardRow icon={<SourceGlyph />} label="מקור">
         {item.source || <span className="text-[var(--color-fg-subtle)]">—</span>}
@@ -4248,6 +4293,38 @@ function CardRow({
       </span>
       <span className="text-right text-[var(--color-fg)]">{children}</span>
     </div>
+  );
+}
+
+/** Coloured priority pill for the Process card. Each tier reuses the
+ *  same palette the new-task dialog uses so the cross-module
+ *  priorities read as one visual system. */
+const PROCESS_PRIORITY_PALETTE: Record<
+  PipelineItemPriority,
+  { bg: string; fg: string; dot: string }
+> = {
+  קריטית: { bg: "#FEE2E2", fg: "#991B1B", dot: "#DC2626" },
+  גבוהה: { bg: "#FFE4EC", fg: "#C81E4E", dot: "#F0357E" },
+  בינונית: { bg: "#FFF0E0", fg: "#0F1115", dot: "#F59E0B" },
+  נמוכה: { bg: "#EEF0FF", fg: "#475467", dot: "#8B9BFF" },
+};
+
+function PriorityChip({ priority }: { priority: PipelineItemPriority }) {
+  const c = PROCESS_PRIORITY_PALETTE[priority];
+  if (!c) {
+    return <span className="text-[var(--color-fg-subtle)]">—</span>;
+  }
+  return (
+    <span
+      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] font-semibold"
+      style={{ backgroundColor: c.bg, color: c.fg }}
+    >
+      <span
+        className="h-1.5 w-1.5 rounded-full"
+        style={{ backgroundColor: c.dot }}
+      />
+      {priority}
+    </span>
   );
 }
 
@@ -4339,6 +4416,11 @@ function ListBoard({
     <div className="scrollbar-modern h-full overflow-auto">
       <table
         ref={tableRef}
+        // See TasksView for full rationale: opting the table out of
+        // browser auto-translation prevents the React `removeChild`
+        // error caused by translate-inserted <font> wrappers around
+        // text nodes when rows re-render.
+        translate="no"
         className={[
           "cv-grid border-collapse text-right",
           wrapText ? "cv-grid--wrap" : "",
@@ -4538,13 +4620,20 @@ function ListBodyCell({
   switch (colKey) {
     case "title":
       return (
-        <Td className="font-bold text-[var(--color-fg)]">
+        <Td className="group p-0 font-bold text-[var(--color-fg)]">
+          {/* Whole-cell click area + hover-only "open" affordance on
+              the visual left. `group` on the Td triggers the
+              indicator's hover-visibility — same pattern as Contacts
+              / Tasks / Documents. */}
           <button
             type="button"
             onClick={onOpen}
-            className="line-clamp-1 cursor-pointer text-right hover:underline"
+            className="flex h-full w-full items-center justify-between gap-2 px-4 text-right hover:underline"
           >
-            {item.title || "—"}
+            <span className="min-w-0 truncate">
+              {item.title || "—"}
+            </span>
+            <OpenItemIndicator />
           </button>
         </Td>
       );

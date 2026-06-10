@@ -6,6 +6,8 @@ import {
   createCalendarEvent,
   deleteCalendar,
   deleteCalendarEvent,
+  listCalendars,
+  listCalendarEvents,
   updateCalendar,
   updateCalendarEvent,
   type Calendar,
@@ -22,6 +24,31 @@ export async function createCalendarAction(
   const res = await createCalendar(input);
   if (!res.error) touch();
   return res;
+}
+
+/**
+ * Server-action wrapper around `listCalendars`. Used by the contact
+ * drawer's "Schedule Meeting" quick action so the inline `NewEventDialog`
+ * can be populated without the contact page having to load every
+ * calendar up-front. Returns whatever the DB layer returns — empty
+ * array on error so the dialog can still render.
+ */
+export async function listCalendarsAction(): Promise<Calendar[]> {
+  try {
+    return await listCalendars();
+  } catch {
+    return [];
+  }
+}
+
+/** Server-action wrapper around `listCalendarEvents`. Used by the
+ *  contact drawer's "Attach existing meeting" picker. */
+export async function listCalendarEventsAction(): Promise<CalendarEvent[]> {
+  try {
+    return await listCalendarEvents();
+  } catch {
+    return [];
+  }
 }
 
 export async function updateCalendarAction(

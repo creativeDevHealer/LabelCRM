@@ -34,6 +34,7 @@ import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 import {
   addConditionToGroup,
   addGroupToGroup,
@@ -1215,6 +1216,11 @@ export function DocumentsView({
       <div className="scrollbar-modern flex-1 overflow-auto border-t border-[var(--color-border-soft)]">
         <table
           ref={tableRef}
+          // See TasksView for full rationale: opting the table out of
+          // browser auto-translation prevents the React `removeChild`
+          // error caused by translate-inserted <font> wrappers around
+          // text nodes when rows re-render.
+          translate="no"
           className={[
             "cv-grid border-collapse text-right",
             wrapText ? "cv-grid--wrap" : "",
@@ -1937,15 +1943,25 @@ function DocBodyCell({
     case "docNumber":
       // Cell text in flow + full-cell transparent button on top so a click
       // anywhere in the cell opens the drawer (Tasks-style title column).
+      // OpenItemIndicator sits on the visual left of the cell as the
+      // explicit "open item" affordance.
       return (
         <Td className="group font-mono font-medium text-[var(--color-fg)]">
-          <span
-            className={[
-              "line-clamp-1",
-              selectionMode ? "" : "group-hover:underline",
-            ].join(" ")}
-          >
-            {doc.docNumber}
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className={[
+                "min-w-0 truncate",
+                selectionMode ? "" : "group-hover:underline",
+              ].join(" ")}
+            >
+              {doc.docNumber}
+            </span>
+            {!selectionMode && (
+              <OpenItemIndicator
+                className="relative z-10"
+                onOpen={onOpenDrawer}
+              />
+            )}
           </span>
           {!selectionMode && (
             <button

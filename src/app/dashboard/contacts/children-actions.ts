@@ -14,6 +14,7 @@ import {
   deleteContactMeetingRow,
   deleteContactLinkedProcessRow,
   deleteContactDocumentRow,
+  signContactDocumentUrl,
   type ContactChildren,
   type ContactTask,
   type ContactProcess,
@@ -103,9 +104,58 @@ export async function uploadContactDocumentAction(
   if (!(file instanceof File) || file.size === 0) {
     return { error: "לא נבחר קובץ" };
   }
+  // Spec 8 — enforce the file-type allow-list server-side.
+  const rejected = serverValidateAttachment(file);
+  if (rejected) return { error: rejected };
   const res = await uploadContactDocument(contactId, file);
   if (!res.error) touch();
   return res;
+}
+
+/**
+ * Spec 8 — server-side allow-list. Inlined (rather than imported
+ * from the client-only `lib/allowed-attachments`) so the server
+ * action stays "use server" clean. */
+function serverValidateAttachment(file: File): string | null {
+  const MAX = 25 * 1024 * 1024;
+  if (file.size > MAX) return "הקובץ גדול מ-25MB";
+  const allowedMimes = new Set([
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "image/svg+xml",
+    "image/heic",
+    "image/heif",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+    "application/vnd.ms-excel.sheet.macroEnabled.12",
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    "text/csv",
+  ]);
+  if (file.type && allowedMimes.has(file.type)) return null;
+  const exts = [
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".heic",
+    ".heif",
+    ".xls",
+    ".xlsx",
+    ".xlsm",
+    ".xlsb",
+    ".xltx",
+    ".csv",
+  ];
+  const lowered = file.name.toLowerCase();
+  if (exts.some((e) => lowered.endsWith(e))) return null;
+  return "סוג הקובץ לא נתמך. ניתן להעלות PDF, תמונות או קבצי Excel.";
 }
 
 export async function deleteContactProcessRowAction(
@@ -138,4 +188,16 @@ export async function deleteContactDocumentRowAction(
   const res = await deleteContactDocumentRow(id);
   if (!res.error) touch();
   return res;
+}
+
+/**
+ * Spec 8 — return a short-lived signed URL for a contact's uploaded
+ * file so the UI can fire the Open or Download actions. The drawer
+ * calls this on-click rather than at list time, so URLs aren't
+ * embedded in the page HTML and expire quickly if leaked.
+ */
+export async function signContactDocumentUrlAction(
+  id: string,
+): Promise<{ url?: string; error?: string }> {
+  return signContactDocumentUrl(id);
 }
