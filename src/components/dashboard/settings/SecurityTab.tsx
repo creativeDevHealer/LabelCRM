@@ -10,6 +10,7 @@ import {
   type ActivityLogEntry,
   type ApiKey,
 } from "@/lib/db/settings-types";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 
 /**
  * Security tab. Two stacked cards:
@@ -113,9 +114,11 @@ export function SecurityTab({
               type="button"
               onClick={() => void handleCreate()}
               disabled={busy}
-              className="inline-flex h-10 shrink-0 items-center rounded-xl bg-white px-4 text-[13px] font-semibold text-[var(--color-primary-strong)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:opacity-50"
+              aria-busy={busy || undefined}
+              className="relative inline-flex h-10 shrink-0 items-center rounded-xl bg-white px-4 text-[13px] font-semibold text-[var(--color-primary-strong)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:opacity-50"
             >
-              צור מפתח חדש
+              <span className={busy ? "invisible" : ""}>צור מפתח חדש</span>
+              <ButtonSpinner loading={busy} />
             </button>
             <button
               type="button"

@@ -1,0 +1,295 @@
+/**
+ * Facebook Lead Forms — OAuth + Graph API helpers.
+ *
+ * Server-only. Talks to:
+ *   - https://www.facebook.com/v18.0/dialog/oauth      (consent URL)
+ *   - https://graph.facebook.com/v18.0/oauth/access_token  (token exchange)
+ *   - https://graph.facebook.com/v18.0/me/accounts      (user's pages)
+ *   - https://graph.facebook.com/v18.0/{page}/subscribed_apps (webhook sub)
+ *   - https://graph.facebook.com/v18.0/{leadgen-id}     (fetch lead)
+ *
+ * Token storage piggybacks on the existing `user_integrations` row
+ * for `integration_id = 'facebook-lead-forms'`:
+ *   config: {
+ *     user_access_token,         // long-lived user token (~60 days)
+ *     user_id,                   // FB user id
+ *     user_name,                 // FB user name (for UI display)
+ *     expires_at,                // ISO timestamp
+ *     scopes,                    // string[] of granted scopes
+ *   }
+ *
+ * Per-page access tokens are stored in `facebook_pages` (a real table),
+ * not in `user_integrations.config`, because pages are 1:N and each has
+ * its own token with different permissions.
+ *
+ * SECURITY: tokens are sensitive. RLS scopes `user_integrations` and
+ * `facebook_pages` to the owning user; we never round-trip tokens to
+ * the client — server actions only ever return derived flags.
+ */
+
+import { createClient } from "@/lib/supabase/server";
+
+const GRAPH_VERSION = "v18.0";
+const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+
+const SCOPES = [
+  "pages_show_list",
+  "pages_manage_metadata",
+  "pages_read_engagement",
+  "leads_retrieval",
+  "email",
+  "public_profile",
+];
+
+/* -------------------- OAuth helpers -------------------- */
+
+export function buildFacebookAuthUrl(opts: {
+  redirectUri: string;
+  state: string;
+}): string {
+  const appId = process.env.FB_APP_ID;
+  if (!appId) throw new Error("FB_APP_ID not configured");
+  const url = new URL(`https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`);
+  url.searchParams.set("client_id", appId);
+  url.searchParams.set("redirect_uri", opts.redirectUri);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("scope", SCOPES.join(","));
+  url.searchParams.set("state", opts.state);
+  return url.toString();
+}
+
+/** Exchange the one-time code for a short-lived user access token,
+ *  then immediately exchange THAT for a long-lived (~60 day) token. */
+export async function exchangeCodeForLongLivedToken(opts: {
+  code: string;
+  redirectUri: string;
+}): Promise<{ access_token: string; expires_at: string }> {
+  const appId = process.env.FB_APP_ID;
+  const appSecret = process.env.FB_APP_SECRET;
+  if (!appId || !appSecret) {
+    throw new Error("Missing FB_APP_ID/FB_APP_SECRET");
+  }
+
+  // Step 1 — code → short-lived token.
+  const shortUrl = new URL(`${GRAPH}/oauth/access_token`);
+  shortUrl.searchParams.set("client_id", appId);
+  shortUrl.searchParams.set("client_secret", appSecret);
+  shortUrl.searchParams.set("redirect_uri", opts.redirectUri);
+  shortUrl.searchParams.set("code", opts.code);
+  const shortResp = await fetch(shortUrl.toString());
+  if (!shortResp.ok) {
+    throw new Error(
+      `FB short-lived exchange failed: ${shortResp.status} ${await shortResp.text()}`,
+    );
+  }
+  const shortJson = (await shortResp.json()) as {
+    access_token: string;
+    token_type: string;
+    expires_in?: number;
+  };
+
+  // Step 2 — short-lived → long-lived (~60 days).
+  const longUrl = new URL(`${GRAPH}/oauth/access_token`);
+  longUrl.searchParams.set("grant_type", "fb_exchange_token");
+  longUrl.searchParams.set("client_id", appId);
+  longUrl.searchParams.set("client_secret", appSecret);
+  longUrl.searchParams.set("fb_exchange_token", shortJson.access_token);
+  const longResp = await fetch(longUrl.toString());
+  if (!longResp.ok) {
+    throw new Error(
+      `FB long-lived exchange failed: ${longResp.status} ${await longResp.text()}`,
+    );
+  }
+  const longJson = (await longResp.json()) as {
+    access_token: string;
+    token_type: string;
+    expires_in?: number;
+  };
+
+  const expiresInSec = longJson.expires_in ?? 60 * 24 * 60 * 60; // default 60d
+  return {
+    access_token: longJson.access_token,
+    expires_at: new Date(Date.now() + expiresInSec * 1000).toISOString(),
+  };
+}
+
+export async function getFacebookUserProfile(
+  userToken: string,
+): Promise<{ id: string; name: string }> {
+  const url = new URL(`${GRAPH}/me`);
+  url.searchParams.set("fields", "id,name");
+  url.searchParams.set("access_token", userToken);
+  const resp = await fetch(url.toString());
+  if (!resp.ok) {
+    throw new Error(`FB /me failed: ${resp.status} ${await resp.text()}`);
+  }
+  return (await resp.json()) as { id: string; name: string };
+}
+
+/* -------------------- Token storage on user_integrations -------------------- */
+
+export type FacebookConfig = {
+  user_access_token: string;
+  user_id: string;
+  user_name: string;
+  expires_at: string;
+  scopes: string[];
+};
+
+export async function getFacebookConfig(): Promise<FacebookConfig | null> {
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("user_integrations")
+    .select("state, config")
+    .eq("integration_id", "facebook-lead-forms")
+    .maybeSingle();
+  if (!data || data.state !== "connected") return null;
+  const cfg = data.config as Partial<FacebookConfig> | null;
+  if (!cfg?.user_access_token) return null;
+  return cfg as FacebookConfig;
+}
+
+export async function saveFacebookConfig(cfg: FacebookConfig): Promise<void> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) throw new Error("Not signed in");
+  await supabase.from("user_integrations").upsert(
+    {
+      workspace_user_id: userId,
+      integration_id: "facebook-lead-forms",
+      state: "connected",
+      config: cfg,
+      connected_at: new Date().toISOString(),
+    },
+    { onConflict: "workspace_user_id,integration_id" },
+  );
+}
+
+export async function disconnectFacebook(): Promise<void> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return;
+  await supabase
+    .from("user_integrations")
+    .update({ state: "disconnected", config: {} })
+    .eq("workspace_user_id", userId)
+    .eq("integration_id", "facebook-lead-forms");
+  // Also drop the persisted pages so a future re-connect starts clean.
+  await supabase
+    .from("facebook_pages")
+    .delete()
+    .eq("workspace_user_id", userId);
+}
+
+/* -------------------- Graph API wrappers -------------------- */
+
+export type FacebookPage = {
+  id: string;
+  name: string;
+  access_token: string;       // long-lived page token
+  category?: string;
+  tasks?: string[];
+};
+
+export async function listUserPages(
+  userToken: string,
+): Promise<FacebookPage[]> {
+  // /me/accounts paginates; in practice clients have <50 pages — we
+  // grab one big page, paginating only if there's a `next`.
+  const all: FacebookPage[] = [];
+  let url: string | null = `${GRAPH}/me/accounts?limit=100&fields=id,name,access_token,category,tasks&access_token=${encodeURIComponent(userToken)}`;
+  while (url) {
+    const resp: Response = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(
+        `FB /me/accounts failed: ${resp.status} ${await resp.text()}`,
+      );
+    }
+    const json = (await resp.json()) as {
+      data: FacebookPage[];
+      paging?: { next?: string };
+    };
+    all.push(...(json.data ?? []));
+    url = json.paging?.next ?? null;
+  }
+  return all;
+}
+
+/** Subscribe a page to the leadgen webhook field. Uses the PAGE
+ *  access token (NOT the user token). */
+export async function subscribePageToLeadgen(opts: {
+  pageId: string;
+  pageAccessToken: string;
+}): Promise<void> {
+  const url = new URL(`${GRAPH}/${opts.pageId}/subscribed_apps`);
+  const body = new URLSearchParams({
+    subscribed_fields: "leadgen",
+    access_token: opts.pageAccessToken,
+  });
+  const resp = await fetch(url.toString(), { method: "POST", body });
+  if (!resp.ok) {
+    throw new Error(
+      `Subscribe leadgen failed for ${opts.pageId}: ${resp.status} ${await resp.text()}`,
+    );
+  }
+}
+
+export async function unsubscribePageFromLeadgen(opts: {
+  pageId: string;
+  pageAccessToken: string;
+}): Promise<void> {
+  const url = new URL(`${GRAPH}/${opts.pageId}/subscribed_apps`);
+  url.searchParams.set("access_token", opts.pageAccessToken);
+  const resp = await fetch(url.toString(), { method: "DELETE" });
+  if (!resp.ok) {
+    // Treat "already unsubscribed" as success — Meta returns 400 with
+    // a specific error code in that case.
+    const text = await resp.text();
+    if (!text.includes("already")) {
+      throw new Error(`Unsubscribe leadgen failed: ${resp.status} ${text}`);
+    }
+  }
+}
+
+/* -------------------- Lead retrieval -------------------- */
+
+export type FacebookLeadField = {
+  name: string;
+  values: string[];
+};
+
+export type FacebookLead = {
+  id: string;
+  created_time: string;
+  ad_id?: string;
+  ad_name?: string;
+  adset_id?: string;
+  adset_name?: string;
+  campaign_id?: string;
+  campaign_name?: string;
+  form_id?: string;
+  field_data: FacebookLeadField[];
+};
+
+/** Fetch the full lead by its leadgen_id. Needs the PAGE access token
+ *  for the page that owns the form. */
+export async function fetchLeadData(opts: {
+  leadgenId: string;
+  pageAccessToken: string;
+}): Promise<FacebookLead> {
+  const url = new URL(`${GRAPH}/${opts.leadgenId}`);
+  url.searchParams.set(
+    "fields",
+    "id,created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,field_data",
+  );
+  url.searchParams.set("access_token", opts.pageAccessToken);
+  const resp = await fetch(url.toString());
+  if (!resp.ok) {
+    throw new Error(
+      `Fetch lead ${opts.leadgenId} failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  return (await resp.json()) as FacebookLead;
+}

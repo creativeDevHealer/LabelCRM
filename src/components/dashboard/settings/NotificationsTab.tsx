@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { updateNotificationsAction } from "@/app/dashboard/settings/actions";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 import type {
   NotificationPreferences,
   NotificationPreferencesInput,
@@ -133,9 +134,11 @@ export function NotificationsTab({
           type="button"
           onClick={() => void handleSave()}
           disabled={saving || !dirty}
-          className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          aria-busy={saving || undefined}
+          className="relative inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
-          {saving ? "שומר…" : "שמירת שינויים"}
+          <span className={saving ? "invisible" : ""}>שמירת שינויים</span>
+          <ButtonSpinner loading={saving} />
         </button>
       </div>
     </div>

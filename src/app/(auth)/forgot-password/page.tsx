@@ -69,8 +69,8 @@ export default function ForgotPasswordPage() {
           </p>
         )}
 
-        <Button type="submit" className="mt-2" disabled={pending}>
-          {pending ? "שולח..." : "שלח קישור איפוס"}
+        <Button type="submit" className="mt-2" loading={pending}>
+          שלח קישור איפוס
         </Button>
       </form>
 

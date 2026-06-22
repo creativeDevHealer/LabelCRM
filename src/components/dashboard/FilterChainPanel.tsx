@@ -16,6 +16,7 @@ import {
 } from "@/lib/dashboard-utils";
 import { PanelHeader } from "@/components/dashboard/Toolbar";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { DatePickerField } from "@/components/ui/DatePickerField";
 
 /**
  * Recursive, type-aware filter editor.
@@ -417,11 +418,10 @@ function ValueEditor<C extends string>({
 
   if (type === "date") {
     return (
-      <input
-        type="date"
-        value={single}
-        onChange={(e) => onChange({ kind: "single", v: e.target.value })}
-        className={inputCls}
+      <DatePickerField
+        value={single || null}
+        onChange={(iso) => onChange({ kind: "single", v: iso ?? "" })}
+        placeholder="בחר תאריך"
       />
     );
   }

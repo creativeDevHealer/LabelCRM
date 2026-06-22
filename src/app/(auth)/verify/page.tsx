@@ -92,8 +92,12 @@ function VerifyForm() {
           <p className="text-[13px] text-[var(--color-success)]">{info}</p>
         )}
 
-        <Button type="submit" disabled={pending || token.length !== 6}>
-          {pending ? "מאמת..." : "אימות וסיום הרשמה"}
+        <Button
+          type="submit"
+          disabled={token.length !== 6}
+          loading={pending}
+        >
+          אימות וסיום הרשמה
         </Button>
 
         <div className="flex items-center gap-3">

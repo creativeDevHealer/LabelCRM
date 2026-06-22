@@ -121,8 +121,8 @@ function LoginForm() {
           </p>
         )}
 
-        <Button type="submit" className="mt-2" disabled={pending}>
-          {pending ? "מתחבר..." : "התחברות"}
+        <Button type="submit" className="mt-2" loading={pending}>
+          התחברות
         </Button>
       </form>
 

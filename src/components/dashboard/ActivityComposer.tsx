@@ -4,6 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { CalendarIcon, MicIcon, SendIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 import {
   renderActivityBody,
   type MentionClickHandlers,
@@ -86,6 +87,11 @@ type Props = {
   onSubmit: () => void;
   submitLabel?: string;
   disabled?: boolean;
+  /** When true, the submit button replaces its content with a spinner
+   *  (no text, no icon) and is force-disabled. Parents that don't
+   *  pass this still get the legacy behavior — button stays enabled
+   *  unless `disabled` is true. */
+  submitting?: boolean;
   onAttach?: (files: FileList) => void;
 };
 
@@ -191,6 +197,7 @@ export function ActivityComposer({
   onSubmit,
   submitLabel = "הוספת תיעוד",
   disabled,
+  submitting = false,
   onAttach,
 }: Props) {
   const [emojiOpen, setEmojiOpen] = React.useState(false);
@@ -586,11 +593,20 @@ export function ActivityComposer({
           <button
             type="button"
             onClick={onSubmit}
-            disabled={disabled || !draft.trim()}
-            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-[#1C1C1C] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={disabled || submitting || !draft.trim()}
+            aria-busy={submitting || undefined}
+            className="relative inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-[#1C1C1C] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <span>{submitLabel}</span>
-            <SendIcon size={16} />
+            <span
+              className={[
+                "inline-flex items-center gap-2",
+                submitting ? "invisible" : "",
+              ].join(" ")}
+            >
+              <span>{submitLabel}</span>
+              <SendIcon size={16} />
+            </span>
+            <ButtonSpinner loading={submitting} />
           </button>
         </div>
       </div>

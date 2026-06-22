@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { XIcon, CalendarIcon } from "@/components/icons";
+import { XIcon, CalendarIcon, SpinnerIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { DatePickerField } from "@/components/ui/DatePickerField";
 import { Dropdown } from "@/components/ui/Dropdown";
 import type { Contact } from "@/lib/db/contact-types";
 import {
@@ -321,9 +322,20 @@ export function NewPipelineItemDialog({
             type="button"
             onClick={submit}
             disabled={submitting}
-            className="h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="relative h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            יצירת הזדמנות
+            <span className={submitting ? "invisible" : ""}>
+              יצירת הזדמנות
+            </span>
+            {submitting && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 grid place-items-center"
+              >
+                <SpinnerIcon size={18} />
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -596,11 +608,10 @@ function DynamicFieldInput({
     );
   if (field.type === "date")
     return (
-      <input
-        type="date"
-        value={typeof value === "string" ? value : ""}
-        onChange={(e) => onChange(e.target.value || null)}
-        className={cls}
+      <DatePickerField
+        value={typeof value === "string" ? value : null}
+        onChange={(iso) => onChange(iso)}
+        placeholder="בחר תאריך"
       />
     );
   if (field.type === "dropdown")

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { SpinnerIcon } from "@/components/icons";
 import {
   type Calendar,
   CALENDAR_COLOR_PALETTE,
@@ -164,9 +165,20 @@ export function NewCalendarDialog({
             type="button"
             onClick={submit}
             disabled={submitting}
-            className="h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="relative h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            {initial ? "שמור שינויים" : "שמור"}
+            <span className={submitting ? "invisible" : ""}>
+              {initial ? "שמור שינויים" : "שמור"}
+            </span>
+            {submitting && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 grid place-items-center"
+              >
+                <SpinnerIcon size={18} />
+              </span>
+            )}
           </button>
         </div>
       </div>

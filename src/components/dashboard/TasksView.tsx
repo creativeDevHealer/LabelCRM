@@ -18,9 +18,16 @@ import {
   CheckIcon,
   LayersIcon,
   SearchIcon,
+  SpinnerIcon,
 } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { BulkActionBar } from "@/components/ui/BulkActionBar";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import {
+  SkeletonActivityList,
+  SkeletonDrawerBody,
+} from "@/components/ui/Skeleton";
 import type { Contact as CrmContact } from "@/lib/db/contact-types";
 import type {
   Task,
@@ -576,17 +583,45 @@ export function TasksView({
   } | null>(null);
 
   const [excelOpen, setExcelOpen] = React.useState(false);
-  const [bulkStatusOpen, setBulkStatusOpen] = React.useState(false);
-  const [toast, setToast] = React.useState<string | null>(null);
-  // Only permanent deletes offer "undo"; edits never show an undo notification.
-  const [toastUndo, setToastUndo] = React.useState(false);
-  const [errorToast, setErrorToast] = React.useState<string | null>(null);
+  // Bulk-status dropdown state lives inside `BulkActionBar` now —
+  // nothing to track at this level anymore.
+  // Unified toast plumbing — see src/components/ui/Toast.tsx. The hook
+  // manages a single visible toast at a time, auto-dismiss timing, and
+  // the undo callback. Spec 5.3 follow-up: same toast component is
+  // used across all views (Tasks/Contacts/Documents/Pipelines/etc).
+  const { toast, showToast: showToastRaw, dismissToast } = useToast();
   const undoRef = React.useRef<(() => void) | null>(null);
 
-  const showToast = React.useCallback((message: string, undoable = false) => {
-    setToast(message);
-    setToastUndo(undoable);
-  }, []);
+  // Back-compat shim — existing call sites call `showToast(msg, undoable)`.
+  // The hook expects a richer options object, so we adapt here.
+  const showToast = React.useCallback(
+    (message: string, undoable = false) => {
+      if (undoable) {
+        showToastRaw({
+          message,
+          variant: "success",
+          onUndo: () => {
+            undoRef.current?.();
+            undoRef.current = null;
+          },
+        });
+      } else {
+        // Same green pill, just no undo button — matches the original
+        // Contacts/Tasks behavior the client signed off on.
+        showToastRaw({ message });
+      }
+    },
+    [showToastRaw],
+  );
+
+  // setErrorToast — back-compat shim routing through the unified hook
+  // as the "error" variant.
+  const setErrorToast = React.useCallback(
+    (message: string | null) => {
+      if (message) showToastRaw({ message, variant: "error" });
+    },
+    [showToastRaw],
+  );
 
   const commitDelete = useDelayedDelete(
     setContacts,
@@ -595,23 +630,9 @@ export function TasksView({
     setErrorToast,
   );
 
-  React.useEffect(() => {
-    if (!toast) return;
-    // Undo button is only live for UNDO_MS (3s); keep the toast on screen for
-    // exactly that long so it can't outlive the action it's offering to undo.
-    const t = window.setTimeout(() => setToast(null), UNDO_MS);
-    return () => window.clearTimeout(t);
-  }, [toast]);
-
-  React.useEffect(() => {
-    if (!errorToast) return;
-    const t = window.setTimeout(() => setErrorToast(null), 4000);
-    return () => window.clearTimeout(t);
-  }, [errorToast]);
-
   // Optimistic create: show the row immediately with a temp id, then swap in
   // the persisted row (real id) — or roll it back if the server rejects.
-  const addContact = (input: ContactInput) => {
+  const addContact = async (input: ContactInput) => {
     const tempId = `tmp_${Date.now()}`;
     const optimistic: Contact = {
       id: tempId,
@@ -629,17 +650,16 @@ export function TasksView({
       createdAt: new Date().toISOString(),
     };
     setContacts((prev) => [optimistic, ...prev]);
-    void createTaskAction(input).then((res) => {
-      if (res.error || !res.data) {
-        setContacts((prev) => prev.filter((c) => c.id !== tempId));
-        setErrorToast(res.error ?? "יצירת משימה נכשלה");
-        return;
-      }
-      const saved = res.data;
-      setContacts((prev) =>
-        prev.map((c) => (c.id === tempId ? saved : c)),
-      );
-    });
+    // Awaiting the server call lets the dialog keep its spinner up
+    // until the row is actually persisted.
+    const res = await createTaskAction(input);
+    if (res.error || !res.data) {
+      setContacts((prev) => prev.filter((c) => c.id !== tempId));
+      setErrorToast(res.error ?? "יצירת משימה נכשלה");
+      return;
+    }
+    const saved = res.data;
+    setContacts((prev) => prev.map((c) => (c.id === tempId ? saved : c)));
   };
 
   // Persist an edit. `silent` skips the success toast (used for drawer edits,
@@ -744,7 +764,6 @@ export function TasksView({
       });
       byStatus.forEach((bIds, st) => void setTasksStatusAction(bIds, st));
     };
-    setBulkStatusOpen(false);
     showToast("הפעולה בוצעה בהצלחה", true);
   };
   // Segmentation tabs — static defaults for SSR; restored from localStorage after mount.
@@ -2023,8 +2042,8 @@ export function TasksView({
           linkableTasks={contacts}
           customFields={customFields}
           onClose={() => setNewContactOpen(false)}
-          onSave={(c) => {
-            addContact(c);
+          onSave={async (c) => {
+            await addContact(c);
             setNewContactOpen(false);
           }}
         />
@@ -2055,6 +2074,7 @@ export function TasksView({
           currentUser={currentUser}
           undoRef={undoRef}
           onSuccessToast={showToast}
+          onErrorToast={setErrorToast}
           onClose={() => setOpenContact(null)}
           onDelete={() => {
             deleteContactsById([openContact.id]);
@@ -2130,223 +2150,24 @@ export function TasksView({
       )}
 
       {/* Bulk-actions bar — floats at the bottom when rows are selected. */}
-      {selected.size > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="pointer-events-auto flex items-center gap-5 rounded-[8px] bg-white px-6 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            <div className="flex items-center gap-3 pl-10">
-              <span className="grid h-5 w-5 shrink-0 place-items-center rounded-lg bg-white text-[var(--color-primary-strong)] ring-1 ring-[var(--color-primary-soft)]">
-                <CheckIcon size={13} strokeWidth={2.5} />
-              </span>
-              <div className="flex flex-col text-right leading-tight">
-                <span className="text-[13px]">
-                  <span className="font-bold text-[var(--color-fg)]">
-                    {selected.size}
-                  </span>{" "}
-                  <span className="font-semibold text-[var(--color-primary-strong)]">
-                    פריטים
-                  </span>
-                </span>
-                <span className="text-[12px] text-[var(--color-fg-muted)]">
-                  נבחרו לביצוע פעולה
-                </span>
-              </div>
-            </div>
+      <BulkActionBar
+        count={selected.size}
+        noun="פריטים"
+        onClearSelection={clearSelection}
+        onDelete={() => setConfirmBulkDelete(true)}
+        statusOptions={STATUS_MENU.map((opt) => ({
+          value: opt.value,
+          label: opt.label,
+          dot: STATUS_CONFIG[opt.value].dot,
+        }))}
+        onStatusChange={(v) => setStatusForSelected(v as ContactStatus)}
+      />
 
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="h-9 rounded-[8px] border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-            >
-              בטל בחירה
-            </button>
-
-            {/* Divider between "cancel" and "change status". */}
-            <span
-              aria-hidden="true"
-              className="h-9 w-px shrink-0 bg-[var(--color-border)]"
-            />
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setBulkStatusOpen((o) => !o)}
-                aria-expanded={bulkStatusOpen}
-                className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                <span>שינוי סטטוס</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-              {bulkStatusOpen && (
-                <div
-                  role="menu"
-                  className="absolute bottom-full right-0 mb-2 w-[180px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
-                >
-                  {STATUS_MENU.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setStatusForSelected(opt.value)}
-                      className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-right text-[14px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-                    >
-                      <span>{opt.label}</span>
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: STATUS_CONFIG[opt.value].dot,
-                        }}
-                      />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Divider between the status/cancel actions and delete. */}
-            <span
-              aria-hidden="true"
-              className="h-9 w-px shrink-0 bg-[var(--color-border)]"
-            />
-
-            <button
-              type="button"
-              onClick={() => setConfirmBulkDelete(true)}
-              className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-              </svg>
-              <span>מחיקה</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Success toast with undo — top center. */}
-      {toast && (
-        <div className="pointer-events-none fixed inset-x-0 top-6 z-[80] flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="dialog-anim-card pointer-events-auto flex min-w-[380px] items-center gap-3 rounded-[10px] bg-[#B8FFD9] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]"
-          >
-            {/* Check — green ring circle, rightmost (RTL start). */}
-            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] border-[#1FC77A] bg-white text-[#1FC77A]">
-              <CheckIcon size={11} strokeWidth={3} />
-            </span>
-            <span className="text-[13px] font-bold text-[var(--color-fg)]">
-              {toast}
-            </span>
-
-            {/* Push the undo + close to the left edge. */}
-            <div className="flex-1" />
-
-            {toastUndo && (
-              <button
-                type="button"
-                onClick={() => {
-                  undoRef.current?.();
-                  undoRef.current = null;
-                  setToast(null);
-                }}
-                className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
-              >
-                ביטל הפעולה
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              aria-label="סגור"
-              className="grid h-5 w-5 shrink-0 place-items-center text-[var(--color-fg)] transition-opacity hover:opacity-60"
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {errorToast && (
-        <div className="pointer-events-none fixed inset-x-0 top-6 z-[90] flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="dialog-anim-card pointer-events-auto flex min-w-[380px] items-center gap-3 rounded-[10px] bg-[#FFE0E2] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]"
-          >
-            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] border-[#FF2056] bg-white text-[#FF2056]">
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="3"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </span>
-            <span className="text-[13px] font-bold text-[var(--color-fg)]">
-              {errorToast}
-            </span>
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={() => setErrorToast(null)}
-              aria-label="סגור"
-              className="grid h-5 w-5 shrink-0 place-items-center text-[var(--color-fg)] transition-opacity hover:opacity-60"
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Project-wide toast — handles success+undo, info, and error
+          variants. See `src/components/ui/Toast.tsx`. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
     </div>
   );
 }
@@ -2367,7 +2188,9 @@ export function TaskFormDialog({
   hideLinkedContact = false,
 }: {
   onClose: () => void;
-  onSave: (c: ContactInput) => void;
+  // Returns a Promise so the dialog can await + show its spinner
+  // while the parent's optimistic insert + server round-trip resolve.
+  onSave: (c: ContactInput) => void | Promise<void>;
   initial?: Contact;
   /**
    * Field pre-fills for a NEW task (does NOT flip the dialog to edit mode).
@@ -2456,29 +2279,37 @@ export function TaskFormDialog({
   }, [onClose]);
 
   const valid = title.trim().length > 0;
-  const submit = () => {
-    if (!valid) return;
+  // Local submitting state — drives the spinner-only state on the
+  // save button while onSave's server round-trip resolves.
+  const [submitting, setSubmitting] = React.useState(false);
+  const submit = async () => {
+    if (!valid || submitting) return;
     const linked =
       entityType === "contact"
         ? linkableContacts.find((c) => c.id === linkedContactId)
         : null;
-    onSave({
-      title: title.trim(),
-      description: description.trim(),
-      dueDate: dueDate || null,
-      reminderAt: reminder ? new Date(reminder).toISOString() : null,
-      priority,
-      status,
-      assignee: assignee.trim(),
-      linkedEntity:
-        entityType === "contact" && linked
-          ? `${linked.fullName} • ${linked.company}`
-          : linkedEntity.trim(),
-      linkedContactId:
-        entityType === "contact" ? linkedContactId || null : null,
-      linkedEntityType: entityType,
-      customFields: customValues,
-    });
+    setSubmitting(true);
+    try {
+      await onSave({
+        title: title.trim(),
+        description: description.trim(),
+        dueDate: dueDate || null,
+        reminderAt: reminder ? new Date(reminder).toISOString() : null,
+        priority,
+        status,
+        assignee: assignee.trim(),
+        linkedEntity:
+          entityType === "contact" && linked
+            ? `${linked.fullName} • ${linked.company}`
+            : linkedEntity.trim(),
+        linkedContactId:
+          entityType === "contact" ? linkedContactId || null : null,
+        linkedEntityType: entityType,
+        customFields: customValues,
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const fieldCls =
@@ -2808,22 +2639,40 @@ export function TaskFormDialog({
           <button
             type="button"
             onClick={submit}
-            disabled={!valid}
-            className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#5C4DFF] px-6 text-[14px] font-semibold text-white shadow-[0_8px_20px_rgba(92,77,255,0.35)] transition-opacity hover:opacity-95 disabled:cursor-not-allowed"
+            disabled={!valid || submitting}
+            aria-busy={submitting || undefined}
+            className="relative inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#5C4DFF] px-6 text-[14px] font-semibold text-white shadow-[0_8px_20px_rgba(92,77,255,0.35)] transition-opacity hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              aria-hidden="true"
+            {/* Children stay in layout (invisible) so the button keeps
+                its width while the spinner overlay is centered. */}
+            <span
+              className={[
+                "inline-flex items-center gap-2",
+                submitting ? "invisible" : "",
+              ].join(" ")}
             >
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            <span>{isEdit ? "שמור שינויים" : "יצירת משימה"}</span>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>{isEdit ? "שמור שינויים" : "יצירת משימה"}</span>
+            </span>
+            {submitting && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 grid place-items-center"
+              >
+                <SpinnerIcon size={18} />
+              </span>
+            )}
           </button>
         </div>
       </div>
@@ -2954,6 +2803,7 @@ export function TaskDrawer({
   currentUser = "אני",
   undoRef,
   onSuccessToast,
+  onErrorToast,
   onClose,
   onDelete,
   onSave,
@@ -2966,6 +2816,7 @@ export function TaskDrawer({
   currentUser?: string;
   undoRef: React.MutableRefObject<(() => void) | null>;
   onSuccessToast: (msg: string, undoable?: boolean) => void;
+  onErrorToast: (msg: string) => void;
   onClose: () => void;
   onDelete: () => void;
   onSave: (patch: ContactInput) => void;
@@ -3366,9 +3217,32 @@ export function TaskDrawer({
                 </button>
               </div>
             </div>
+          </div>
 
-            {/* Quick actions — RTL order: סמן כבוצע (right) → תאום (mid) → דחה (left) */}
-            <div className="mt-4 grid grid-cols-3 gap-3">
+          {/* Body — single outer scroll. Details flow naturally; the
+              activity card at the bottom is collapsible (default closed),
+              so when it's open it caps at 60vh and scrolls internally
+              without shoving the task details off-screen. */}
+          {/* `@container` makes the form grids inside respond to the
+              drawer's own width (drag-resize), not the viewport.
+              Whole-body skeleton while activities fetch — quick
+              actions, details card, activity log all appear as
+              placeholders together. */}
+          <div className="scrollbar-modern @container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
+            {acts === null && (
+              <SkeletonDrawerBody
+                sections={1}
+                quickActions={3}
+                withHeader={false}
+              />
+            )}
+            <div className={acts === null ? "hidden" : "space-y-4"}>
+            {/* Quick actions — RTL order: סמן כבוצע (right) → תאום
+                (mid) → דחה (left). Moved out of the header into the
+                body so they're covered by the skeleton during the
+                open-time fetch (consistent with the Contact /
+                Pipeline / Document drawers). */}
+            <div className="grid grid-cols-3 gap-3">
               <button
                 type="button"
                 onClick={() => onSave({ ...patchOf(task), status: "הושלם" })}
@@ -3426,16 +3300,6 @@ export function TaskDrawer({
                 </span>
               </button>
             </div>
-          </div>
-
-          {/* Body — single outer scroll. Details flow naturally; the
-              activity card at the bottom is collapsible (default closed),
-              so when it's open it caps at 60vh and scrolls internally
-              without shoving the task details off-screen. */}
-          {/* `@container` makes the form grids inside respond to the
-              drawer's own width (drag-resize), not the viewport. */}
-          <div className="scrollbar-modern @container flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-            <div className="space-y-4">
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
               {/* Whole header row toggles the section — same chrome as
                   the Contact / Document / Pipeline drawers: lavender
@@ -3705,7 +3569,7 @@ export function TaskDrawer({
             <div
               className={[
                 "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
-                actExpanded ? "flex max-h-[60vh] flex-col" : "",
+                actExpanded ? "flex h-[60vh] min-h-[300px] flex-col" : "",
               ].join(" ")}
             >
               <button
@@ -3716,7 +3580,7 @@ export function TaskDrawer({
               >
                 <span className="flex items-center gap-2.5">
                   <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
-                    <ChatGlyph />
+                    <ChatBubbleGlyph />
                   </span>
                   <span className="flex items-center gap-2">
                     <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
@@ -3744,11 +3608,9 @@ export function TaskDrawer({
                 </p>
               )}
 
-              {acts === null && (
-                <p className="py-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
-                  טוען…
-                </p>
-              )}
+              {/* Replaces the older "טוען…" text — skeleton rows give
+                  the user the shape of the upcoming content. */}
+              {acts === null && <SkeletonActivityList rows={3} className="py-2" />}
               {acts?.length === 0 && acts !== null && (
                 <p className="pb-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
                   אין תיעוד עדיין
@@ -3766,15 +3628,13 @@ export function TaskDrawer({
                       feed. The DB returns activities newest-first. */}
                   {[...(acts ?? [])].reverse().map((a) => {
                     const isSystem =
-                      a.author === "מערכת" || a.role === "מערכת";
+                      a.author === "מערכת" ||
+                      a.role === "מערכת" ||
+                      a.author === "אוטומציה";
                     return (
                       <div key={a.id} className="relative pr-10">
                         <span className="absolute right-0 top-4 z-[1] grid h-8 w-8 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-primary-strong)] shadow-[0_2px_6px_rgba(15,17,21,0.08)]">
-                          {isSystem ? (
-                            <GearGlyph />
-                          ) : (
-                            <ChatGlyph small />
-                          )}
+                          {isSystem ? <GearGlyph /> : <ChatGlyphSmall />}
                         </span>
                         <div className="rounded-xl border border-[var(--color-border-soft)] bg-white px-4 py-3">
                           <div className="flex items-center justify-between gap-3">
@@ -3793,10 +3653,10 @@ export function TaskDrawer({
                               className="inline-flex shrink-0 items-center gap-1 text-[12px] tabular-nums text-[var(--color-fg-subtle)]"
                             >
                               {fmtDateTime(a.occurredAt)}
-                              <ClockGlyph />
+                              <ClockTinyGlyph />
                             </span>
                           </div>
-                          <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                          <p className="mt-2.5 whitespace-pre-wrap text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                             {renderActivityBody(a.body, mentionOptions, {
                               onContactClick: (id) => {
                                 const found = linkableContacts.find(
@@ -3891,7 +3751,11 @@ export function TaskDrawer({
           onUploadFiles={handleContactUpload}
           undoRef={contactUndoRef}
           onSuccessToast={(msg: string) => onSuccessToast(msg)}
-          onErrorToast={(msg: string) => onSuccessToast(msg)}
+          // Bug fix: errors used to be misrouted through
+          // onSuccessToast, which rendered failure messages as GREEN
+          // success cards. Now they go through onErrorToast which is
+          // wired to the error variant.
+          onErrorToast={(msg: string) => onErrorToast(msg)}
           childrenRefreshKey={0}
         />
       )}
@@ -4060,6 +3924,58 @@ function MailGlyph() {
     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <rect x="3" y="5" width="18" height="14" rx="2" />
       <path d="m3 7 9 6 9-6" />
+    </svg>
+  );
+}
+function ChatBubbleGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+function ChatGlyphSmall() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+function ClockTinyGlyph() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
     </svg>
   );
 }

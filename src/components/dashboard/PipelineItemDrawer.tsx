@@ -13,6 +13,12 @@ import {
 } from "@/lib/use-section-order";
 import { BriefcaseIcon, CalendarIcon, LayersIcon, MailIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { DatePickerField } from "@/components/ui/DatePickerField";
+import {
+  SkeletonActivityList,
+  SkeletonDrawerBody,
+  SkeletonEntityList,
+} from "@/components/ui/Skeleton";
 import type { Contact } from "@/lib/db/contact-types";
 import {
   type DynamicFieldDef,
@@ -114,6 +120,10 @@ export function PipelineItemDrawer({
   const [activities, setActivities] = React.useState<PipelineItemActivity[]>(
     [],
   );
+  // True while the initial activities + attachments fetch is in flight.
+  // Drives a `<SkeletonActivityList>` placeholder in the activity card
+  // so users don't see an empty "no activities" state mid-load.
+  const [initialDataLoading, setInitialDataLoading] = React.useState(true);
   // Ref to the activity list's scroll container so we can reset to top
   // after a new entry is added (the list is sorted newest-first).
   const activityListRef = React.useRef<HTMLDivElement | null>(null);
@@ -270,11 +280,15 @@ export function PipelineItemDrawer({
 
   React.useEffect(() => {
     let live = true;
-    getItemActivitiesAction(item.id).then((a) => {
-      if (live) setActivities(a);
-    });
-    listItemAttachmentsAction(item.id).then((a) => {
-      if (live) setAttachments(a);
+    setInitialDataLoading(true);
+    Promise.all([
+      getItemActivitiesAction(item.id),
+      listItemAttachmentsAction(item.id),
+    ]).then(([a, atts]) => {
+      if (!live) return;
+      setActivities(a);
+      setAttachments(atts);
+      setInitialDataLoading(false);
     });
     return () => {
       live = false;
@@ -489,9 +503,30 @@ export function PipelineItemDrawer({
               </button>
             </div>
           </div>
+        </div>
 
-          {/* Quick actions */}
-          <div className="mt-4 grid grid-cols-3 gap-3">
+        {/* Body — single internal scroll container (spec). `@container`
+            lets the form grids inside respond to the drawer's own width
+            (drag-resize), not the viewport. */}
+        <div className="scrollbar-modern @container flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {/* Whole-body skeleton while activities + attachments
+              fetch on drawer open. Covers quick action row, section
+              cards, and activity card — no real content shows
+              mixed with skeleton. The loaded branch is wrapped in a
+              `space-y-4` div so its children get the same vertical
+              spacing the parent would have given them directly. */}
+          {initialDataLoading && (
+            <SkeletonDrawerBody
+              sections={4}
+              quickActions={3}
+              withHeader={false}
+            />
+          )}
+          <div className={initialDataLoading ? "hidden" : "space-y-4"}>
+          {/* Quick actions — moved out of the header into the body
+              so they're covered by the open-time skeleton, matching
+              the Contact / Document / Task drawers. */}
+          <div className="grid grid-cols-3 gap-3">
             <QuickActionButton
               icon={<PersonPlusGlyph />}
               label="גש לאיש קשר"
@@ -508,12 +543,6 @@ export function PipelineItemDrawer({
               onClick={() => onToast("תיאום פגישה")}
             />
           </div>
-        </div>
-
-        {/* Body — single internal scroll container (spec). `@container`
-            lets the form grids inside respond to the drawer's own width
-            (drag-resize), not the viewport. */}
-        <div className="scrollbar-modern @container flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {/* Date-picker popups for deadline / follow-up / reminder.
               They're position:absolute anchors triggered by buttons
               inside the Main details section. Rendered up here, before
@@ -793,7 +822,11 @@ export function PipelineItemDrawer({
                 />
               </label>
             </div>
-            {attachments.length === 0 ? (
+            {initialDataLoading ? (
+              /* Skeleton placeholder while attachments fetch on open
+                 — prevents an empty "no files" flash. */
+              <SkeletonEntityList rows={2} className="py-1" />
+            ) : attachments.length === 0 ? (
               <p className="py-2 text-center text-[12px] text-[var(--color-fg-subtle)]">
                 אין קבצים מצורפים
               </p>
@@ -907,7 +940,12 @@ export function PipelineItemDrawer({
                   {actErr}
                 </p>
               )}
-              {activities.length === 0 ? (
+              {initialDataLoading ? (
+                /* Skeleton placeholder while the activities fetch runs.
+                   Prevents the brief "no activities yet" flash before
+                   data arrives. */
+                <SkeletonActivityList rows={3} className="pb-2" />
+              ) : activities.length === 0 ? (
                 <p className="pb-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
                   אין תיעוד עדיין
                 </p>
@@ -947,10 +985,10 @@ export function PipelineItemDrawer({
                               className="inline-flex shrink-0 items-center gap-1 text-[12px] tabular-nums text-[var(--color-fg-subtle)]"
                             >
                               {fmtDateTime(a.occurredAt)}
-                              <ClockGlyph small />
+                              <ClockTinyGlyph />
                             </span>
                           </div>
-                          <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                          <p className="mt-2.5 whitespace-pre-wrap text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                             {renderActivityBody(a.body, mentionOptions, {
                               // Open clicked contact mentions as overlay
                               // on top of this drawer instead of routing
@@ -1030,6 +1068,8 @@ export function PipelineItemDrawer({
             </div>
             </>
             )}
+          </div>
+          {/* close the loading-hidden wrapper */}
           </div>
         </div>
       </aside>
@@ -1751,11 +1791,10 @@ function DynamicFieldEditor({
         />
       )}
       {field.type === "date" && (
-        <input
-          type="date"
-          defaultValue={typeof value === "string" ? value : ""}
-          onBlur={(e) => onChange(e.target.value || null)}
-          className={inputCls}
+        <DatePickerField
+          value={typeof value === "string" ? value : null}
+          onChange={(iso) => onChange(iso)}
+          placeholder="בחר תאריך"
         />
       )}
       {field.type === "dropdown" && (
@@ -1942,6 +1981,24 @@ function ClockGlyph({ small = false }: { small?: boolean }) {
     <svg
       width={s}
       height={s}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  );
+}
+function ClockTinyGlyph() {
+  return (
+    <svg
+      width="11"
+      height="11"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"

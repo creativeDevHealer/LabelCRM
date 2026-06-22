@@ -6,6 +6,7 @@ import {
   uploadLogoAction,
 } from "@/app/dashboard/settings/actions";
 import type { SystemSettings } from "@/lib/db/settings-types";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 
 export function GeneralTab({ initial }: { initial: SystemSettings }) {
   // `settings` = the live draft the form binds to.
@@ -220,9 +221,11 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
           type="button"
           onClick={() => void handleSave()}
           disabled={saving || uploading || !dirty}
-          className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-busy={saving || undefined}
+          className="relative inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {saving ? "שומר…" : "שמירת שינויים"}
+          <span className={saving ? "invisible" : ""}>שמירת שינויים</span>
+          <ButtonSpinner loading={saving} />
         </button>
       </div>
     </div>

@@ -16,6 +16,8 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { LayersIcon, SearchIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import type { Contact } from "@/lib/db/contact-types";
 import type { Task } from "@/lib/db/task-types";
 import {
@@ -473,14 +475,9 @@ export function PipelinesView({
   const [pipelinePickerOpen, setPipelinePickerOpen] = React.useState(false);
   const [pipelineConfigPipeline, setPipelineConfigPipeline] =
     React.useState<Pipeline | null>(null);
-  const [toast, setToast] = React.useState<string | null>(null);
-  // Optional rich toast with an undo affordance (used for status / stage
-  // changes — spec calls those out as undoable; rename/description edits are
-  // NOT undoable per spec, so they stay on the plain `toast` string).
-  const [undoToast, setUndoToast] = React.useState<{
-    message: string;
-    onUndo: () => void;
-  } | null>(null);
+  // Unified toast — see src/components/ui/Toast.tsx. The single hook
+  // covers plain info, success+undo, and error variants in one place.
+  const { toast, showToast: showToastRaw, dismissToast } = useToast();
 
   // List-view column visibility + drag-order — toggled from "הסתר עמודות".
   const [hiddenCols, setHiddenCols] = React.useState<Set<string>>(new Set());
@@ -560,19 +557,42 @@ export function PipelinesView({
   const [wrapText, setWrapText] = React.useState(false);
   const [excelOpen, setExcelOpen] = React.useState(false);
 
-  const showToast = React.useCallback((m: string) => {
-    setToast(m);
-    window.setTimeout(() => setToast(null), 2400);
-  }, []);
+  // Back-compat shims for the legacy showToast / showUndoToast API.
+  // showToast → info pill; showUndoToast → success+undo green pill.
+  const showToast = React.useCallback(
+    // Same green pill — no undo for plain confirmations.
+    (m: string) => showToastRaw({ message: m }),
+    [showToastRaw],
+  );
 
   const showUndoToast = React.useCallback(
     (message: string, onUndo: () => void) => {
-      setUndoToast({ message, onUndo });
-      window.setTimeout(() => {
-        setUndoToast((t) => (t && t.message === message ? null : t));
-      }, 6000);
+      showToastRaw({ message, variant: "success", onUndo });
     },
-    [],
+    [showToastRaw],
+  );
+
+  // Soft-delete-with-undo for pipeline items. The hook flips the row
+  // out of local state immediately, commits the server delete after
+  // 3s, and re-inserts on undo (timer cleared, no server call made).
+  const undoRef = React.useRef<(() => void) | null>(null);
+  const setErrorToast = React.useCallback(
+    (msg: string) => showToastRaw({ message: msg, variant: "error" }),
+    [showToastRaw],
+  );
+  const commitItemDelete = useDelayedDelete<PipelineItem>(
+    setItems,
+    async (ids: string[]) => {
+      // The hook expects a single bulk-delete; call per id since we
+      // don't have a bulk action. Aggregate errors.
+      for (const id of ids) {
+        const r = await deletePipelineItemAction(id);
+        if (r.error) return { error: r.error };
+      }
+      return {};
+    },
+    undoRef,
+    setErrorToast,
   );
 
   // Hydrate user prefs after mount.
@@ -1442,15 +1462,18 @@ export function PipelinesView({
     return res.data;
   };
 
-  const handleDeleteItem = async (id: string) => {
-    const res = await deletePipelineItemAction(id);
-    if (res.error) {
-      showToast(res.error);
-      return;
-    }
-    setItems((prev) => prev.filter((i) => i.id !== id));
+  const handleDeleteItem = (id: string) => {
+    // Soft delete: 3-second undo window before the server delete
+    // commits. The hook handles the optimistic remove + re-insert on
+    // undo. Drawer closes immediately so the user can keep working.
+    const removed = items.find((i) => i.id === id);
+    if (!removed) return;
+    commitItemDelete([id], [removed]);
     if (openItem?.id === id) setOpenItem(null);
-    showToast("ההזדמנות נמחקה");
+    showUndoToast("ההזדמנות נמחקה", () => {
+      undoRef.current?.();
+      undoRef.current = null;
+    });
   };
 
   // Drag-and-drop (kanban): bulk-move via server, optimistic local update.
@@ -2313,71 +2336,10 @@ export function PipelinesView({
         />
       )}
 
-      {toast && (
-        <div className="pointer-events-none fixed inset-x-0 top-20 z-[100] flex justify-center px-4">
-          <div className="pointer-events-auto rounded-xl bg-[var(--color-fg)] px-5 py-3 text-[13px] font-medium text-white shadow-[0_12px_32px_rgba(15,17,21,0.18)]">
-            {toast}
-          </div>
-        </div>
-      )}
-
-      {undoToast && (
-        <div className="pointer-events-none fixed inset-x-0 top-6 z-[100] flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="dialog-anim-card pointer-events-auto flex min-w-[380px] items-center gap-3 rounded-[10px] bg-[#B8FFD9] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]"
-          >
-            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] border-[#1FC77A] bg-white text-[#1FC77A]">
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="3"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M20 6 9 17l-5-5" />
-              </svg>
-            </span>
-            <span className="text-[13px] font-bold text-[var(--color-fg)]">
-              {undoToast.message}
-            </span>
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={() => {
-                undoToast.onUndo();
-                setUndoToast(null);
-              }}
-              className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
-            >
-              ביטל הפעולה
-            </button>
-            <button
-              type="button"
-              onClick={() => setUndoToast(null)}
-              aria-label="סגור"
-              className="grid h-5 w-5 shrink-0 place-items-center text-[var(--color-fg)] transition-opacity hover:opacity-60"
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Project-wide toast — unified component. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
     </div>
   );
 }

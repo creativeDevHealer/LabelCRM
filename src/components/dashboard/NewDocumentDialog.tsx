@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CalendarIcon, XIcon } from "@/components/icons";
+import { CalendarIcon, SpinnerIcon, XIcon } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { PasswordInput } from "@/components/ui/PasswordInput";
@@ -511,17 +511,39 @@ export function NewDocumentDialog({
                 type="button"
                 onClick={() => submit(true)}
                 disabled={submitting}
-                className="h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                aria-busy={submitting || undefined}
+                className="relative h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {deliveryMethodSendLabel(deliveryMethod)}
+                <span className={submitting ? "invisible" : ""}>
+                  {deliveryMethodSendLabel(deliveryMethod)}
+                </span>
+                {submitting && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-0 grid place-items-center"
+                  >
+                    <SpinnerIcon size={18} />
+                  </span>
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => submit(false)}
                 disabled={submitting}
-                className="h-11 rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+                aria-busy={submitting || undefined}
+                className="relative h-11 rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
               >
-                יצירת מסמך טיוטה
+                <span className={submitting ? "invisible" : ""}>
+                  יצירת מסמך טיוטה
+                </span>
+                {submitting && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-0 grid place-items-center"
+                  >
+                    <SpinnerIcon size={18} />
+                  </span>
+                )}
               </button>
             </div>
             <div className="flex items-center gap-4">

@@ -64,8 +64,8 @@ export default function ResetPasswordPage() {
           </p>
         )}
 
-        <Button type="submit" className="mt-2" disabled={pending}>
-          {pending ? "שומר..." : "שמור סיסמא"}
+        <Button type="submit" className="mt-2" loading={pending}>
+          שמור סיסמא
         </Button>
       </form>
     </div>

@@ -15,6 +15,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { XIcon } from "@/components/icons";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 import {
   type Pipeline,
   type PipelineStage,
@@ -96,12 +97,22 @@ export function PipelineConfigDialog({
     return () => document.removeEventListener("mousedown", onPointer);
   }, [menuOpen]);
 
-  const save = () =>
-    onSave({
-      name: name.trim() || pipeline.name,
-      description: description.trim(),
-      stages,
-    });
+  // Local submitting state — drives the save button's spinner while
+  // the parent's async update resolves.
+  const [submitting, setSubmitting] = React.useState(false);
+  const save = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onSave({
+        name: name.trim() || pipeline.name,
+        description: description.trim(),
+        stages,
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div
@@ -190,9 +201,12 @@ export function PipelineConfigDialog({
           <button
             type="button"
             onClick={save}
-            className="h-10 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+            disabled={submitting}
+            aria-busy={submitting || undefined}
+            className="relative h-10 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            שמור שינויים
+            <span className={submitting ? "invisible" : ""}>שמור שינויים</span>
+            <ButtonSpinner loading={submitting} />
           </button>
         </div>
       </div>

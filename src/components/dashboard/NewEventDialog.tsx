@@ -9,8 +9,11 @@ import {
   RECURRENCE_PRESETS,
   REMINDER_PRESETS,
 } from "@/lib/db/calendar-types";
+import { SpinnerIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { DatePickerField } from "@/components/ui/DatePickerField";
+import { TimePickerField } from "@/components/ui/TimePickerField";
 import type { Contact } from "@/lib/db/contact-types";
 
 /**
@@ -26,15 +29,9 @@ import type { Contact } from "@/lib/db/contact-types";
  *   - Custom recurrence rule (BYDAY / UNTIL / COUNT) editor
  *   - "task" mode (the design has an אירוע / משימה toggle)
  */
-// Clean pill class strings — used by date / time inputs so the native
-// browser indicators (calendar / clock / spin-buttons) are hidden and the
-// pill renders as plain text on a soft-gray background, matching the
-// design. The arbitrary `[&::-webkit-...]` selectors target the inner
-// shadow-DOM pseudo-elements Chrome/Edge/Safari render inside the input.
-const PILL_BASE =
-  "h-11 rounded-xl bg-[var(--color-bg-soft)] text-[14px] font-medium text-[var(--color-fg)] outline-none disabled:opacity-50 [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:appearance-none [&::-webkit-inner-spin-button]:hidden [&::-webkit-clear-button]:hidden";
-const CLEAN_TIME_PILL = `${PILL_BASE} w-[88px] px-3 text-center`;
-const CLEAN_DATE_PILL = `${PILL_BASE} flex-1 px-3 text-right`;
+// Layout-only wrapper for the date pill — DatePickerField provides its
+// own visual styling. We just give it room to grow.
+const CLEAN_DATE_PILL_WRAP = "flex-1 min-w-0";
 
 export type NewEventTaskInput = {
   title: string;
@@ -376,27 +373,47 @@ export function NewEventDialog({
               start), then start time, "-", end time on the LEFT. DOM
               order matches that order so RTL flex puts each item in the
               right visual slot. */}
+          {/* Date + time row. The single DatePickerField below replaces
+              the legacy native <input type="date"> + two <input type="time">
+              trio. It exposes ONE pill that opens the project-wide
+              popover for date+time selection; the end-time keeps its
+              own small picker so the user can independently shorten
+              or extend the meeting. */}
           <div className="flex items-center gap-2">
-            <input
-              type="date"
-              value={dateStr}
-              onChange={(e) => setDateStr(e.target.value)}
-              className={CLEAN_DATE_PILL}
-            />
-            <input
-              type="time"
-              value={startTime}
-              disabled={allDay}
-              onChange={(e) => setStartTime(e.target.value)}
-              className={CLEAN_TIME_PILL}
-            />
+            <div className={CLEAN_DATE_PILL_WRAP}>
+              <DatePickerField
+                value={
+                  allDay
+                    ? dateStr
+                    : dateStr
+                      ? `${dateStr}T${startTime || "09:00"}`
+                      : null
+                }
+                withTime={!allDay}
+                hideTimeToggle
+                onChange={(iso) => {
+                  if (!iso) {
+                    setDateStr("");
+                    return;
+                  }
+                  if (iso.includes("T")) {
+                    const [d, t] = iso.split("T");
+                    setDateStr(d);
+                    setStartTime((t ?? "").slice(0, 5));
+                  } else {
+                    setDateStr(iso);
+                  }
+                }}
+                placeholder="בחר תאריך ושעת התחלה"
+              />
+            </div>
             <span className="text-[14px] text-[var(--color-fg-subtle)]">-</span>
-            <input
-              type="time"
+            <TimePickerField
               value={endTime}
+              onChange={setEndTime}
               disabled={allDay}
-              onChange={(e) => setEndTime(e.target.value)}
-              className={CLEAN_TIME_PILL}
+              placeholder="שעת סיום"
+              className="inline-flex h-11 min-w-[100px] items-center justify-center gap-1.5 rounded-xl bg-[var(--color-bg-soft)] px-3 text-[14px] font-medium text-[var(--color-fg)] outline-none disabled:opacity-50"
             />
           </div>
 
@@ -468,35 +485,16 @@ export function NewEventDialog({
               chrome and lives in the same grid as the rest of the
               two-column controls.) */}
 
-          {/* Task-mode-only: deadline date input. A soft-gray pill with a
-              leading calendar-icon button matching the calendar selector
-              below for visual rhythm. */}
+          {/* Task-mode-only: deadline date input. Uses the project-wide
+              DatePickerField so it matches every other date picker
+              across the app. */}
           {mode === "task" && (
-            <div className="flex items-center gap-2 rounded-xl bg-[var(--color-bg-soft)] pe-3 ps-1.5">
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  // Forward click to the underlying date input so users
-                  // can also tap the icon box to open the picker.
-                  const input = (e.currentTarget.parentElement
-                    ?.querySelector("input[type=date]") as HTMLInputElement | null);
-                  input?.showPicker?.();
-                  input?.focus();
-                }}
-                aria-label="בחר תאריך יעד"
-                className="grid h-9 w-9 place-items-center rounded-lg bg-white text-[var(--color-fg-muted)]"
-              >
-                <CalIconSmall />
-              </button>
-              <input
-                type="date"
-                value={deadlineDate}
-                onChange={(e) => setDeadlineDate(e.target.value)}
-                placeholder="הוספת תאריך יעד"
-                className="h-11 flex-1 bg-transparent text-right text-[14px] font-medium text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-inner-spin-button]:hidden"
-              />
-            </div>
+            <DatePickerField
+              value={deadlineDate || null}
+              onChange={(iso) => setDeadlineDate(iso ?? "")}
+              placeholder="הוספת תאריך יעד"
+              className="inline-flex h-11 w-full items-center justify-between gap-2 rounded-xl bg-[var(--color-bg-soft)] px-3 text-[14px] font-medium text-[var(--color-fg)] outline-none disabled:opacity-50"
+            />
           )}
 
           {/* Event-only block: Google Meet attachment + participants +
@@ -684,13 +682,24 @@ export function NewEventDialog({
               type="button"
               onClick={submit}
               disabled={submitting}
-              className="h-11 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              aria-busy={submitting || undefined}
+              className="relative h-11 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              {mode === "task"
-                ? "שמור משימה"
-                : isEdit
-                  ? "עדכן פגישה"
-                  : "שמור אירוע"}
+              <span className={submitting ? "invisible" : ""}>
+                {mode === "task"
+                  ? "שמור משימה"
+                  : isEdit
+                    ? "עדכן פגישה"
+                    : "שמור אירוע"}
+              </span>
+              {submitting && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-0 grid place-items-center"
+                >
+                  <SpinnerIcon size={18} />
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -962,7 +971,7 @@ function CustomRecurrenceDialog({
                     endDateBtnRef.current?.getBoundingClientRect() ?? null,
                   );
                 }}
-                className={`${PILL_BASE} flex w-full items-center justify-between gap-2 px-3 text-right`}
+                className="flex h-11 w-full items-center justify-between gap-2 rounded-xl bg-[var(--color-bg-soft)] px-3 text-right text-[14px] font-medium text-[var(--color-fg)] outline-none disabled:opacity-50"
               >
                 <span
                   className={

@@ -16,6 +16,7 @@ import {
   deleteRoleAction,
   updateRoleAction,
 } from "@/app/dashboard/users/actions";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 
 /**
  * "ניהול תפקידים והרשאות" — the role / permission editor. Two-pane layout:
@@ -255,9 +256,13 @@ export function RoleManagementDialog({
               type="button"
               onClick={() => void addRole()}
               disabled={saving}
-              className="mt-3 inline-flex h-10 items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--color-primary)] bg-white text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:opacity-50"
+              aria-busy={saving || undefined}
+              className="relative mt-3 inline-flex h-10 items-center justify-center gap-1.5 rounded-2xl border border-dashed border-[var(--color-primary)] bg-white text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:opacity-50"
             >
-              <span>+ צור תפקיד חדש</span>
+              <span className={saving ? "invisible" : ""}>
+                + צור תפקיד חדש
+              </span>
+              <ButtonSpinner loading={saving} />
             </button>
           </aside>
 
@@ -454,9 +459,11 @@ export function RoleManagementDialog({
                   await removeRole(id);
                 }}
                 disabled={saving}
-                className="h-10 rounded-xl bg-[#FF2056] px-4 text-[13.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                aria-busy={saving || undefined}
+                className="relative h-10 rounded-xl bg-[#FF2056] px-4 text-[13.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
               >
-                {saving ? "מוחק…" : "מחק תפקיד"}
+                <span className={saving ? "invisible" : ""}>מחק תפקיד</span>
+                <ButtonSpinner loading={saving} />
               </button>
             </div>
           </div>

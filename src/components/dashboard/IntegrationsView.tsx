@@ -8,6 +8,7 @@ import {
   type IntegrationCategory,
 } from "@/lib/db/integrations-catalog";
 import { IntegrationDetailDialog } from "@/components/dashboard/IntegrationDetailDialog";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { BrandIcon } from "@/components/dashboard/IntegrationBrandIcons";
 
 /**
@@ -30,6 +31,45 @@ export function IntegrationsView({
     "all",
   );
   const [active, setActive] = React.useState<Integration | null>(null);
+  // Unified toast — see src/components/ui/Toast.tsx. Auto-dismiss
+  // timing lives inside the hook.
+  const { toast, showToast, dismissToast } = useToast();
+
+  // Pick up redirect params from OAuth callbacks. Both Facebook
+  // (`?fb=connected|error`) and Google Calendar (`?gcal=connected|error`)
+  // bounce here after the user finishes their consent flow.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const fb = params.get("fb");
+    const gcal = params.get("gcal");
+    if (fb === "connected") {
+      showToast({ message: "חיבור Facebook הושלם", variant: "success" });
+    } else if (fb === "error") {
+      const reason = params.get("reason") ?? "";
+      showToast({
+        message: `חיבור Facebook נכשל${reason ? `: ${reason}` : ""}`,
+        variant: "error",
+      });
+    } else if (gcal === "connected") {
+      showToast({
+        message: "חיבור Google Calendar הושלם",
+        variant: "success",
+      });
+    } else if (gcal === "error") {
+      const reason = params.get("reason") ?? "";
+      showToast({
+        message: `חיבור Google Calendar נכשל${reason ? `: ${reason}` : ""}`,
+        variant: "error",
+      });
+    }
+    if (fb || gcal) {
+      const url = new URL(window.location.href);
+      ["fb", "gcal", "reason"].forEach((k) => url.searchParams.delete(k));
+      window.history.replaceState({}, "", url.toString());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const visible = React.useMemo(
     () =>
@@ -49,6 +89,10 @@ export function IntegrationsView({
 
   return (
     <div className="flex h-full flex-col bg-white" dir="rtl">
+      {/* OAuth-callback toast — unified component. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
       <div className="px-8 pb-4 pt-8 text-right">
         <h1 className="text-[24px] font-bold text-[var(--color-fg)]">
           אינטגרציות ופלאגינים

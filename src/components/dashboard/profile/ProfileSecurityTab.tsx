@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { changePasswordAction } from "@/app/dashboard/profile/actions";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 
 /**
  * Set / change the signed-in user's password.
@@ -65,13 +66,9 @@ export function ProfileSecurityTab({
   const title = hasPassword ? "שינוי סיסמה" : "הגדרת סיסמה";
   const description =
     "מומלץ להשתמש בסיסמה חזקה המשלבת אותיות, מספרים ותווים מיוחדים.";
-  const buttonLabel = hasPassword
-    ? submitting
-      ? "מעדכן…"
-      : "עדכן סיסמה"
-    : submitting
-      ? "שומר…"
-      : "הגדר סיסמה";
+  // Idle-state label only — the spinner replaces this text entirely
+  // while submitting, so we don't need a "מעדכן…" / "שומר…" variant.
+  const buttonLabel = hasPassword ? "עדכן סיסמה" : "הגדר סיסמה";
   const doneMessage = hasPassword ? "הסיסמה עודכנה" : "הסיסמה הוגדרה";
 
   return (
@@ -161,9 +158,11 @@ export function ProfileSecurityTab({
             type="button"
             onClick={() => void handleSave()}
             disabled={!canSave}
-            className="inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="relative inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {buttonLabel}
+            <span className={submitting ? "invisible" : ""}>{buttonLabel}</span>
+            <ButtonSpinner loading={submitting} />
           </button>
         </div>
       </div>

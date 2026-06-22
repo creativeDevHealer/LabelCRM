@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { LayersIcon } from "@/components/icons";
+import { BulkActionBar } from "@/components/ui/BulkActionBar";
 import {
   ToolbarPopover,
   PanelHeader,
@@ -1310,55 +1311,12 @@ export function UsersView({
         )}
 
       {/* Floating bulk-actions bar — bottom-center when rows are selected. */}
-      {selected.size > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="pointer-events-auto flex items-center gap-5 rounded-[8px] bg-white px-6 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            <div className="flex items-center gap-3 pl-10">
-              <span className="grid h-5 w-5 shrink-0 place-items-center rounded-lg bg-white text-[var(--color-primary-strong)] ring-1 ring-[var(--color-primary-soft)]">
-                <CheckTinyGlyph />
-              </span>
-              <div className="flex flex-col text-right leading-tight">
-                <span className="text-[13px]">
-                  <span className="font-bold text-[var(--color-fg)]">
-                    {selected.size}
-                  </span>{" "}
-                  <span className="font-semibold text-[var(--color-primary-strong)]">
-                    משתמשים
-                  </span>
-                </span>
-                <span className="text-[12px] text-[var(--color-fg-muted)]">
-                  נבחרו לביצוע פעולה
-                </span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="h-9 rounded-[8px] border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-            >
-              בטל בחירה
-            </button>
-
-            <span
-              aria-hidden="true"
-              className="h-9 w-px shrink-0 bg-[var(--color-border)]"
-            />
-
-            <button
-              type="button"
-              onClick={() => setConfirmBulkDelete(true)}
-              className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
-            >
-              <TrashTinyGlyph />
-              <span>מחיקה</span>
-            </button>
-          </div>
-        </div>
-      )}
+      <BulkActionBar
+        count={selected.size}
+        noun="משתמשים"
+        onClearSelection={clearSelection}
+        onDelete={() => setConfirmBulkDelete(true)}
+      />
 
       {/* Bulk-delete confirm modal. */}
       {confirmBulkDelete && (

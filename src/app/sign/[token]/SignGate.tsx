@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { XIcon } from "@/components/icons";
+import { XIcon, SpinnerIcon } from "@/components/icons";
 import { unlockDocumentAction } from "@/app/dashboard/documents/actions";
 import type { CrmDocument } from "@/lib/db/document-types";
 import { PasswordInput } from "@/components/ui/PasswordInput";
@@ -111,9 +111,18 @@ export function SignGate({
           <button
             type="submit"
             disabled={submitting || !password}
-            className="inline-flex h-12 items-center justify-center rounded-2xl bg-[var(--color-primary)] text-[15px] font-semibold text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="relative inline-flex h-12 items-center justify-center rounded-2xl bg-[var(--color-primary)] text-[15px] font-semibold text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {submitting ? "פותח…" : "פתח את המסמך"}
+            <span className={submitting ? "invisible" : ""}>פתח את המסמך</span>
+            {submitting && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 grid place-items-center"
+              >
+                <SpinnerIcon size={20} />
+              </span>
+            )}
           </button>
         </form>
       </main>

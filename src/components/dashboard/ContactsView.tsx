@@ -19,9 +19,12 @@ import {
   LayersIcon,
   MailIcon,
   SearchIcon,
+  SpinnerIcon,
 } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { DatePicker } from "@/components/ui/DatePicker";
+import { BulkActionBar } from "@/components/ui/BulkActionBar";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import type {
   Contact,
   ContactType,
@@ -533,18 +536,38 @@ export function ContactsView({
   } | null>(null);
 
   const [excelOpen, setExcelOpen] = React.useState(false);
-  const [bulkStatusOpen, setBulkStatusOpen] = React.useState(false);
-  const [toast, setToast] = React.useState<string | null>(null);
-  // Whether the current toast offers "undo". Only true for permanent deletes —
-  // edits never show an undo notification.
-  const [toastUndo, setToastUndo] = React.useState(false);
-  const [errorToast, setErrorToast] = React.useState<string | null>(null);
+  // Bulk-status dropdown state lives inside `BulkActionBar` now —
+  // nothing to track at this level.
+  // Unified toast plumbing — see src/components/ui/Toast.tsx.
+  const { toast, showToast: showToastRaw, dismissToast } = useToast();
   const undoRef = React.useRef<(() => void) | null>(null);
 
-  const showToast = React.useCallback((message: string, undoable = false) => {
-    setToast(message);
-    setToastUndo(undoable);
-  }, []);
+  const showToast = React.useCallback(
+    (message: string, undoable = false) => {
+      if (undoable) {
+        showToastRaw({
+          message,
+          variant: "success",
+          onUndo: () => {
+            undoRef.current?.();
+            undoRef.current = null;
+          },
+        });
+      } else {
+        // Same green pill, just no undo button — matches the original
+        // Contacts/Tasks behavior the client signed off on.
+        showToastRaw({ message });
+      }
+    },
+    [showToastRaw],
+  );
+
+  const setErrorToast = React.useCallback(
+    (message: string | null) => {
+      if (message) showToastRaw({ message, variant: "error" });
+    },
+    [showToastRaw],
+  );
 
   const commitDelete = useDelayedDelete(
     setContacts,
@@ -552,20 +575,6 @@ export function ContactsView({
     undoRef,
     setErrorToast,
   );
-
-  React.useEffect(() => {
-    if (!toast) return;
-    // Undo button is only live for UNDO_MS (3s); keep the toast on screen for
-    // exactly that long so it can't outlive the action it's offering to undo.
-    const t = window.setTimeout(() => setToast(null), UNDO_MS);
-    return () => window.clearTimeout(t);
-  }, [toast]);
-
-  React.useEffect(() => {
-    if (!errorToast) return;
-    const t = window.setTimeout(() => setErrorToast(null), 4000);
-    return () => window.clearTimeout(t);
-  }, [errorToast]);
 
   const buildSegmentSnapshot = React.useCallback(
     (name: string): SavedSegment => ({
@@ -725,7 +734,7 @@ export function ContactsView({
 
   // Optimistic create: show the row immediately with a temp id, then swap in
   // the persisted row (real id) — or roll it back if the server rejects.
-  const addContact = (input: ContactInput, files?: File[]) => {
+  const addContact = async (input: ContactInput, files?: File[]) => {
     const tempId = `tmp_${Date.now()}`;
     const optimistic: Contact = {
       id: tempId,
@@ -744,7 +753,10 @@ export function ContactsView({
       createdAt: new Date().toISOString(),
     };
     setContacts((prev) => [optimistic, ...prev]);
-    void createContactAction(input).then(async (res) => {
+    // Awaiting the server call lets the dialog show its spinner until
+    // the row is actually persisted. The optimistic insert above still
+    // fires immediately so the row appears the moment the dialog closes.
+    await createContactAction(input).then(async (res) => {
       if (res.error || !res.data) {
         setContacts((prev) => prev.filter((c) => c.id !== tempId));
         setErrorToast(res.error ?? "יצירת איש קשר נכשלה");
@@ -870,7 +882,6 @@ export function ContactsView({
       });
       byStatus.forEach((bIds, st) => void setContactsStatusAction(bIds, st));
     };
-    setBulkStatusOpen(false);
     showToast("הפעולה בוצעה בהצלחה", true);
   };
   // Index of the tab being renamed inline (double-click), or null.
@@ -2056,8 +2067,8 @@ export function ContactsView({
           }
           customFields={customFields}
           onClose={() => setNewContactOpen(false)}
-          onSave={(c, files) => {
-            addContact(c, files);
+          onSave={async (c, files) => {
+            await addContact(c, files);
             setNewContactOpen(false);
           }}
         />
@@ -2189,223 +2200,23 @@ export function ContactsView({
       )}
 
       {/* Bulk-actions bar — floats at the bottom when rows are selected. */}
-      {selected.size > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="pointer-events-auto flex items-center gap-5 rounded-[8px] bg-white px-6 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            <div className="flex items-center gap-3 pl-10">
-              <span className="grid h-5 w-5 shrink-0 place-items-center rounded-lg bg-white text-[var(--color-primary-strong)] ring-1 ring-[var(--color-primary-soft)]">
-                <CheckIcon size={13} strokeWidth={2.5} />
-              </span>
-              <div className="flex flex-col text-right leading-tight">
-                <span className="text-[13px]">
-                  <span className="font-bold text-[var(--color-fg)]">
-                    {selected.size}
-                  </span>{" "}
-                  <span className="font-semibold text-[var(--color-primary-strong)]">
-                    פריטים
-                  </span>
-                </span>
-                <span className="text-[12px] text-[var(--color-fg-muted)]">
-                  נבחרו לביצוע פעולה
-                </span>
-              </div>
-            </div>
+      <BulkActionBar
+        count={selected.size}
+        noun="אנשי קשר"
+        onClearSelection={clearSelection}
+        onDelete={() => setConfirmBulkDelete(true)}
+        statusOptions={STATUS_MENU.map((opt) => ({
+          value: opt.value,
+          label: opt.label,
+          dot: STATUS_CONFIG[opt.value].dot,
+        }))}
+        onStatusChange={(v) => setStatusForSelected(v as ContactStatus)}
+      />
 
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="h-9 rounded-[8px] border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-            >
-              בטל בחירה
-            </button>
-
-            {/* Divider between "cancel" and "change status". */}
-            <span
-              aria-hidden="true"
-              className="h-9 w-px shrink-0 bg-[var(--color-border)]"
-            />
-
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => setBulkStatusOpen((o) => !o)}
-                aria-expanded={bulkStatusOpen}
-                className="inline-flex h-9 items-center gap-2 rounded-[8px] border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-              >
-                <span>שינוי סטטוס</span>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </button>
-              {bulkStatusOpen && (
-                <div
-                  role="menu"
-                  className="absolute bottom-full right-0 mb-2 w-[180px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
-                >
-                  {STATUS_MENU.map((opt) => (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setStatusForSelected(opt.value)}
-                      className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-right text-[14px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-                    >
-                      <span>{opt.label}</span>
-                      <span
-                        aria-hidden="true"
-                        className="h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{
-                          backgroundColor: STATUS_CONFIG[opt.value].dot,
-                        }}
-                      />
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Divider between the status/cancel actions and delete. */}
-            <span
-              aria-hidden="true"
-              className="h-9 w-px shrink-0 bg-[var(--color-border)]"
-            />
-
-            <button
-              type="button"
-              onClick={() => setConfirmBulkDelete(true)}
-              className="inline-flex h-9 items-center gap-2 rounded-[8px] bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-opacity hover:opacity-90"
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-              </svg>
-              <span>מחיקה</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Success toast with undo — top center. */}
-      {toast && (
-        <div className="pointer-events-none fixed inset-x-0 top-6 z-[80] flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="dialog-anim-card pointer-events-auto flex min-w-[380px] items-center gap-3 rounded-[10px] bg-[#B8FFD9] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]"
-          >
-            {/* Check — green ring circle, rightmost (RTL start). */}
-            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] border-[#1FC77A] bg-white text-[#1FC77A]">
-              <CheckIcon size={11} strokeWidth={3} />
-            </span>
-            <span className="text-[13px] font-bold text-[var(--color-fg)]">
-              {toast}
-            </span>
-
-            {/* Push the undo + close to the left edge. */}
-            <div className="flex-1" />
-
-            {toastUndo && (
-              <button
-                type="button"
-                onClick={() => {
-                  undoRef.current?.();
-                  undoRef.current = null;
-                  setToast(null);
-                }}
-                className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
-              >
-                ביטל הפעולה
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setToast(null)}
-              aria-label="סגור"
-              className="grid h-5 w-5 shrink-0 place-items-center text-[var(--color-fg)] transition-opacity hover:opacity-60"
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {errorToast && (
-        <div className="pointer-events-none fixed inset-x-0 top-6 z-[90] flex justify-center px-4">
-          <div
-            dir="rtl"
-            className="dialog-anim-card pointer-events-auto flex min-w-[380px] items-center gap-3 rounded-[10px] bg-[#FFE0E2] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]"
-          >
-            <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border-[1.5px] border-[#FF2056] bg-white text-[#FF2056]">
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="3"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </span>
-            <span className="text-[13px] font-bold text-[var(--color-fg)]">
-              {errorToast}
-            </span>
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={() => setErrorToast(null)}
-              aria-label="סגור"
-              className="grid h-5 w-5 shrink-0 place-items-center text-[var(--color-fg)] transition-opacity hover:opacity-60"
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
-              >
-                <path d="M18 6 6 18M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Project-wide toast — see src/components/ui/Toast.tsx. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
     </div>
   );
 }
@@ -2460,7 +2271,10 @@ function NewContactDialog({
   customFields = [],
 }: {
   onClose: () => void;
-  onSave: (c: ContactInput, files?: File[]) => void;
+  // onSave returns a Promise so the dialog can await + show its
+  // spinner while the parent handles the server round-trip. Parents
+  // that need fire-and-forget behavior can simply not await.
+  onSave: (c: ContactInput, files?: File[]) => void | Promise<void>;
   initial?: Contact;
   defaultType?: ContactType;
   customFields?: CustomFieldDef[];
@@ -2534,10 +2348,16 @@ function NewContactDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const submit = () => {
+  // Local submitting state so we can show a spinner inside the submit
+  // button while the parent's async onSave runs. The button switches to
+  // "spinner only" (no text, no icon) until the promise resolves.
+  const [submitting, setSubmitting] = React.useState(false);
+  const submit = async () => {
     setTouched({ fullName: true, company: true, phone: true, email: true });
-    if (!valid) return;
-    onSave({
+    if (!valid || submitting) return;
+    setSubmitting(true);
+    try {
+      await onSave({
       fullName: fullName.trim(),
       company: company.trim(),
       phone: phone.trim(),
@@ -2551,6 +2371,9 @@ function NewContactDialog({
       extendedInfo,
       utm,
     }, attachments);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const inputCls = NC_INPUT_CLS;
@@ -2993,10 +2816,21 @@ function NewContactDialog({
           <button
             type="button"
             onClick={submit}
-            disabled={!valid}
-            className="h-11 rounded-xl bg-[var(--color-fg)] px-6 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            disabled={!valid || submitting}
+            aria-busy={submitting || undefined}
+            className="relative h-11 rounded-xl bg-[var(--color-fg)] px-6 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {isEdit ? "שמור שינויים" : "שמור איש קשר"}
+            <span className={submitting ? "invisible" : ""}>
+              {isEdit ? "שמור שינויים" : "שמור איש קשר"}
+            </span>
+            {submitting && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 grid place-items-center"
+              >
+                <SpinnerIcon size={18} />
+              </span>
+            )}
           </button>
         </div>
       </div>

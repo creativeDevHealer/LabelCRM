@@ -7,6 +7,8 @@ import {
 } from "@/app/dashboard/integrations/actions";
 import type { Integration } from "@/lib/db/integrations-catalog";
 import { BrandIcon } from "@/components/dashboard/IntegrationBrandIcons";
+import { ButtonSpinner } from "@/components/ui/Spinner";
+import { Skeleton } from "@/components/ui/Skeleton";
 
 /**
  * Per-integration detail / configuration dialog.
@@ -329,9 +331,11 @@ function WebhookForm({
         type="button"
         onClick={() => void submit()}
         disabled={submitting || !url.trim()}
-        className="mt-5 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+        aria-busy={submitting || undefined}
+        className="relative mt-5 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
       >
-        {submitting ? "שומר…" : "שמור הגדרות והתחבר"}
+        <span className={submitting ? "invisible" : ""}>שמור הגדרות והתחבר</span>
+        <ButtonSpinner loading={submitting} />
       </button>
 
       {error && (
@@ -393,15 +397,30 @@ function OAuthPane({
       : integration.name;
   const isConnected = integration.state === "connected";
 
-  // Placeholder OAuth flow — a real Facebook Lead Forms hookup would
-  // redirect to the Facebook OAuth endpoint with the right scopes and
-  // round-trip back to a callback that exchanges code → token. For now
-  // we mark the integration as connected with a stub config so the rest
-  // of the UI/data flow can be wired today; swap this for the real
-  // redirect when the FB app credentials are provisioned.
+  // OAuth flow per integration. Known providers redirect to a real
+  // OAuth endpoint; unknown ones fall through to the placeholder
+  // stub-connect (for integrations whose backend isn't wired yet).
   const handleConnect = async () => {
     setError(null);
     setSubmitting(true);
+    // Facebook Lead Forms — real OAuth via /api/integrations/facebook/connect.
+    if (integration.id === "facebook-lead-forms") {
+      window.location.assign(
+        "/api/integrations/facebook/connect?from=/dashboard/integrations",
+      );
+      return; // navigation happens; no submit-state to reset
+    }
+    // Google Calendar — same pattern (route is already in place for
+    // the calendar sidebar; integrations page can also kick it off).
+    if (integration.id === "google-calendar") {
+      window.location.assign(
+        "/api/integrations/google-calendar/connect?from=/dashboard/integrations",
+      );
+      return;
+    }
+    // Fallback — mark the integration as connected with stub config so
+    // the UI flow can be tested without a real backend. Drop this
+    // branch once every OAuth integration has a real provider route.
     const res = await connectIntegrationAction(
       integration.id,
       { provider, oauthConnectedAt: new Date().toISOString() },
@@ -428,19 +447,25 @@ function OAuthPane({
         type="button"
         onClick={() => void handleConnect()}
         disabled={submitting}
-        className="mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+        aria-busy={submitting || undefined}
+        className="relative mt-5 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
       >
-        {submitting
-          ? "מתחבר…"
-          : isConnected
-            ? "התחבר מחדש"
-            : `התחבר באמצעות ${provider}`}
+        <span className={submitting ? "invisible" : ""}>
+          {isConnected ? "התחבר מחדש" : `התחבר באמצעות ${provider}`}
+        </span>
+        <ButtonSpinner loading={submitting} />
       </button>
 
       {error && (
         <p className="mt-2 text-[12.5px] font-medium text-[#FF2056]">
           {error}
         </p>
+      )}
+
+      {/* Facebook-specific post-connect UI: pages list with subscription
+          toggles. Only renders for facebook-lead-forms in connected state. */}
+      {isConnected && integration.id === "facebook-lead-forms" && (
+        <FacebookPagesSection />
       )}
 
       {isConnected && (
@@ -452,6 +477,152 @@ function OAuthPane({
         >
           ניתוק האינטגרציה
         </button>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------- Facebook pages section ----------------------
+ * Renders the list of authorized pages with a toggle for each. The
+ * toggle subscribes / unsubscribes the page to the leadgen webhook;
+ * once ON, lead form submissions on that page flow into the CRM.
+ * Without at least one page subscribed, the integration is connected
+ * but inert — so this section is the actual "make it work" surface.
+ * -------------------------------------------------------------- */
+
+function FacebookPagesSection() {
+  const [status, setStatus] = React.useState<{
+    userName?: string;
+    pages: Array<{
+      pageId: string;
+      pageName: string;
+      isSubscribed: boolean;
+      lastError: string | null;
+    }>;
+  } | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [busy, setBusy] = React.useState<string | null>(null);
+
+  const refresh = React.useCallback(async () => {
+    setLoading(true);
+    const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    const s = await mod.getFacebookStatusAction();
+    setStatus({ userName: s.userName, pages: s.pages });
+    setLoading(false);
+  }, []);
+
+  React.useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const toggle = async (pageId: string, subscribe: boolean) => {
+    setBusy(pageId);
+    const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    await mod.toggleFacebookPageSubscriptionAction({ pageId, subscribe });
+    await refresh();
+    setBusy(null);
+  };
+
+  return (
+    <div className="mt-6 rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 p-4 text-right">
+      <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          className="text-[11.5px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+        >
+          רענן רשימה
+        </button>
+        <div>
+          <p className="text-[13px] font-bold text-[var(--color-fg)]">
+            עמודי פייסבוק
+          </p>
+          {status?.userName && (
+            <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
+              מחובר כ-{status.userName}
+            </p>
+          )}
+        </div>
+      </div>
+      <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+        הפעל מעקב על העמודים שלך כדי שטפסי הלידים יקלטו אוטומטית כפניות חדשות
+        ב-CRM. עמוד שלא מסומן — לא ייקלט.
+      </p>
+
+      {loading && (
+        /* Skeleton page-list — three rows of toggle + label so the
+           shape matches the eventual content. */
+        <ul className="mt-3 space-y-2">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <li
+              key={i}
+              className="flex items-center justify-between gap-3 rounded-xl bg-white p-3 ring-1 ring-[var(--color-border-soft)]"
+            >
+              <Skeleton variant="rect" width={44} height={24} />
+              <div className="min-w-0 flex-1 text-right">
+                <Skeleton width="60%" height={12} className="mb-2" />
+                <Skeleton width="40%" height={10} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!loading && status?.pages.length === 0 && (
+        <p className="mt-3 rounded-xl bg-white p-3 text-[12.5px] text-[var(--color-fg-muted)] ring-1 ring-[var(--color-border-soft)]">
+          לא נמצאו עמודים עם הרשאת ניהול בחשבון. צריך להיות מנהל של עמוד עסקי
+          לפחות אחד עם טופס לידים.
+        </p>
+      )}
+
+      {!loading && status && status.pages.length > 0 && (
+        <ul className="mt-3 space-y-2">
+          {status.pages.map((p) => (
+            <li
+              key={p.pageId}
+              className="flex items-center justify-between gap-3 rounded-xl bg-white p-3 ring-1 ring-[var(--color-border-soft)]"
+            >
+              <button
+                type="button"
+                role="switch"
+                aria-checked={p.isSubscribed}
+                disabled={busy === p.pageId}
+                onClick={() => void toggle(p.pageId, !p.isSubscribed)}
+                className={[
+                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
+                  p.isSubscribed
+                    ? "bg-[#12B76A]"
+                    : "bg-[var(--color-border)]",
+                ].join(" ")}
+              >
+                <span
+                  aria-hidden="true"
+                  className={[
+                    "inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform",
+                    p.isSubscribed ? "translate-x-0.5" : "translate-x-[22px]",
+                  ].join(" ")}
+                />
+              </button>
+              <div className="min-w-0 flex-1 text-right">
+                <p className="truncate text-[13px] font-semibold text-[var(--color-fg)]">
+                  {p.pageName}
+                </p>
+                {p.lastError && (
+                  <p className="mt-0.5 truncate text-[11px] text-[#FF2056]">
+                    שגיאה אחרונה: {p.lastError}
+                  </p>
+                )}
+                {!p.lastError && (
+                  <p className="mt-0.5 text-[11px] text-[var(--color-fg-muted)]">
+                    {p.isSubscribed
+                      ? "פעיל — לידים נקלטים אוטומטית"
+                      : "לא פעיל"}
+                  </p>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
     </div>
   );

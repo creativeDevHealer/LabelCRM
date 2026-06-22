@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { DatePickerField } from "@/components/ui/DatePickerField";
 import type {
   DashboardActivePipelineItem,
   DashboardAiInsight,
@@ -985,34 +986,30 @@ function DateRangePicker({
               טווח מותאם
             </p>
             <div className="flex items-center gap-2">
-              <label className="flex flex-1 flex-col gap-1">
+              <div className="flex flex-1 flex-col gap-1">
                 <span className="text-[11px] text-[var(--color-fg-muted)]">
                   מתחילת
                 </span>
-                <input
-                  type="date"
-                  value={value.start}
-                  max={value.end}
-                  onChange={(e) =>
-                    onChange({ start: e.target.value, end: value.end })
+                <DatePickerField
+                  value={value.start || null}
+                  onChange={(iso) =>
+                    onChange({ start: iso ?? "", end: value.end })
                   }
-                  className="h-9 rounded-lg border border-[var(--color-border)] bg-white px-2 text-[12.5px] outline-none focus:border-[var(--color-primary)]"
+                  placeholder="בחר תאריך"
                 />
-              </label>
-              <label className="flex flex-1 flex-col gap-1">
+              </div>
+              <div className="flex flex-1 flex-col gap-1">
                 <span className="text-[11px] text-[var(--color-fg-muted)]">
                   עד
                 </span>
-                <input
-                  type="date"
-                  value={value.end}
-                  min={value.start}
-                  onChange={(e) =>
-                    onChange({ start: value.start, end: e.target.value })
+                <DatePickerField
+                  value={value.end || null}
+                  onChange={(iso) =>
+                    onChange({ start: value.start, end: iso ?? "" })
                   }
-                  className="h-9 rounded-lg border border-[var(--color-border)] bg-white px-2 text-[12.5px] outline-none focus:border-[var(--color-primary)]"
+                  placeholder="בחר תאריך"
                 />
-              </label>
+              </div>
             </div>
           </div>
         </div>

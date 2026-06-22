@@ -101,8 +101,8 @@ export default function SignupPage() {
           </p>
         )}
 
-        <Button type="submit" className="mt-2" disabled={pending}>
-          {pending ? "יוצר חשבון..." : "יצירת חשבון"}
+        <Button type="submit" className="mt-2" loading={pending}>
+          יצירת חשבון
         </Button>
       </form>
 

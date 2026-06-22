@@ -14,6 +14,11 @@ import {
   type MentionOption,
 } from "@/components/dashboard/ActivityComposer";
 import { renderActivityBody } from "@/lib/render-mentions";
+import { ButtonSpinner } from "@/components/ui/Spinner";
+import {
+  SkeletonActivityList,
+  SkeletonDrawerBody,
+} from "@/components/ui/Skeleton";
 import { ContactDrawer } from "@/components/dashboard/ContactsView";
 import {
   DrawerResizeHandle,
@@ -166,6 +171,10 @@ export function DocumentDrawerPanel({
 }: Props) {
   const [pdfUrl, setPdfUrl] = React.useState<string | null>(null);
   const [activities, setActivities] = React.useState<DocumentActivity[]>([]);
+  // True while the activities fetch is in flight on doc open. Drives
+  // a SkeletonActivityList in the activity card so the section
+  // doesn't briefly show "no activity yet" before data arrives.
+  const [activitiesLoading, setActivitiesLoading] = React.useState(true);
   const [actErr, setActErr] = React.useState<string | null>(null);
   // User-controlled drawer width (resets to default per open).
   const { width: drawerWidth, startResize } = useDrawerResize();
@@ -377,8 +386,11 @@ export function DocumentDrawerPanel({
 
   React.useEffect(() => {
     let cancelled = false;
+    setActivitiesLoading(true);
     getDocumentActivitiesAction(doc.id).then((rows) => {
-      if (!cancelled) setActivities(rows);
+      if (cancelled) return;
+      setActivities(rows);
+      setActivitiesLoading(false);
     });
     return () => {
       cancelled = true;
@@ -649,6 +661,20 @@ export function DocumentDrawerPanel({
             respond to the drawer's own width (drag-resize), not the
             viewport. */}
         <div className="scrollbar-modern @container flex-1 space-y-4 overflow-y-auto px-5 py-5">
+          {/* Whole-body skeleton while activities fetch on document
+              open. Covers action row, section cards, and activity
+              card — no real content shows mixed with skeleton. The
+              loaded branch wraps in a `space-y-4` div so its
+              children get the same vertical spacing as the parent
+              would have given them directly. */}
+          {activitiesLoading && (
+            <SkeletonDrawerBody
+              sections={4}
+              quickActions={3}
+              withHeader={false}
+            />
+          )}
+          <div className={activitiesLoading ? "hidden" : "space-y-4"}>
           {/* Action row — three buttons. Stays single-row on narrow
               drawers via three equal columns; the columns naturally
               widen as the drawer grows. */}
@@ -759,25 +785,37 @@ export function DocumentDrawerPanel({
                         disabled={
                           passwordSubmitting || passwordDraft.trim().length === 0
                         }
+                        aria-busy={passwordSubmitting || undefined}
                         onClick={() =>
                           void submitPasswordPatch({
                             password: passwordDraft.trim(),
                           })
                         }
-                        className="inline-flex h-9 items-center justify-center rounded-lg bg-[var(--color-primary)] px-4 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="relative inline-flex h-9 items-center justify-center rounded-lg bg-[var(--color-primary)] px-4 text-[12.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        {passwordSubmitting ? "שומר…" : "שמור סיסמה"}
+                        <span
+                          className={passwordSubmitting ? "invisible" : ""}
+                        >
+                          שמור סיסמה
+                        </span>
+                        <ButtonSpinner loading={passwordSubmitting} size={14} />
                       </button>
                       {doc.passwordSet && (
                         <button
                           type="button"
                           disabled={passwordSubmitting}
+                          aria-busy={passwordSubmitting || undefined}
                           onClick={() =>
                             void submitPasswordPatch({ password: "" })
                           }
-                          className="inline-flex h-9 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white px-4 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                          className="relative inline-flex h-9 items-center justify-center rounded-lg border border-[var(--color-border)] bg-white px-4 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          הסר הגנה
+                          <span
+                            className={passwordSubmitting ? "invisible" : ""}
+                          >
+                            הסר הגנה
+                          </span>
+                          <ButtonSpinner loading={passwordSubmitting} size={14} />
                         </button>
                       )}
                       {passwordSavedFlash && (
@@ -1148,7 +1186,11 @@ export function DocumentDrawerPanel({
                   {actErr}
                 </p>
               )}
-              {activities.length === 0 ? (
+              {activitiesLoading ? (
+                /* Skeleton placeholder during the open-time activity
+                   fetch — prevents an empty "no activity" flash. */
+                <SkeletonActivityList rows={3} className="pb-2" />
+              ) : activities.length === 0 ? (
                 <p className="pb-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
                   אין תיעוד עדיין
                 </p>
@@ -1273,6 +1315,8 @@ export function DocumentDrawerPanel({
             </div>
             </>
             )}
+          </div>
+          {/* close the loading-hidden wrapper */}
           </div>
         </div>
       </aside>

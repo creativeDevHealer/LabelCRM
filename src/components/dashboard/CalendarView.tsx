@@ -34,6 +34,9 @@ import {
   type NewEventTaskInput,
 } from "@/components/dashboard/NewEventDialog";
 import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import { ButtonSpinner } from "@/components/ui/Spinner";
+import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import type { Contact } from "@/lib/db/contact-types";
 import {
   disconnectGoogleCalendarAction,
@@ -276,19 +279,35 @@ export function CalendarView({
   } | null>(null);
   const [deleteCalConfirm, setDeleteCalConfirm] =
     React.useState<Calendar | null>(null);
-  // Lightweight transient error toast for failed deletes / non-dialog flows.
-  // Dialog-bound errors (create event / calendar) surface inline in the
-  // dialog itself via the {error?} return contract.
-  const [toast, setToast] = React.useState<string | null>(null);
-  const toastTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const showToast = React.useCallback((message: string) => {
-    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    setToast(message);
-    toastTimerRef.current = setTimeout(() => setToast(null), 3500);
-  }, []);
+  // Unified toast — see src/components/ui/Toast.tsx.
+  const { toast, showToast: showToastRaw, dismissToast } = useToast();
+  // Errors get the red variant; the generic showToast helper still
+  // routes there (most legacy call sites in this file are errors).
+  const showToast = React.useCallback(
+    (message: string) => showToastRaw({ message, variant: "error" }),
+    [showToastRaw],
+  );
+
+  // Soft-delete-with-undo for events. Same pattern as Tasks/Contacts
+  // — `useDelayedDelete` flips the row out of local state immediately,
+  // fires the server delete after 3s, and re-inserts on undo without
+  // a server round-trip.
+  const undoEventRef = React.useRef<(() => void) | null>(null);
+  const commitEventDelete = useDelayedDelete<CalendarEvent>(
+    setEvents,
+    async (ids: string[]) => {
+      for (const id of ids) {
+        const r = await deleteCalendarEventAction(id);
+        if (r.error) return { error: r.error };
+      }
+      return {};
+    },
+    undoEventRef,
+    (msg: string) => showToastRaw({ message: msg, variant: "error" }),
+  );
   React.useEffect(
     () => () => {
-      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+      /* Toast timer cleanup is handled inside the useToast hook. */
     },
     [],
   );
@@ -445,14 +464,22 @@ export function CalendarView({
     setNewEventSeed(null);
   };
 
-  const handleDeleteEvent = async (id: string) => {
-    const res = await deleteCalendarEventAction(id);
-    if (res.error) {
-      showToast(res.error);
-      return;
-    }
-    setEvents((p) => p.filter((e) => e.id !== id));
+  const handleDeleteEvent = (id: string) => {
+    // Soft delete: 3-second window before server commit so the user
+    // can undo. The hook handles the optimistic local removal and
+    // re-insertion on undo without a round-trip.
+    const removed = events.find((e) => e.id === id);
+    if (!removed) return;
+    commitEventDelete([id], [removed]);
     setOpenEvent(null);
+    showToastRaw({
+      message: "האירוע נמחק",
+      variant: "success",
+      onUndo: () => {
+        undoEventRef.current?.();
+        undoEventRef.current = null;
+      },
+    });
   };
 
   /* ---------------- view-area header ---------------- */
@@ -872,13 +899,10 @@ export function CalendarView({
         />
       )}
 
-      {toast && (
-        <div className="pointer-events-none fixed inset-x-0 top-20 z-[100] flex justify-center px-4">
-          <div className="pointer-events-auto rounded-xl bg-[#FF2056] px-5 py-3 text-[13px] font-medium text-white shadow-[0_12px_32px_rgba(15,17,21,0.18)]">
-            {toast}
-          </div>
-        </div>
-      )}
+      {/* Project-wide toast — unified component. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
 
       {calMenu &&
         createPortal(
@@ -1463,12 +1487,21 @@ function DeleteCalendarConfirmDialog({
             type="button"
             onClick={confirm}
             disabled={submitting}
-            className="inline-flex h-11 items-center gap-2 rounded-xl bg-[#FF2056] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="relative inline-flex h-11 items-center gap-2 rounded-xl bg-[#FF2056] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            <span>מחק יומן</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-            </svg>
+            <span
+              className={[
+                "inline-flex items-center gap-2",
+                submitting ? "invisible" : "",
+              ].join(" ")}
+            >
+              <span>מחק יומן</span>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+              </svg>
+            </span>
+            <ButtonSpinner loading={submitting} />
           </button>
         </div>
       </div>

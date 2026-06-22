@@ -16,6 +16,9 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { CheckIcon, LayersIcon, SearchIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { BulkActionBar } from "@/components/ui/BulkActionBar";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import {
   InlineEditCell,
   type EditKind,
@@ -219,7 +222,8 @@ export function DocumentsView({
   const [pendingDeleteIds, setPendingDeleteIds] = React.useState<
     string[] | null
   >(null);
-  const [toast, setToast] = React.useState<string | null>(null);
+  // Unified toast — see src/components/ui/Toast.tsx.
+  const { toast, showToast: showToastRaw, dismissToast } = useToast();
   const [excelOpen, setExcelOpen] = React.useState(false);
   const [editingCell, setEditingCell] = React.useState<{
     id: string;
@@ -657,10 +661,30 @@ export function DocumentsView({
     });
   };
 
-  const showToast = React.useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 2400);
-  }, []);
+  // Backward-compat shim: existing callers pass `showToast("msg")`.
+  // Variant defaults to "info" (the light-neutral pill) since the
+  // legacy implementation made no severity distinction. Real errors
+  // can opt into variant: "error" by calling showToastRaw directly.
+  const showToast = React.useCallback(
+    // Same green pill the rest of the app uses for non-undo messages.
+    (msg: string) => showToastRaw({ message: msg }),
+    [showToastRaw],
+  );
+
+  // Undo support for the destructive document delete. Spec: every
+  // permanent action should be undoable. The hook handles the 3s
+  // optimistic-remove window and re-insertion on undo.
+  const undoRef = React.useRef<(() => void) | null>(null);
+  const setErrorToast = React.useCallback(
+    (msg: string) => showToastRaw({ message: msg, variant: "error" }),
+    [showToastRaw],
+  );
+  const commitDeleteWithUndo = useDelayedDelete<CrmDocument>(
+    setDocuments,
+    deleteDocumentsAction,
+    undoRef,
+    setErrorToast,
+  );
 
   // Drawer always reads from the latest row in state — derive on render so it
   // stays in sync without a prop-sync effect.
@@ -839,15 +863,21 @@ export function DocumentsView({
   };
 
   const executeDelete = async (ids: string[]) => {
-    const res = await deleteDocumentsAction(ids);
-    if (res.error) {
-      showToast(res.error);
-      return;
-    }
-    setDocuments((prev) => prev.filter((d) => !ids.includes(d.id)));
+    // Soft-delete with 3-second undo window. The hook flushes the
+    // real server-side delete after the window elapses; clicking the
+    // toast's "בטל פעולה" cancels it and re-inserts the rows.
+    const removed = documents.filter((d) => ids.includes(d.id));
+    commitDeleteWithUndo(ids, removed);
     setSelected(new Set());
     if (openDoc && ids.includes(openDoc.id)) setOpenDoc(null);
-    showToast(ids.length === 1 ? "המסמך נמחק" : "המסמכים נמחקו");
+    showToastRaw({
+      message: ids.length === 1 ? "המסמך נמחק" : "המסמכים נמחקו",
+      variant: "success",
+      onUndo: () => {
+        undoRef.current?.();
+        undoRef.current = null;
+      },
+    });
   };
 
   const handleBulkStatus = async (status: DocumentStatus) => {
@@ -875,7 +905,36 @@ export function DocumentsView({
       showToast(res.error);
       return;
     }
-    showToast("הסטטוס עודכן");
+    // Undo: restore each affected row's prior status via the same
+    // server action, then patch local state on success.
+    showToastRaw({
+      message: "הסטטוס עודכן",
+      variant: "success",
+      onUndo: async () => {
+        // Group prior statuses by value so we can revert in one call
+        // per status (avoids N round-trips for N rows).
+        const byStatus = new Map<DocumentStatus, string[]>();
+        for (const [id, prev] of priorStatus.entries()) {
+          const arr = byStatus.get(prev) ?? [];
+          arr.push(id);
+          byStatus.set(prev, arr);
+        }
+        for (const [prev, idsForStatus] of byStatus.entries()) {
+          const r = await setDocumentsStatusAction(idsForStatus, prev);
+          if (r.error) {
+            showToast(r.error);
+            return;
+          }
+        }
+        setDocuments((prev) =>
+          prev.map((d) =>
+            priorStatus.has(d.id)
+              ? { ...d, status: priorStatus.get(d.id)! }
+              : d,
+          ),
+        );
+      },
+    });
   };
 
   const allSelected =
@@ -1662,37 +1721,22 @@ export function DocumentsView({
         </div>
       )}
 
-      {/* Bulk-actions bar */}
-      {selected.size > 0 && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
-          <div className="pointer-events-auto flex items-center gap-4 rounded-2xl bg-white px-5 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]">
-            <span className="text-[13px] font-bold text-[var(--color-fg)]">
-              {selected.size} נבחרו
-            </span>
-            <button
-              type="button"
-              onClick={() => setSelected(new Set())}
-              className="h-9 rounded-xl border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-            >
-              בטל בחירה
-            </button>
-            <Dropdown
-              value=""
-              onChange={(v) => handleBulkStatus(v as DocumentStatus)}
-              options={DOCUMENT_STATUSES.map((s) => ({ value: s, label: s }))}
-              placeholder="שינוי סטטוס"
-              size="sm"
-            />
-            <button
-              type="button"
-              onClick={() => handleDelete(Array.from(selected))}
-              className="h-9 rounded-xl border border-[#FF2056]/30 bg-white px-4 text-[13px] font-semibold text-[#FF2056] transition-colors hover:bg-[#FF2056]/8"
-            >
-              מחק
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Bulk-actions bar — unified Style B (matches Tasks / Contacts /
+          Users). The old Style A markup was replaced by the shared
+          BulkActionBar component so every view's selection toolbar
+          has identical spacing, icons, and colors. */}
+      <BulkActionBar
+        count={selected.size}
+        noun="מסמכים"
+        onClearSelection={() => setSelected(new Set())}
+        onDelete={() => handleDelete(Array.from(selected))}
+        statusOptions={DOCUMENT_STATUSES.map((s) => ({
+          value: s,
+          label: s,
+          dot: DOCUMENT_STATUS_CONFIG[s].dot,
+        }))}
+        onStatusChange={(v) => handleBulkStatus(v as DocumentStatus)}
+      />
 
       {excelOpen && (
         <ExcelImportExportDialog
@@ -1777,13 +1821,10 @@ export function DocumentsView({
         />
       )}
 
-      {toast && (
-        <div className="pointer-events-none fixed inset-x-0 top-20 z-[100] flex justify-center px-4">
-          <div className="pointer-events-auto rounded-xl bg-[var(--color-fg)] px-5 py-3 text-[13px] font-medium text-white shadow-[0_12px_32px_rgba(15,17,21,0.18)]">
-            {toast}
-          </div>
-        </div>
-      )}
+      {/* Project-wide toast — unified component. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
     </div>
   );
 }

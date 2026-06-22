@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { CheckIcon, XIcon } from "@/components/icons";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 import { submitSignatureAction } from "@/app/dashboard/documents/actions";
 import {
   documentSignatureFields,
@@ -332,15 +333,17 @@ export function SignClient({ document: doc, pdfUrl }: Props) {
                     setPadField(nextUnfilled.id);
                   }}
                   disabled={submitting}
-                  className="inline-flex h-12 items-center gap-2 rounded-2xl bg-[var(--color-primary)] px-6 text-[15px] font-semibold text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-busy={submitting || undefined}
+                  className="relative inline-flex h-12 items-center gap-2 rounded-2xl bg-[var(--color-primary)] px-6 text-[15px] font-semibold text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {submitting
-                    ? "שולח…"
-                    : isDone
+                  <span className={submitting ? "invisible" : ""}>
+                    {isDone
                       ? "סיום"
                       : fields.length > 1
                         ? "החתימה הבאה"
                         : "חתום עכשיו"}
+                  </span>
+                  <ButtonSpinner loading={submitting} />
                 </button>
               );
             })()}

@@ -12,6 +12,11 @@ import {
 } from "@/components/dashboard/ActivityComposer";
 import { renderActivityBody } from "@/lib/render-mentions";
 import {
+  SkeletonActivityList,
+  SkeletonDrawerBody,
+  SkeletonEntityList,
+} from "@/components/ui/Skeleton";
+import {
   ALLOWED_ATTACHMENT_ACCEPT,
   triggerAttachmentDownload,
   validateAttachmentFile,
@@ -1067,6 +1072,26 @@ export function ContactDrawerPanel({
     meetings: (data?.meetings.length ?? 0) + attachedMeetingCount,
   };
 
+  // Whole-body skeleton while the children/activities fetch is in
+  // flight. Per spec: every drawer's body — quick action row,
+  // section cards, AND activity log — appears as skeleton
+  // placeholders during loading. The user never sees real content
+  // alongside skeleton (no half-loaded look). The parent's drawer
+  // chrome (resize handle, close button) stays interactive.
+  if (data === null) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pe-1">
+          <SkeletonDrawerBody
+            sections={5}
+            quickActions={4}
+            withHeader={false}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {/* Single outer scroll container — details flow naturally with the
@@ -1214,6 +1239,8 @@ export function ContactDrawerPanel({
               }}
             >
         <div className="space-y-2">
+          {/* Loading state — async children fetch in flight. */}
+          {data === null && <SkeletonEntityList rows={2} />}
           {data?.tasks.map((t) => {
             // Resolve to the rich Task row from props so we can show
             // status / due date / assignee. The legacy ContactTask
@@ -1313,7 +1340,12 @@ export function ContactDrawerPanel({
               }}
             >
         <div className="space-y-3">
-          {counts.processes === 0 ? (
+          {/* Skeleton while async children fetch — shown ABOVE the
+              empty-state check so we don't briefly render the
+              "add first process" CTA before knowing whether there
+              are any. */}
+          {data === null && <SkeletonEntityList rows={2} />}
+          {data !== null && counts.processes === 0 ? (
             // Empty-state CTA opens the full NewPipelineItemDialog
             // (same modal the "+ הוסף תהליך" section pill uses), not
             // the legacy inline `setPrompt` flow.
@@ -1516,7 +1548,9 @@ export function ContactDrawerPanel({
                 },
               }}
             >
-              {counts.quotes === 0 ? (
+              {/* Skeleton while children + linked-documents fetch. */}
+              {data === null && <SkeletonEntityList rows={2} />}
+              {data !== null && counts.quotes === 0 ? (
                 // Empty-state CTA — matches the affordance every
                 // other section offers when its list is empty.
                 // Opens the full NewDocumentDialog (same modal the
@@ -1780,6 +1814,7 @@ export function ContactDrawerPanel({
               }}
             >
               <div className="space-y-2">
+                {data === null && <SkeletonEntityList rows={2} />}
                 {data?.meetings.map((m) => (
                   // Legacy contact_meetings row — uses the rich-preview
                   // structure for visual parity with the cross-module
@@ -1928,13 +1963,14 @@ export function ContactDrawerPanel({
       })()}
       </div>
 
-      {/* Collapsible activity & documentation. Default collapsed; the
-          card grows in place when the user expands it but is capped to
-          ~60vh so the contact details above remain visible. */}
+      {/* Collapsible activity & documentation. Default collapsed.
+          Sizing + chrome match the canonical Document drawer style
+          (h-[60vh] min-h-[300px]) so all four drawers' activity
+          cards share the same expanded shape. */}
       <div
         className={[
           "shrink-0 rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]",
-          actExpanded ? "flex max-h-[60vh] flex-col" : "",
+          actExpanded ? "flex h-[60vh] min-h-[300px] flex-col" : "",
         ].join(" ")}
       >
         <button
@@ -1945,7 +1981,7 @@ export function ContactDrawerPanel({
         >
           <span className="flex items-center gap-2.5">
             <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#E8E8FF] text-[var(--color-primary-strong)]">
-              <ChatGlyph />
+              <ChatBubbleGlyph />
             </span>
             <span className="flex items-center gap-2">
               <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
@@ -1967,7 +2003,17 @@ export function ContactDrawerPanel({
           ref={activityListRef}
           className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4"
         >
-        {(data?.activities.length ?? 0) > 0 && (
+        {/* Loading state — children fetch is async on contact open.
+            Show a few activity-row skeletons until `data` arrives. */}
+        {data === null ? (
+          <div className="py-2">
+            <SkeletonActivityList rows={4} />
+          </div>
+        ) : (data?.activities.length ?? 0) === 0 ? (
+          <p className="pb-4 text-center text-[13px] text-[var(--color-fg-subtle)]">
+            אין תיעוד עדיין
+          </p>
+        ) : (
           <div className="relative space-y-4 pb-2">
             <div
               aria-hidden
@@ -1977,10 +2023,15 @@ export function ContactDrawerPanel({
                 DB returns activities newest-first for pagination, but
                 a chronological feed reads more naturally when the
                 newest entry sits at the bottom, like a chat log. */}
-            {[...(data?.activities ?? [])].reverse().map((a) => (
+            {[...(data?.activities ?? [])].reverse().map((a) => {
+              const isSystem =
+                a.author === "מערכת" ||
+                a.role === "מערכת" ||
+                a.author === "אוטומציה";
+              return (
               <div key={a.id} className="relative pr-10">
                 <span className="absolute right-0 top-4 z-[1] grid h-8 w-8 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-primary-strong)] shadow-[0_2px_6px_rgba(15,17,21,0.08)]">
-                  <ChatGlyph small />
+                  {isSystem ? <GearGlyph /> : <ChatGlyphSmall />}
                 </span>
                 <div className="rounded-xl border border-[var(--color-border-soft)] bg-white px-4 py-3">
                   <div className="flex items-center justify-between gap-3">
@@ -1999,10 +2050,10 @@ export function ContactDrawerPanel({
                       className="inline-flex shrink-0 items-center gap-1 text-[12px] tabular-nums text-[var(--color-fg-subtle)]"
                     >
                       {fmtDateTime(a.occurredAt)}
-                      <ClockGlyph />
+                      <ClockTinyGlyph />
                     </span>
                   </div>
-                  <p className="mt-2.5 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                  <p className="mt-2.5 whitespace-pre-wrap text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                     {renderActivityBody(a.body, mentionOptions, {
                       onContactClick: (id) => {
                         // Same-page swap: clicking a contact mention
@@ -2052,7 +2103,8 @@ export function ContactDrawerPanel({
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
         </div>
@@ -2372,6 +2424,7 @@ export function ContactDrawerPanel({
               currentUser=""
               undoRef={undoRef}
               onSuccessToast={onSuccessToast}
+              onErrorToast={onErrorToast}
               onClose={() => setOpenChildTaskId(null)}
               onDelete={() => {
                 setOpenChildTaskId(null);
@@ -2729,6 +2782,61 @@ function ChevronGlyph({ open }: { open: boolean }) {
       aria-hidden
     >
       <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+function ChatBubbleGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function ChatGlyphSmall() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+    </svg>
+  );
+}
+
+function ClockTinyGlyph() {
+  return (
+    <svg
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
     </svg>
   );
 }

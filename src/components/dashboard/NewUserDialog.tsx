@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { SpinnerIcon } from "@/components/icons";
+import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
 import {
   PERMISSION_MODULES,
@@ -326,15 +328,17 @@ export function NewUserDialog({
                   type="button"
                   onClick={handleResendVerification}
                   disabled={resendDisabled}
-                  className="inline-flex h-9 items-center rounded-lg border border-[var(--color-border)] bg-white px-3 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                  aria-busy={resending || undefined}
+                  className="relative inline-flex h-9 items-center rounded-lg border border-[var(--color-border)] bg-white px-3 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {initial?.emailVerified
-                    ? "כבר מאומת"
-                    : resending
-                      ? "שולח…"
+                  <span className={resending ? "invisible" : ""}>
+                    {initial?.emailVerified
+                      ? "כבר מאומת"
                       : cooldownLeft > 0
                         ? `שלח שוב (${cooldownLeft}ש׳)`
                         : "שלח אימייל אימות"}
+                  </span>
+                  <ButtonSpinner loading={resending} size={14} />
                 </button>
               </div>
             </div>
@@ -388,9 +392,20 @@ export function NewUserDialog({
             type="button"
             onClick={submit}
             disabled={submitting || uploadingAvatar}
-            className="h-11 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            aria-busy={submitting || undefined}
+            className="relative h-11 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
-            שמירת משתמש
+            <span className={submitting ? "invisible" : ""}>
+              שמירת משתמש
+            </span>
+            {submitting && (
+              <span
+                aria-hidden="true"
+                className="absolute inset-0 grid place-items-center"
+              >
+                <SpinnerIcon size={18} />
+              </span>
+            )}
           </button>
         </div>
       </div>
