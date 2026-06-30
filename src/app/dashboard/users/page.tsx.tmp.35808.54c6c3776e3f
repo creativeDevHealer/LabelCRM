@@ -1,0 +1,21 @@
+import { UsersView } from "@/components/dashboard/UsersView";
+import { listTeamMembers, listTeamRoles } from "@/lib/db/team";
+
+/* ===========================================================================
+ * /dashboard/users — the legacy users directory.
+ *
+ * Phase 1 originally rendered a TeamManagementCard above this view to
+ * expose the invite + pending-invitations flow. That card was removed
+ * per user request — the legacy UsersView is the single users page
+ * surface again. Invitation infrastructure (server actions, accept
+ * page, team switcher) is still live; we just need a fresh UI hook for
+ * the invite CTA. Phase 2 will collapse this view into the new schema.
+ * ========================================================================= */
+
+export default async function UsersPage() {
+  const [members, roles] = await Promise.all([
+    listTeamMembers(),
+    listTeamRoles(),
+  ]);
+  return <UsersView initialMembers={members} initialRoles={roles} />;
+}

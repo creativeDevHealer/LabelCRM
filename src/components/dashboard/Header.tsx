@@ -16,17 +16,22 @@ import {
   countUnreadNotificationsAction,
 } from "@/app/dashboard/notifications/actions";
 import { useNotificationStream } from "@/lib/use-notification-stream";
+import { TeamSwitcher } from "@/components/dashboard/TeamSwitcher";
 
 type HeaderProps = {
   fullName: string;
   role?: string;
   avatarUrl?: string | null;
+  /** Name of the team the user is currently scoped into (cookie-driven).
+   *  Renders in the TeamSwitcher chip alongside the bell + profile. */
+  currentTeamName?: string;
 };
 
 export function Header({
   fullName,
   role = "מנהל מערכת",
   avatarUrl,
+  currentTeamName = "",
 }: HeaderProps) {
   // ⌘ on macOS, Ctrl on everything else. Rendered client-side so it stays in
   // sync with the user's device.
@@ -64,6 +69,13 @@ export function Header({
           <Kbd>K</Kbd>
         </div>
       </label>
+
+      {/* Team switcher chip — sits between the search bar and the
+          notification cluster on the RTL end. Lists every team the
+          user can switch into (their owned team + any team they
+          accepted an invitation to). Clicking sets a cookie and
+          full-reloads the page. */}
+      {currentTeamName && <TeamSwitcher initialTeamName={currentTeamName} />}
 
       {/* Spec 14 — bell now opens the full Notification Center
           slide-in panel (Unread / Read / All tabs). The dropdown

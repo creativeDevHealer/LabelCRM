@@ -1,0 +1,239 @@
+"use client";
+
+import * as React from "react";
+import {
+  listMyTeamsAction,
+  switchTeamAction,
+} from "@/app/dashboard/teams/actions";
+import { SpinnerIcon } from "@/components/icons";
+
+type TeamRow = {
+  id: string;
+  name: string;
+  isOwner: boolean;
+  roleName: string;
+};
+
+/* ===========================================================================
+ * TeamSwitcher — dropdown chip in the dashboard header that lists every
+ * team the signed-in user can switch into, with a check-mark next to the
+ * currently-selected team. Mirrors the Vercel / Resend "team selector"
+ * pattern.
+ *
+ * Behavior:
+ *   - On mount: fetches the team list lazily (first open) so the header
+ *     stays cheap to render.
+ *   - Switch: server action sets the cookie + revalidates, then a router
+ *     refresh updates the page.
+ *   - The "+ New team" affordance is deferred to Phase 3 — for Phase 1
+ *     every user has one owned team auto-created at signup, and joining
+ *     additional teams happens via invitation only.
+ * ========================================================================= */
+
+export function TeamSwitcher({
+  initialTeamName,
+}: {
+  initialTeamName: string;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [loaded, setLoaded] = React.useState(false);
+  const [teams, setTeams] = React.useState<TeamRow[]>([]);
+  const [currentTeamId, setCurrentTeamId] = React.useState<string | null>(null);
+  const [switching, setSwitching] = React.useState<string | null>(null);
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
+
+  // Close on outside-click and ESC. Standard dropdown chrome.
+  React.useEffect(() => {
+    function onDown(e: MouseEvent) {
+      if (!wrapperRef.current?.contains(e.target as Node)) setOpen(false);
+    }
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    if (open) {
+      document.addEventListener("mousedown", onDown);
+      document.addEventListener("keydown", onKey);
+      return () => {
+        document.removeEventListener("mousedown", onDown);
+        document.removeEventListener("keydown", onKey);
+      };
+    }
+  }, [open]);
+
+  // Lazy-load: fetch only when the dropdown opens for the first time
+  // so we don't pay a server round-trip on every page render.
+  React.useEffect(() => {
+    if (!open || loaded) return;
+    let cancelled = false;
+    void (async () => {
+      const res = await listMyTeamsAction();
+      if (cancelled) return;
+      setTeams(res.teams);
+      setCurrentTeamId(res.currentTeamId);
+      setLoaded(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, loaded]);
+
+  async function handleSwitch(teamId: string) {
+    if (teamId === currentTeamId) {
+      setOpen(false);
+      return;
+    }
+    setSwitching(teamId);
+    const res = await switchTeamAction(teamId);
+    setSwitching(null);
+    if (res.ok) {
+      // Full reload — pages cache team-scoped data and the cleanest
+      // way to invalidate is a hard refresh. The server action also
+      // calls `revalidatePath("/", "layout")` so subsequent SSR is
+      // clean.
+      window.location.reload();
+    }
+  }
+
+  // Current name shown on the closed chip — prefer the freshly-loaded
+  // list if we have one, else the SSR-rendered name from the layout.
+  const currentName =
+    teams.find((t) => t.id === currentTeamId)?.name ?? initialTeamName;
+
+  return (
+    <div className="relative" ref={wrapperRef}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        className="flex h-9 items-center gap-2 rounded-full border border-[var(--color-border-soft)] bg-white px-3 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+      >
+        <TeamGlyph />
+        <span className="max-w-[160px] truncate">{currentName}</span>
+        <ChevronGlyph open={open} />
+      </button>
+
+      {open && (
+        <div className="absolute end-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_40px_rgba(15,17,21,0.18)]">
+          <div className="border-b border-[var(--color-border-soft)] px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-fg-subtle)]">
+            הצוותים שלך
+          </div>
+          {!loaded ? (
+            <div className="flex items-center justify-center py-6 text-[var(--color-fg-muted)]">
+              <SpinnerIcon size={18} />
+            </div>
+          ) : teams.length === 0 ? (
+            <p className="px-3 py-4 text-[13px] text-[var(--color-fg-muted)]">
+              אין צוותים להצגה.
+            </p>
+          ) : (
+            <ul className="max-h-[320px] overflow-y-auto py-1">
+              {teams.map((t) => {
+                const isCurrent = t.id === currentTeamId;
+                const isSwitching = switching === t.id;
+                return (
+                  <li key={t.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitch(t.id)}
+                      disabled={switching !== null}
+                      className={[
+                        "flex w-full items-center justify-between gap-2 px-3 py-2.5 text-right transition-colors",
+                        isCurrent
+                          ? "bg-[var(--color-bg-soft)]"
+                          : "hover:bg-[var(--color-bg-soft)]",
+                        switching && switching !== t.id ? "opacity-50" : "",
+                      ].join(" ")}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]">
+                          <TeamGlyph small />
+                        </span>
+                        <span className="min-w-0 text-right">
+                          <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
+                            {t.name}
+                          </span>
+                          <span className="block truncate text-[11px] text-[var(--color-fg-muted)]">
+                            {t.isOwner ? "צוות שלי" : t.roleName || "חבר/ה"}
+                          </span>
+                        </span>
+                      </span>
+                      {isSwitching ? (
+                        <SpinnerIcon size={14} />
+                      ) : isCurrent ? (
+                        <CheckGlyph />
+                      ) : null}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function TeamGlyph({ small = false }: { small?: boolean }) {
+  const s = small ? 14 : 16;
+  return (
+    <svg
+      width={s}
+      height={s}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M17 21v-2a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v2" />
+      <circle cx="10" cy="7" r="4" />
+      <path d="M21 21v-2a4 4 0 0 0-3-3.87" />
+      <path d="M17 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+
+function ChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={[
+        "shrink-0 text-[var(--color-fg-muted)] transition-transform",
+        open ? "rotate-180" : "",
+      ].join(" ")}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+function CheckGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="text-[var(--color-primary-strong)]"
+    >
+      <path d="M5 12l5 5L20 7" />
+    </svg>
+  );
+}

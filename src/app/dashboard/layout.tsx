@@ -3,6 +3,7 @@ import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Header } from "@/components/dashboard/Header";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
+import { getCurrentTeam } from "@/lib/db/teams";
 
 export default async function DashboardLayout({
   children,
@@ -17,6 +18,7 @@ export default async function DashboardLayout({
   const userId = data?.claims?.sub ?? "";
   const email = (data?.claims?.email as string | undefined) ?? "";
   const profile = await getCurrentProfile();
+  const currentTeam = await getCurrentTeam();
 
   // Name fallback chain: profiles.full_name (set during onboarding) →
   // OAuth metadata (Google etc. store the display name here) → email.
@@ -57,6 +59,7 @@ export default async function DashboardLayout({
             undefined
           }
           avatarUrl={profile?.avatar_url || null}
+          currentTeamName={currentTeam?.name ?? ""}
         />
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
           {children}

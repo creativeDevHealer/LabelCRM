@@ -8,6 +8,12 @@ export type Calendar = {
   teamLabel: string;
   isVisible: boolean;
   position: number;
+  /** When non-null, this CRM calendar is a mirror of the Google
+   *  calendar with this id. Set by the Google Calendar sync; used
+   *  to (a) match Google → CRM by stable id, (b) reconcile
+   *  deletions when a Google calendar disappears, (c) wipe Google
+   *  mirrors on disconnect without touching CRM-native calendars. */
+  externalCalendarId: string | null;
   createdAt: string;
 };
 
@@ -17,6 +23,7 @@ export type CalendarInput = {
   teamLabel?: string;
   isVisible?: boolean;
   position?: number;
+  externalCalendarId?: string | null;
 };
 
 /** Whether an event blocks the user's time. "busy" is the default — the
@@ -56,6 +63,17 @@ export type CalendarEvent = {
   /** Spec 9.1 — origin marker. "local" = made in CRM. "google" =
    *  mirrored from Google Calendar. Drives the disconnect cleanup. */
   source: "local" | "google";
+  /** When `source === "google"`, the id of the source Google calendar
+   *  this event was pulled from (e.g. "primary", "abc@group.calendar.
+   *  google.com"). Lets the sync reconcile deletions per-calendar —
+   *  after a full pull we can sweep CRM rows that came from THIS
+   *  Google calendar but aren't in the response anymore. Nullable;
+   *  legacy rows synced before this column was added leave it NULL. */
+  sourceCalendarId: string | null;
+  /** True when this row mirrors a Google Task (not a Calendar event).
+   *  Tasks come from the separate Tasks API and render with a circle
+   *  (○) icon prefix in the grid to match Google's visual treatment. */
+  isTask: boolean;
   createdAt: string;
 };
 
@@ -73,6 +91,8 @@ export type CalendarEventInput = {
   availability?: EventAvailability;
   externalId?: string | null;
   source?: "local" | "google";
+  sourceCalendarId?: string | null;
+  isTask?: boolean;
 };
 
 /** Palette offered by the calendar-create dialog's color swatch row. Order
@@ -236,6 +256,23 @@ export function eventsOnDay(
       case "custom":
       case "none":
       default: {
+        if (e.allDay) {
+          // All-day events: compare DATE strings, not timestamps.
+          // Storing an all-day event as `2026-06-25T00:00:00` /
+          // `2026-06-25T23:59:59` then displaying in Israel (UTC+3)
+          // would make the event stretch from 03:00 on the 25th to
+          // 02:59 on the 26th in local time — so the overlap check
+          // says it's on the 26th too. Slicing the date portion off
+          // the raw ISO string sidesteps that timezone shift; we
+          // also pull the date from `day` via local components so
+          // the comparison stays in the user's calendar reality.
+          const startStr = e.startsAt.slice(0, 10);
+          const endStr = e.endsAt.slice(0, 10);
+          const dayStr = `${day.getFullYear()}-${String(
+            day.getMonth() + 1,
+          ).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+          return dayStr >= startStr && dayStr <= endStr;
+        }
         const s = first.getTime();
         const en = new Date(e.endsAt).getTime();
         return s < dayEndMs && en > dayStartMs;

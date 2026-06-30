@@ -16,6 +16,12 @@ import {
   type TeamRole,
   type TeamRoleInput,
 } from "@/lib/db/team";
+import { createInvitationAction } from "@/app/dashboard/teams/actions";
+import { createInvitation, getCurrentTeam } from "@/lib/db/teams";
+import {
+  buildInvitationUrl,
+  sendInvitationEmail,
+} from "@/lib/teams/send-invitation-email";
 
 const touch = () => revalidatePath("/dashboard/users");
 
@@ -63,20 +69,121 @@ export async function deleteRoleAction(
 
 /* ----------------------- Members --------------------- */
 
+/**
+ * Add a new row to the legacy team_members directory AND fire a real
+ * invitation email through the Phase 1 invitation pipeline
+ * (`team_invitations` + Resend). The two writes are intentionally
+ * independent:
+ *
+ *   - The team_members insert is the source of truth for the
+ *     directory view rendered by UsersView (full_name, phone,
+ *     avatar, role) — that's the table the admin sees on
+ *     /dashboard/users.
+ *   - The team_invitations insert + email send is the actual
+ *     "you've been invited" flow the recipient interacts with.
+ *     Accepting joins them to the current team via team_memberships.
+ *
+ * Failure of the invitation send does NOT roll back the directory
+ * insert — the admin still has a valid team_members row they can
+ * manage, and we surface the email error in the action result so the
+ * UI can show "added, but email failed: <reason>".
+ */
 export async function createMemberAction(
   input: TeamMemberInput,
-): Promise<{ data?: TeamMember; error?: string }> {
+): Promise<{ data?: TeamMember; error?: string; inviteError?: string }> {
   const res = await createTeamMember(input);
-  if (!res.error) touch();
+  if (res.error || !res.data) {
+    return res;
+  }
+  touch();
+
+  // Fire the invitation only when we have an email — directory rows
+  // without an email are a legitimate use case (reference contacts
+  // that don't need login access).
+  const email = input.email?.trim();
+  if (!email) return res;
+
+  const currentTeam = await getCurrentTeam();
+  if (!currentTeam) {
+    // Shouldn't happen — every user has at least one team after the
+    // Phase 1 backfill — but degrade gracefully if it does.
+    return { ...res, inviteError: "לא נמצא צוות פעיל לשליחת ההזמנה" };
+  }
+
+  const inv = await createInvitationAction({
+    teamId: currentTeam.id,
+    email,
+    roleId: input.roleId ?? null,
+  });
+  if (inv.error && !inv.invitation) {
+    // Invitation row didn't get created (validation / duplicate / etc.).
+    return { ...res, inviteError: inv.error };
+  }
+  if (inv.error && inv.invitation) {
+    // Row created but email send failed — surface the send error so
+    // the UI can show it next to the freshly-added member.
+    return { ...res, inviteError: inv.error };
+  }
   return res;
 }
 
+/**
+ * Update a team_members row.
+ *
+ * If the row being edited belongs to the workspace owner themselves
+ * (its email matches `auth.email`), we ALSO mirror the changed
+ * `full_name` and `avatar_url` to `public.profiles`. That keeps the
+ * dashboard header avatar / profile-settings page consistent — the
+ * admin shouldn't have to edit themselves in two separate surfaces.
+ *
+ * Phone is intentionally NOT mirrored: it's a separate field on
+ * `profiles` already (signature phone, etc.) and the admin may want a
+ * different "team contact phone" vs their personal one.
+ */
 export async function updateMemberAction(
   id: string,
   patch: TeamMemberInput,
 ): Promise<{ data?: TeamMember; error?: string }> {
   const res = await updateTeamMember(id, patch);
-  if (!res.error) touch();
+  if (res.error) return res;
+  touch();
+
+  // Mirror to profile only when (a) the updated row belongs to the
+  // signed-in user and (b) at least one mirror-eligible field
+  // changed.
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  const userEmail =
+    (claims?.claims?.email as string | undefined)?.trim().toLowerCase() ?? "";
+  if (!userId || !userEmail) return res;
+
+  // Re-read the row to know its email — patch.email might not be
+  // present, and we want the authoritative current value.
+  const { data: row } = await supabase
+    .from("team_members")
+    .select("email")
+    .eq("id", id)
+    .maybeSingle<{ email: string }>();
+  const rowEmail = (row?.email ?? "").trim().toLowerCase();
+  if (!rowEmail || rowEmail !== userEmail) return res;
+
+  // Owner editing their own row — sync mirror-eligible fields.
+  const profileUpdate: Record<string, string> = {};
+  if (patch.fullName !== undefined) profileUpdate.full_name = patch.fullName;
+  if (patch.avatarUrl !== undefined) profileUpdate.avatar_url = patch.avatarUrl;
+  if (Object.keys(profileUpdate).length === 0) return res;
+
+  await supabase
+    .from("profiles")
+    .update(profileUpdate)
+    .eq("id", userId);
+
+  // Header + profile pages read from the profile row; invalidate so
+  // the avatar / name show the latest value on next nav.
+  revalidatePath("/dashboard", "layout");
+  revalidatePath("/dashboard/profile");
+
   return res;
 }
 
@@ -89,148 +196,121 @@ export async function deleteMembersAction(
 }
 
 /**
- * Spec 11.3 — Resend the email-verification link for a user. The
- * actual SMTP / Supabase auth call is stubbed for now (verification
- * email infrastructure will land later); the action still:
- *   - stamps `verification_sent_at` with `now()` so the UI can
- *     rate-limit the resend button (e.g. disable for 60s)
- *   - leaves `email_verified` alone — the user clicks the link to
- *     flip that flag in a separate webhook
+ * Resend the invitation for a team_members row. Phase 1 rewire — was
+ * the legacy Supabase OTP / signup-confirmation flow; now it routes
+ * exclusively through the new `team_invitations` + Resend pipeline so
+ * the "סטטוס הזמנה" pill becomes 🟢 התקבלה when the recipient clicks
+ * the link.
  *
- * Returns `{ ok: true, sentAt }` on success so the caller can update
- * the in-memory user row without a refetch.
- */
-/**
- * ⚠️ TODO(client-confirmation) — Spec 11.3 semantics need product sign-off
- * ─────────────────────────────────────────────────────────────────────────
- * Open question: what does "email verified" actually MEAN for a team
- * member in LabelCRM's model? The admin who clicks "Send verification"
- * never sees the team member's inbox, so the meaning of the chip
- * depends on whether team members are expected to log in themselves.
+ * Behavior:
+ *   1. Look up the member's email + role_id.
+ *   2. Find any existing pending invitation for that email in the
+ *      caller's current team.
+ *   3. If one exists → re-send the email using the SAME token (so
+ *      the link the recipient already has in their inbox still works).
+ *   4. If none exists → create a new `team_invitations` row and send
+ *      the email.
+ *   5. Stamp `verification_sent_at` on the legacy team_members row so
+ *      the NewUserDialog 60-second cooldown still works.
  *
- * Three candidate interpretations — confirm with client before
- * iterating further:
- *
- *   A) Team members ARE LabelCRM users who log in.
- *      → Current implementation. Verified = "they clicked the link in
- *        their own inbox and now have an active auth account".
- *      → This action sends a real email via Supabase; the chip flips
- *        once Supabase's `auth.users.email_confirmed_at` is non-null
- *        (today we still need a webhook / trigger to propagate that
- *        flip back to `team_members.email_verified` — also pending).
- *
- *   B) Team members are reference records only (assignees, owners).
- *      → Verified = admin manually confirmed the address out-of-band
- *        (phone, Slack, etc.) and toggled the chip themselves.
- *      → Remove this action, replace the chip with a click-to-toggle
- *        pill that calls `updateMemberAction({ emailVerified: !x })`.
- *      → `verification_sent_at` becomes "last admin-toggle audit",
- *        not "last email sent".
- *
- *   C) Hybrid — auto-verify if the member also has an `auth.users`
- *      row that's confirmed; otherwise hide the resend button and
- *      show "לא מאומת" as a pure indicator.
- *      → Needs a join check at row load time.
- *
- * Until product clarifies, I'm shipping Option A (the literal spec
- * reading) because it's the only one that actually wires
- * `auth.resend` + `signInWithOtp` to a real send. If we switch to B
- * or C, this entire action can be removed/replaced.
- * ─────────────────────────────────────────────────────────────────────────
- *
- * Spec 11.3 — actually deliver a verification email. Uses ONLY the
- * anon key — same auth surface the public `/signup` page uses, so no
- * service-role key required.
- *
- * Strategy:
- *
- *   1. Try `auth.resend({ type: "signup", email })`. Works for users
- *      who already exist in `auth.users` but never confirmed (signed
- *      up via /signup and didn't click the link).
- *
- *   2. If Supabase says "user not found" (typical for members added
- *      via the admin grid — they don't have an `auth.users` row yet),
- *      fall back to `auth.signInWithOtp({ email, options: {
- *      shouldCreateUser: true } })`. This CREATES the auth user AND
- *      emails a magic link in one call — both with the anon key.
- *      The recipient clicks the link → they're verified AND signed
- *      in to the dashboard.
- *
- * Both paths use the project's configured SMTP (Project Settings →
- * Auth → SMTP). Supabase's default mailer is rate-limited to 2
- * emails/hour for bootstrap; production needs Resend / SendGrid /
- * Postmark / etc.
- *
- * The `verification_sent_at` column is stamped best-effort (needs
- * the spec-11 migration) so the grid can show "last sent".
+ * Removed: the old `auth.resend` + `signInWithOtp` paths. Those went
+ * through Supabase's default SMTP and never created a
+ * `team_invitations` row, so they couldn't drive the new "invitation
+ * accepted" status. The new flow uses Resend for delivery and the
+ * accept-invitation page for the click → join handshake.
  */
 export async function resendVerificationEmailAction(
   id: string,
 ): Promise<{ sentAt?: string; mode?: "resend" | "invite"; error?: string }> {
   const supabase = await createClient();
 
-  // 1. Look up the member's email — never trust the client-supplied
-  //    value (a malicious client could spoof an id to spam a third
+  // 1. Look up the member's email + role — never trust client-supplied
+  //    values (a malicious client could spoof an id to spam a third
   //    party).
   const { data: row, error: rowErr } = await supabase
     .from("team_members")
-    .select("email")
+    .select("email, role_id")
     .eq("id", id)
-    .maybeSingle();
+    .maybeSingle<{ email: string; role_id: string | null }>();
   if (rowErr) return { error: rowErr.message };
   if (!row?.email) return { error: "המשתמש לא נמצא" };
-  const email = row.email;
+  const email = row.email.trim();
+  if (!email) return { error: "אין כתובת אימייל למשתמש זה" };
 
-  const origin = process.env.NEXT_PUBLIC_SITE_URL ?? "";
-  const emailRedirectTo = origin ? `${origin}/dashboard` : undefined;
-
-  // 2. Try the resend path first. If the user already exists in
-  //    auth.users and is unconfirmed, this re-issues the signup
-  //    confirmation email.
-  let mode: "resend" | "invite" = "resend";
-  const resendRes = await supabase.auth.resend({
-    type: "signup",
-    email,
-    options: emailRedirectTo ? { emailRedirectTo } : undefined,
-  });
-
-  if (resendRes.error) {
-    const msg = resendRes.error.message.toLowerCase();
-    const isUserNotFound =
-      msg.includes("not found") ||
-      msg.includes("does not exist") ||
-      msg.includes("user_not_found");
-    const isAlreadyConfirmed =
-      msg.includes("already confirmed") || msg.includes("already verified");
-
-    if (isAlreadyConfirmed) {
-      return { error: "המשתמש כבר מאומת" };
-    }
-
-    if (isUserNotFound) {
-      // 3. Fall back to OTP magic link. This creates the auth.users
-      //    row AND sends the email — same anon-key surface the
-      //    /signup page uses, no service role required.
-      mode = "invite";
-      const otpRes = await supabase.auth.signInWithOtp({
-        email,
-        options: {
-          shouldCreateUser: true,
-          emailRedirectTo,
-        },
-      });
-      if (otpRes.error) {
-        // Common SMTP misconfiguration / rate-limit surfaces here.
-        return { error: `שליחת ההזמנה נכשלה: ${otpRes.error.message}` };
-      }
-    } else {
-      // Some other auth error — surface verbatim.
-      return { error: resendRes.error.message };
-    }
+  const currentTeam = await getCurrentTeam();
+  if (!currentTeam) {
+    return { error: "לא נמצא צוות פעיל לשליחת ההזמנה" };
   }
 
-  // 4. Stamp the audit timestamp (best-effort, needs the spec-11
-  //    migration). Failure here doesn't block the email send.
+  // Fetch inviter's display name once — used in the email greeting.
+  const { data: claims } = await supabase.auth.getClaims();
+  const inviterUserId = claims?.claims?.sub;
+  if (!inviterUserId) return { error: "Not signed in" };
+  const { data: inviterProfile } = await supabase
+    .from("profiles")
+    .select("full_name")
+    .eq("id", inviterUserId)
+    .maybeSingle();
+  const inviterName = inviterProfile?.full_name?.trim() || "";
+
+  // 2. Look up any pending invitation for this email in the current
+  //    team. We use the lowercased generated column on the table
+  //    (`email_lower`) for case-insensitive match.
+  const { data: pending } = await supabase
+    .from("team_invitations")
+    .select("id, token, role_id")
+    .eq("team_id", currentTeam.id)
+    .eq("email_lower", email.toLowerCase())
+    .is("accepted_at", null)
+    .is("revoked_at", null)
+    .maybeSingle<{ id: string; token: string; role_id: string | null }>();
+
+  let token: string;
+  let roleName = "";
+
+  if (pending) {
+    // 3. Reuse the existing token + role so the link in the
+    //    recipient's inbox keeps working (and we don't fragment the
+    //    invitation history per email).
+    token = pending.token;
+    if (pending.role_id) {
+      const { data: role } = await supabase
+        .from("team_roles")
+        .select("name")
+        .eq("id", pending.role_id)
+        .maybeSingle();
+      roleName = role?.name ?? "";
+    }
+  } else {
+    // 4. No pending invite yet (legacy team_members row from before
+    //    the invitation system shipped, or one that was revoked /
+    //    accepted then re-added). Create a fresh invitation row.
+    const inv = await createInvitation({
+      teamId: currentTeam.id,
+      email,
+      roleId: row.role_id,
+    });
+    if (inv.error || !inv.invitation) {
+      return { error: inv.error ?? "יצירת ההזמנה נכשלה" };
+    }
+    token = inv.invitation.token;
+    roleName = inv.invitation.roleName;
+  }
+
+  // 5. Fire the email. Same template the new-invite path uses so
+  //    legacy rows get a properly branded Hebrew invitation.
+  const sendResult = await sendInvitationEmail({
+    toEmail: email,
+    teamName: currentTeam.name,
+    inviterName,
+    inviteUrl: buildInvitationUrl(token),
+    roleName,
+  });
+  if (!sendResult.sent) {
+    return { error: `שליחת ההזמנה נכשלה: ${sendResult.reason}` };
+  }
+
+  // 6. Stamp the audit timestamp for the resend cooldown UI.
   const sentAt = new Date().toISOString();
   const updateRes = await updateTeamMember(id, {
     verificationSentAt: sentAt,
@@ -243,7 +323,10 @@ export async function resendVerificationEmailAction(
   }
 
   touch();
-  return { sentAt, mode };
+  // `mode: "invite"` whenever we created a brand-new invitation row;
+  // `mode: "resend"` when we re-sent an existing one. The NewUserDialog
+  // toast uses this to phrase its confirmation flash.
+  return { sentAt, mode: pending ? "resend" : "invite" };
 }
 
 /* ----------------------- Avatar upload --------------- */

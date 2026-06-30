@@ -1,0 +1,460 @@
+import { cookies } from "next/headers";
+import { randomBytes } from "node:crypto";
+import { createClient } from "@/lib/supabase/server";
+
+/* ===========================================================================
+ * Multi-team identity layer (Phase 1).
+ *
+ * Helpers for:
+ *   - reading the currently-selected team from a cookie
+ *   - listing every team the signed-in user can switch into
+ *   - creating / accepting / revoking invitations
+ *
+ * Business-data scoping (contacts/tasks/pipelines/etc.) still uses
+ * `user_id = auth.uid()` in Phase 1 — Phase 2 adds the `team_id` column
+ * to those tables and rewrites RLS to share across team members.
+ * ========================================================================= */
+
+export const CURRENT_TEAM_COOKIE = "lbl_current_team_id";
+export const COOKIE_MAX_AGE_DAYS = 365;
+
+export type Team = {
+  id: string;
+  ownerUserId: string;
+  name: string;
+  slug: string;
+  createdAt: string;
+};
+
+export type TeamWithRole = Team & {
+  isOwner: boolean;
+  roleId: string | null;
+  roleName: string;
+};
+
+export type TeamInvitation = {
+  id: string;
+  teamId: string;
+  email: string;
+  roleId: string | null;
+  roleName: string;
+  invitedBy: string;
+  token: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+};
+
+export type TeamMembership = {
+  id: string;
+  teamId: string;
+  userId: string;
+  roleId: string | null;
+  joinedAt: string;
+};
+
+type TeamRow = {
+  id: string;
+  owner_user_id: string;
+  name: string;
+  slug: string;
+  created_at: string;
+};
+
+type MembershipRow = {
+  id: string;
+  team_id: string;
+  user_id: string;
+  role_id: string | null;
+  joined_at: string;
+};
+
+type InvitationRow = {
+  id: string;
+  team_id: string;
+  email: string;
+  role_id: string | null;
+  invited_by: string;
+  token: string;
+  expires_at: string;
+  accepted_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+};
+
+function mapTeam(r: TeamRow): Team {
+  return {
+    id: r.id,
+    ownerUserId: r.owner_user_id,
+    name: r.name,
+    slug: r.slug,
+    createdAt: r.created_at,
+  };
+}
+
+/* ---------------------------------------------------------------------------
+ * Current team — cookie helpers
+ * ------------------------------------------------------------------------- */
+
+/** Read the currently-selected team id from the cookie. Returns null when
+ *  no cookie is set (caller should fall back to the user's owned team). */
+export async function getCurrentTeamIdFromCookie(): Promise<string | null> {
+  const jar = await cookies();
+  const v = jar.get(CURRENT_TEAM_COOKIE)?.value;
+  return v && v.length > 0 ? v : null;
+}
+
+/** Get the team the signed-in user is currently scoped to. Falls back to
+ *  the user's owned team when no cookie is set (or when the cookie points
+ *  to a team the user no longer has access to). */
+export async function getCurrentTeam(): Promise<Team | null> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return null;
+
+  const cookieTeamId = await getCurrentTeamIdFromCookie();
+
+  // First try the cookie. RLS will silently filter out teams the user
+  // can't access, so we don't need to re-check ownership/membership.
+  if (cookieTeamId) {
+    const { data } = await supabase
+      .from("teams")
+      .select("id, owner_user_id, name, slug, created_at")
+      .eq("id", cookieTeamId)
+      .maybeSingle<TeamRow>();
+    if (data) return mapTeam(data);
+  }
+
+  // Fall back: the user's own team. Every user has exactly one owned
+  // team after the Phase 1 backfill. Order by created_at to be stable.
+  const { data: owned } = await supabase
+    .from("teams")
+    .select("id, owner_user_id, name, slug, created_at")
+    .eq("owner_user_id", userId)
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle<TeamRow>();
+  return owned ? mapTeam(owned) : null;
+}
+
+/* ---------------------------------------------------------------------------
+ * Listing
+ * ------------------------------------------------------------------------- */
+
+/** Every team the signed-in user can switch into — their owned team
+ *  plus every team they're a member of. */
+export async function listMyTeams(): Promise<TeamWithRole[]> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return [];
+
+  // Memberships scoped to me — RLS allows reading my own rows.
+  const { data: memberships } = await supabase
+    .from("team_memberships")
+    .select("team_id, role_id, joined_at")
+    .eq("user_id", userId);
+  if (!memberships?.length) return [];
+
+  const teamIds = memberships.map((m) => m.team_id);
+  const { data: teams } = await supabase
+    .from("teams")
+    .select("id, owner_user_id, name, slug, created_at")
+    .in("id", teamIds);
+  if (!teams) return [];
+
+  // Pre-fetch role names for the roles we reference; saves N+1 queries.
+  const roleIds = memberships
+    .map((m) => m.role_id)
+    .filter((v): v is string => !!v);
+  let roleNames = new Map<string, string>();
+  if (roleIds.length) {
+    const { data: roles } = await supabase
+      .from("team_roles")
+      .select("id, name")
+      .in("id", roleIds);
+    roleNames = new Map((roles ?? []).map((r) => [r.id, r.name]));
+  }
+
+  const membershipByTeam = new Map(memberships.map((m) => [m.team_id, m]));
+  return (teams as TeamRow[])
+    .map((t) => {
+      const m = membershipByTeam.get(t.id);
+      return {
+        ...mapTeam(t),
+        isOwner: t.owner_user_id === userId,
+        roleId: m?.role_id ?? null,
+        roleName: m?.role_id ? roleNames.get(m.role_id) ?? "" : "",
+      };
+    })
+    .sort((a, b) => {
+      // Owned team first, then alphabetical.
+      if (a.isOwner !== b.isOwner) return a.isOwner ? -1 : 1;
+      return a.name.localeCompare(b.name, "he");
+    });
+}
+
+/** Members of a given team (joined with profile data so we can render
+ *  full names / avatars without N+1 queries). */
+export async function listTeamMembers(teamId: string): Promise<{
+  memberships: TeamMembership[];
+  users: Map<string, { id: string; email: string | null; fullName: string; avatarUrl: string }>;
+}> {
+  const supabase = await createClient();
+  const { data: memberships } = await supabase
+    .from("team_memberships")
+    .select("id, team_id, user_id, role_id, joined_at")
+    .eq("team_id", teamId)
+    .order("joined_at", { ascending: true });
+  if (!memberships?.length) return { memberships: [], users: new Map() };
+
+  const userIds = memberships.map((m) => m.user_id);
+  const { data: profiles } = await supabase
+    .from("profiles")
+    .select("id, full_name, avatar_url")
+    .in("id", userIds);
+
+  // Email lives on auth.users — RLS doesn't let us join. Fall back to
+  // empty string; the UI will show the full_name only.
+  const users = new Map<
+    string,
+    { id: string; email: string | null; fullName: string; avatarUrl: string }
+  >();
+  for (const id of userIds) {
+    const p = profiles?.find((x) => x.id === id);
+    users.set(id, {
+      id,
+      email: null,
+      fullName: p?.full_name ?? "",
+      avatarUrl: p?.avatar_url ?? "",
+    });
+  }
+
+  return {
+    memberships: (memberships as MembershipRow[]).map((m) => ({
+      id: m.id,
+      teamId: m.team_id,
+      userId: m.user_id,
+      roleId: m.role_id,
+      joinedAt: m.joined_at,
+    })),
+    users,
+  };
+}
+
+/** Pending invitations on a team. */
+export async function listTeamInvitations(teamId: string): Promise<TeamInvitation[]> {
+  const supabase = await createClient();
+  const { data: rows } = await supabase
+    .from("team_invitations")
+    .select(
+      "id, team_id, email, role_id, invited_by, token, expires_at, accepted_at, revoked_at, created_at",
+    )
+    .eq("team_id", teamId)
+    .is("accepted_at", null)
+    .is("revoked_at", null)
+    .order("created_at", { ascending: false });
+  if (!rows?.length) return [];
+
+  const roleIds = rows
+    .map((r) => r.role_id)
+    .filter((v): v is string => !!v);
+  let roleNames = new Map<string, string>();
+  if (roleIds.length) {
+    const { data: roles } = await supabase
+      .from("team_roles")
+      .select("id, name")
+      .in("id", roleIds);
+    roleNames = new Map((roles ?? []).map((r) => [r.id, r.name]));
+  }
+
+  return (rows as InvitationRow[]).map((r) => ({
+    id: r.id,
+    teamId: r.team_id,
+    email: r.email,
+    roleId: r.role_id,
+    roleName: r.role_id ? roleNames.get(r.role_id) ?? "" : "",
+    invitedBy: r.invited_by,
+    token: r.token,
+    expiresAt: r.expires_at,
+    acceptedAt: r.accepted_at,
+    revokedAt: r.revoked_at,
+    createdAt: r.created_at,
+  }));
+}
+
+/* ---------------------------------------------------------------------------
+ * Mutations
+ * ------------------------------------------------------------------------- */
+
+/** Generate a URL-safe random token for invitation links. 32 bytes of
+ *  randomness → 64 hex chars. Far more entropy than required to be
+ *  unguessable for the 14-day window. */
+export function generateInvitationToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
+/** Create an invitation row. Returns the row so the caller can send the
+ *  email. RLS enforces that the caller owns the team. */
+export async function createInvitation(input: {
+  teamId: string;
+  email: string;
+  roleId: string | null;
+}): Promise<{ invitation?: TeamInvitation; error?: string }> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "Not signed in" };
+
+  const token = generateInvitationToken();
+  const { data, error } = await supabase
+    .from("team_invitations")
+    .insert({
+      team_id: input.teamId,
+      email: input.email.trim().toLowerCase(),
+      role_id: input.roleId,
+      invited_by: userId,
+      token,
+    })
+    .select(
+      "id, team_id, email, role_id, invited_by, token, expires_at, accepted_at, revoked_at, created_at",
+    )
+    .single<InvitationRow>();
+  if (error || !data) {
+    // 23505 = unique-violation. Means there's already a pending invite
+    // for this (team, email). Surface a friendly message.
+    if (error?.code === "23505") {
+      return { error: "כבר נשלחה הזמנה לכתובת זו" };
+    }
+    return { error: error?.message ?? "יצירת ההזמנה נכשלה" };
+  }
+
+  let roleName = "";
+  if (data.role_id) {
+    const { data: role } = await supabase
+      .from("team_roles")
+      .select("name")
+      .eq("id", data.role_id)
+      .maybeSingle();
+    roleName = role?.name ?? "";
+  }
+
+  return {
+    invitation: {
+      id: data.id,
+      teamId: data.team_id,
+      email: data.email,
+      roleId: data.role_id,
+      roleName,
+      invitedBy: data.invited_by,
+      token: data.token,
+      expiresAt: data.expires_at,
+      acceptedAt: data.accepted_at,
+      revokedAt: data.revoked_at,
+      createdAt: data.created_at,
+    },
+  };
+}
+
+/** Revoke a pending invitation. The owner can do this. */
+export async function revokeInvitation(id: string): Promise<{ error?: string }> {
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("team_invitations")
+    .update({ revoked_at: new Date().toISOString() })
+    .eq("id", id);
+  return { error: error?.message };
+}
+
+/** Remove a member from a team. Owner can remove anyone (except
+ *  themselves); a member can remove themselves (leave). */
+export async function removeMembership(input: {
+  teamId: string;
+  userId: string;
+}): Promise<{ error?: string }> {
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("team_memberships")
+    .delete()
+    .eq("team_id", input.teamId)
+    .eq("user_id", input.userId);
+  return { error: error?.message };
+}
+
+/* ---------------------------------------------------------------------------
+ * Accept invitation — wraps the security-definer RPC defined in the
+ * Phase 1 migration. Returns the joined team so the caller can switch
+ * into it.
+ * ------------------------------------------------------------------------- */
+export async function acceptInvitation(token: string): Promise<{
+  team?: { id: string; name: string };
+  error?: string;
+}> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("accept_team_invitation", {
+    p_token: token,
+  });
+  if (error) {
+    // Map Postgres errcodes from the rpc to friendly Hebrew.
+    if (error.message?.includes("Invitation not found"))
+      return { error: "ההזמנה לא נמצאה" };
+    if (error.message?.includes("Invitation already accepted"))
+      return { error: "ההזמנה כבר נוצלה" };
+    if (error.message?.includes("Invitation revoked"))
+      return { error: "ההזמנה בוטלה" };
+    if (error.message?.includes("Invitation expired"))
+      return { error: "תוקף ההזמנה פג" };
+    if (error.message?.includes("Email mismatch"))
+      return { error: "כתובת המייל בהזמנה אינה תואמת לחשבון שלך" };
+    return { error: error.message };
+  }
+  const row = (data as Array<{ team_id: string; team_name: string }>)?.[0];
+  if (!row) return { error: "ההזמנה לא נמצאה" };
+  return { team: { id: row.team_id, name: row.team_name } };
+}
+
+/** Lookup an invitation by token. Wraps the security-definer rpc so the
+ *  accept page can show team / role metadata before the user signs in.
+ *  Returns null if not found (don't leak existence — the token is the
+ *  access credential). */
+export async function lookupInvitationByToken(token: string): Promise<{
+  invitationId: string;
+  teamId: string;
+  teamName: string;
+  email: string;
+  roleId: string | null;
+  roleName: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+} | null> {
+  const supabase = await createClient();
+  const { data } = await supabase.rpc("lookup_invitation_by_token", {
+    p_token: token,
+  });
+  const row = (data as Array<{
+    invitation_id: string;
+    team_id: string;
+    team_name: string;
+    email: string;
+    role_id: string | null;
+    role_name: string;
+    expires_at: string;
+    accepted_at: string | null;
+    revoked_at: string | null;
+  }>)?.[0];
+  if (!row) return null;
+  return {
+    invitationId: row.invitation_id,
+    teamId: row.team_id,
+    teamName: row.team_name,
+    email: row.email,
+    roleId: row.role_id,
+    roleName: row.role_name,
+    expiresAt: row.expires_at,
+    acceptedAt: row.accepted_at,
+    revokedAt: row.revoked_at,
+  };
+}

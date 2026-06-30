@@ -6,6 +6,7 @@ import type { NotificationPreferences } from "@/lib/db/settings-types";
 import { ProfilePersonalTab } from "@/components/dashboard/profile/ProfilePersonalTab";
 import { ProfileNotificationsTab } from "@/components/dashboard/profile/ProfileNotificationsTab";
 import { ProfileSecurityTab } from "@/components/dashboard/profile/ProfileSecurityTab";
+import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
 
 const TABS = [
   { id: "personal", label: "פרטים אישיים" },
@@ -122,9 +123,42 @@ function ProfilePreviewCard({
   const avatarUrl = profile?.avatar_url ?? "";
 
   // The upload entry-point lives both here and on the personal tab.
-  // We funnel through a small uncontrolled `<input type="file">` and
-  // hand the file off to the same server action either way. The form
-  // tab subscribes to `onProfileChange` so both surfaces stay in sync.
+  // Picking a file now opens the crop dialog (instead of uploading
+  // raw) so users can frame the avatar — the resulting Blob goes to
+  // the same `uploadProfilePhotoAction`. The personal tab subscribes
+  // to `onProfileChange` so both surfaces stay in sync.
+  const [cropSrc, setCropSrc] = React.useState<string | null>(null);
+  const [uploading, setUploading] = React.useState(false);
+
+  // Revoke the blob URL once we're done with it — keeping it alive
+  // is a memory leak (browser holds the file bytes until refresh).
+  React.useEffect(() => {
+    return () => {
+      if (cropSrc) URL.revokeObjectURL(cropSrc);
+    };
+  }, [cropSrc]);
+
+  async function handleCropConfirm(blob: Blob) {
+    setUploading(true);
+    const { uploadProfilePhotoAction } = await import(
+      "@/app/dashboard/profile/actions"
+    );
+    // Wrap as a File so the server's `instanceof File` check
+    // passes — FormData.append(name, blob, filename) is supposed to
+    // upgrade Blob → File, but constructing explicitly is portable
+    // across Next runtimes.
+    const file = new File([blob], "avatar.jpg", { type: "image/jpeg" });
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await uploadProfilePhotoAction(fd);
+    setUploading(false);
+    if (res.url && profile) {
+      onProfileChange({ ...profile, avatar_url: res.url });
+    }
+    if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropSrc(null);
+  }
+
   return (
     <div className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-6 text-center">
       <label className="mx-auto block w-fit cursor-pointer">
@@ -147,22 +181,25 @@ function ProfilePreviewCard({
           type="file"
           accept="image/*"
           className="hidden"
-          onChange={async (e) => {
+          onChange={(e) => {
             const f = e.target.files?.[0];
             if (!f) return;
-            const { uploadProfilePhotoAction } = await import(
-              "@/app/dashboard/profile/actions"
-            );
-            const fd = new FormData();
-            fd.append("file", f);
-            const res = await uploadProfilePhotoAction(fd);
-            if (res.url && profile) {
-              onProfileChange({ ...profile, avatar_url: res.url });
-            }
+            setCropSrc(URL.createObjectURL(f));
+            // Reset so picking the same file twice still fires.
             e.target.value = "";
           }}
         />
       </label>
+      <AvatarCropDialog
+        open={cropSrc !== null}
+        src={cropSrc}
+        saving={uploading}
+        onCancel={() => {
+          if (cropSrc) URL.revokeObjectURL(cropSrc);
+          setCropSrc(null);
+        }}
+        onCrop={handleCropConfirm}
+      />
 
       <p className="mt-3 text-[16px] font-bold text-[var(--color-fg)]">
         {name}

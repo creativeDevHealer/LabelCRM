@@ -138,6 +138,12 @@ function rowToMember(r: MemberRow): TeamMember {
     removedAt: r.removed_at ?? null,
     emailVerified: r.email_verified === true,
     verificationSentAt: r.verification_sent_at ?? null,
+    // Default — `listTeamMembers` recomputes this from team_invitations
+    // before returning. Other call sites that build a TeamMember
+    // standalone (createTeamMember, updateTeamMember) get the default
+    // until a refresh fires, which is fine since the field is only
+    // displayed in the grid and not used to drive any write logic.
+    invitationAccepted: false,
   };
 }
 
@@ -233,6 +239,69 @@ export async function deleteTeamRole(
  * Members
  * ========================================================================= */
 
+/** Overlay `invitationAccepted` onto a set of team_members rows by
+ *  cross-referencing the new `team_invitations` table. Shared by
+ *  `listTeamMembers` (full grid load) and the create/update paths
+ *  (so the row UsersView splices into its local state after a save
+ *  carries the right status — otherwise the admin row flickers to
+ *  ממתינה until the next page revalidation). */
+async function applyInvitationStatuses(
+  members: TeamMember[],
+): Promise<void> {
+  if (!members.length) return;
+  const supabase = await createClient();
+  try {
+    const { data: claims } = await supabase.auth.getClaims();
+    const userId = claims?.claims?.sub;
+    const ownerEmail =
+      (claims?.claims?.email as string | undefined)?.trim().toLowerCase() ??
+      "";
+
+    const { data: teamRows } = userId
+      ? await supabase
+          .from("teams")
+          .select("id")
+          .eq("owner_user_id", userId)
+      : { data: null as { id: string }[] | null };
+    const teamIds = (teamRows ?? []).map((t) => t.id);
+
+    const statusByEmail = new Map<string, "accepted" | "pending">();
+    if (teamIds.length) {
+      const { data: invs } = await supabase
+        .from("team_invitations")
+        .select("email, accepted_at, revoked_at")
+        .in("team_id", teamIds);
+      for (const i of invs ?? []) {
+        const e = (i.email as string).trim().toLowerCase();
+        if (!e) continue;
+        if (i.accepted_at) {
+          statusByEmail.set(e, "accepted");
+        } else if (!i.revoked_at && statusByEmail.get(e) !== "accepted") {
+          statusByEmail.set(e, "pending");
+        }
+      }
+    }
+
+    for (const m of members) {
+      const e = m.email.trim().toLowerCase();
+      if (e && e === ownerEmail) {
+        // Workspace owner is always "accepted" — they didn't need an
+        // invitation to join their own team. This is the case that
+        // was flipping to ממתינה in the UI after the admin saved
+        // changes to their own row, because create/update returned
+        // a member with the default `invitationAccepted: false`.
+        m.invitationAccepted = true;
+      } else if (e && statusByEmail.get(e) === "accepted") {
+        m.invitationAccepted = true;
+      } else {
+        m.invitationAccepted = false;
+      }
+    }
+  } catch {
+    // Best-effort overlay — never block writes/reads on this.
+  }
+}
+
 export async function listTeamMembers(): Promise<TeamMember[]> {
   const supabase = await createClient();
   // Spec 11 migration may not be applied yet — fall back to base
@@ -256,7 +325,10 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
       .order("created_at", { ascending: false })) as unknown as typeof res;
   }
   if (res.error || !res.data) return [];
-  return (res.data as unknown as MemberRow[]).map(rowToMember);
+  const members = (res.data as unknown as MemberRow[]).map(rowToMember);
+  await applyInvitationStatuses(members);
+
+  return members;
 }
 
 export async function createTeamMember(
@@ -295,7 +367,12 @@ export async function createTeamMember(
   if (res.error || !res.data) {
     return { error: res.error?.message ?? "יצירה נכשלה" };
   }
-  return { data: rowToMember(res.data as unknown as MemberRow) };
+  const member = rowToMember(res.data as unknown as MemberRow);
+  // Compute invitationAccepted so the row UsersView splices into
+  // its local state shows the right pill without waiting for a
+  // full grid refetch.
+  await applyInvitationStatuses([member]);
+  return { data: member };
 }
 
 export async function updateTeamMember(
@@ -350,7 +427,9 @@ export async function updateTeamMember(
     if (fetchRes.error || !fetchRes.data) {
       return { error: fetchRes.error?.message ?? "המשתמש לא נמצא" };
     }
-    return { data: rowToMember(fetchRes.data as unknown as MemberRow) };
+    const m = rowToMember(fetchRes.data as unknown as MemberRow);
+    await applyInvitationStatuses([m]);
+    return { data: m };
   }
   let res = await supabase
     .from("team_members")
@@ -378,7 +457,9 @@ export async function updateTeamMember(
       if (fetchRes.error || !fetchRes.data) {
         return { error: fetchRes.error?.message ?? "המשתמש לא נמצא" };
       }
-      return { data: rowToMember(fetchRes.data as unknown as MemberRow) };
+      const m = rowToMember(fetchRes.data as unknown as MemberRow);
+      await applyInvitationStatuses([m]);
+      return { data: m };
     }
     res = (await supabase
       .from("team_members")
@@ -397,7 +478,9 @@ export async function updateTeamMember(
   // pick up the changes without a separate save.
   await mirrorMemberPatchToCurrentProfile(res.data as unknown as MemberRow, patch);
 
-  return { data: rowToMember(res.data as unknown as MemberRow) };
+  const member = rowToMember(res.data as unknown as MemberRow);
+  await applyInvitationStatuses([member]);
+  return { data: member };
 }
 
 /**

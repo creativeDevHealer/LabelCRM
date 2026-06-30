@@ -164,6 +164,13 @@ export type TeamMember = {
    *  `emailVerified` note above — this field's meaning shifts if we
    *  switch to the manual-toggle interpretation.) */
   verificationSentAt: string | null;
+  /** Derived (NOT stored on team_members) — true when the team
+   *  member has either accepted an invitation to this workspace OR
+   *  is the workspace owner themselves. False means an invitation
+   *  is still pending (or none was ever sent — both render as
+   *  "ממתינה" in the grid). Computed by `listTeamMembers` against
+   *  `team_invitations.accepted_at`. */
+  invitationAccepted: boolean;
 };
 
 export type TeamMemberInput = {
@@ -202,7 +209,7 @@ export type UserColKey =
 export const USER_COLUMNS: { key: UserColKey; label: string }[] = [
   { key: "fullName", label: "משתמש" },
   { key: "email", label: "אימייל" },
-  { key: "emailVerified", label: "אימות אימייל" },
+  { key: "emailVerified", label: "סטטוס הזמנה" },
   { key: "phone", label: "טלפון" },
   { key: "roleName", label: "תפקיד" },
   { key: "permissions", label: "הרשאות גישה" },
@@ -246,7 +253,10 @@ export function userColumnValue(
     case "status":
       return TEAM_STATUS_LABEL[m.status];
     case "emailVerified":
-      return m.emailVerified ? "מאומת" : "לא מאומת";
+      // Key kept as "emailVerified" for column-ordering / hide-state
+      // backward compat (UsersView state is persisted by key); the
+      // semantic and label have moved to "invitation accepted".
+      return m.invitationAccepted ? "התקבלה" : "ממתינה";
     case "createdAt":
       return formatDate(m.createdAt);
     case "removedAt":

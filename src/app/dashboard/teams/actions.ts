@@ -1,0 +1,244 @@
+"use server";
+
+import { cookies } from "next/headers";
+import { revalidatePath } from "next/cache";
+import { createClient } from "@/lib/supabase/server";
+import {
+  CURRENT_TEAM_COOKIE,
+  COOKIE_MAX_AGE_DAYS,
+  acceptInvitation,
+  createInvitation,
+  getCurrentTeam,
+  listMyTeams,
+  listTeamInvitations,
+  listTeamMembers,
+  lookupInvitationByToken,
+  removeMembership,
+  revokeInvitation,
+  type TeamInvitation,
+  type TeamWithRole,
+} from "@/lib/db/teams";
+import {
+  buildInvitationUrl,
+  sendInvitationEmail,
+} from "@/lib/teams/send-invitation-email";
+
+/* ===========================================================================
+ * Server actions exposed to client components for the team-management UX.
+ *
+ * Two surfaces:
+ *   - the dashboard header's TeamSwitcher (list + switch)
+ *   - the team-management page under /dashboard/users (invite + revoke +
+ *     remove + list)
+ *
+ * Each action is a server boundary — no client code touches Supabase
+ * directly; RLS still enforces ownership / membership, the actions just
+ * wrap the queries with friendly Hebrew error messages.
+ * ========================================================================= */
+
+/* ---------------------------------------------------------------------------
+ * Listing + switching
+ * ------------------------------------------------------------------------- */
+
+export async function listMyTeamsAction(): Promise<{
+  teams: TeamWithRole[];
+  currentTeamId: string | null;
+}> {
+  const teams = await listMyTeams();
+  const current = await getCurrentTeam();
+  return { teams, currentTeamId: current?.id ?? null };
+}
+
+export async function switchTeamAction(teamId: string): Promise<{
+  ok?: boolean;
+  error?: string;
+}> {
+  // RLS enforces that the user belongs to this team. If they don't,
+  // the membership lookup below returns nothing and we refuse.
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "Not signed in" };
+
+  const { data: m } = await supabase
+    .from("team_memberships")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("team_id", teamId)
+    .maybeSingle();
+  if (!m) return { error: "אין לך גישה לצוות זה" };
+
+  const jar = await cookies();
+  jar.set(CURRENT_TEAM_COOKIE, teamId, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: COOKIE_MAX_AGE_DAYS * 24 * 60 * 60,
+  });
+  // Force a full revalidation — every page is potentially team-scoped.
+  revalidatePath("/", "layout");
+  return { ok: true };
+}
+
+/* ---------------------------------------------------------------------------
+ * Invitation creation — admin sends an email to invite someone.
+ * ------------------------------------------------------------------------- */
+
+export async function createInvitationAction(input: {
+  teamId: string;
+  email: string;
+  roleId: string | null;
+}): Promise<{ invitation?: TeamInvitation; error?: string }> {
+  const email = input.email.trim().toLowerCase();
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+    return { error: "כתובת מייל לא תקינה" };
+  }
+
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const inviterUserId = claims?.claims?.sub;
+  if (!inviterUserId) return { error: "Not signed in" };
+
+  // Verify the caller owns the team they're inviting into. RLS would
+  // catch a sneaky teamId in the insert, but we want a clean error
+  // message rather than a constraint-violation toast.
+  const { data: team } = await supabase
+    .from("teams")
+    .select("id, name, owner_user_id")
+    .eq("id", input.teamId)
+    .maybeSingle<{ id: string; name: string; owner_user_id: string }>();
+  if (!team || team.owner_user_id !== inviterUserId) {
+    return { error: "אין הרשאה להזמין לצוות זה" };
+  }
+
+  const res = await createInvitation({
+    teamId: input.teamId,
+    email,
+    roleId: input.roleId,
+  });
+  if (res.error || !res.invitation) {
+    return { error: res.error ?? "יצירת ההזמנה נכשלה" };
+  }
+
+  // Fetch the inviter's profile for a personalized email "from" line.
+  const { data: inviterProfile } = await supabase
+    .from("profiles")
+    .select("full_name")
+    .eq("id", inviterUserId)
+    .maybeSingle();
+  const inviterName = inviterProfile?.full_name?.trim() || "";
+
+  // Fire the invitation email. We don't block the action on email
+  // send success — the invitation row is the source of truth, and the
+  // admin can always copy the invite URL from the pending list if
+  // delivery fails. Email errors are logged to the action result so
+  // the UI can show "sent" vs "could not send" vs "no email service".
+  const sendResult = await sendInvitationEmail({
+    toEmail: email,
+    teamName: team.name,
+    inviterName,
+    inviteUrl: buildInvitationUrl(res.invitation.token),
+    roleName: res.invitation.roleName,
+  });
+
+  revalidatePath("/dashboard/users");
+  return {
+    invitation: res.invitation,
+    error: sendResult.sent ? undefined : `הזמנה נוצרה אך שליחת המייל נכשלה: ${sendResult.reason}`,
+  };
+}
+
+/* ---------------------------------------------------------------------------
+ * Invitation lifecycle — revoke, accept, lookup
+ * ------------------------------------------------------------------------- */
+
+export async function revokeInvitationAction(id: string): Promise<{ error?: string }> {
+  const res = await revokeInvitation(id);
+  revalidatePath("/dashboard/users");
+  return res;
+}
+
+export async function acceptInvitationAction(token: string): Promise<{
+  team?: { id: string; name: string };
+  error?: string;
+}> {
+  const res = await acceptInvitation(token);
+  if (res.error || !res.team) return res;
+
+  // Per the spec — switch the user straight into the team they just
+  // joined so they see its data without an extra click.
+  const jar = await cookies();
+  jar.set(CURRENT_TEAM_COOKIE, res.team.id, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: COOKIE_MAX_AGE_DAYS * 24 * 60 * 60,
+  });
+  revalidatePath("/", "layout");
+  return res;
+}
+
+export async function lookupInvitationAction(token: string) {
+  return await lookupInvitationByToken(token);
+}
+
+/* ---------------------------------------------------------------------------
+ * Team management — listings + member removal
+ * ------------------------------------------------------------------------- */
+
+export async function listTeamRosterAction(teamId: string): Promise<{
+  members: Array<{
+    membershipId: string;
+    userId: string;
+    fullName: string;
+    avatarUrl: string;
+    roleId: string | null;
+    joinedAt: string;
+    isOwner: boolean;
+  }>;
+  invitations: TeamInvitation[];
+  error?: string;
+}> {
+  const supabase = await createClient();
+  // Resolve owner so we can flag who's the admin in the UI.
+  const { data: team } = await supabase
+    .from("teams")
+    .select("owner_user_id")
+    .eq("id", teamId)
+    .maybeSingle<{ owner_user_id: string }>();
+
+  const { memberships, users } = await listTeamMembers(teamId);
+  const invitations = await listTeamInvitations(teamId);
+  return {
+    members: memberships.map((m) => {
+      const u = users.get(m.userId);
+      return {
+        membershipId: m.id,
+        userId: m.userId,
+        fullName: u?.fullName ?? "",
+        avatarUrl: u?.avatarUrl ?? "",
+        roleId: m.roleId,
+        joinedAt: m.joinedAt,
+        isOwner: team?.owner_user_id === m.userId,
+      };
+    }),
+    invitations,
+  };
+}
+
+export async function removeTeamMemberAction(input: {
+  teamId: string;
+  userId: string;
+}): Promise<{ error?: string }> {
+  const res = await removeMembership(input);
+  revalidatePath("/dashboard/users");
+  return res;
+}
+
+// Email helpers (`buildInvitationUrl` + `sendInvitationEmail`) moved
+// to `src/lib/teams/send-invitation-email.ts` so other server actions
+// (specifically `resendVerificationEmailAction` in
+// `/app/dashboard/users/actions.ts`) can share them without
+// triggering the "use server" export-shape restriction.

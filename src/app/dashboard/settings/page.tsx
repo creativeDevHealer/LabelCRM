@@ -5,6 +5,11 @@ import {
   listApiKeys,
 } from "@/lib/db/settings";
 
+// Activity log is volatile (every signin / signout appends a row).
+// Default Next caching would stale the list aggressively — force
+// dynamic rendering so each navigation fetches the latest rows.
+export const dynamic = "force-dynamic";
+
 export default async function SettingsPage() {
   // Notifications live on /dashboard/profile — they're per-user, not
   // system-wide — so this page loads only the general + security +

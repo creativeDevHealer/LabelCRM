@@ -135,9 +135,14 @@ const SCROLL_THRESHOLD = 280;
 export function UsersView({
   initialMembers,
   initialRoles,
+  currentUserEmail = "",
 }: {
   initialMembers: TeamMember[];
   initialRoles: TeamRole[];
+  /** Signed-in user's auth email — passed through to NewUserDialog so
+   *  it can detect when it's editing the workspace owner's own row
+   *  and lock the role selector + sync changes to the profile. */
+  currentUserEmail?: string;
 }) {
   /* ---------------- core state ---------------- */
   const [members, setMembers] = React.useState<TeamMember[]>(initialMembers);
@@ -1363,6 +1368,7 @@ export function UsersView({
         <NewUserDialog
           initial={editingMember}
           roles={roles}
+          currentUserEmail={currentUserEmail}
           onClose={() => {
             setNewUserOpen(false);
             setEditingMember(null);
@@ -1437,16 +1443,21 @@ function renderCell(
         />
       );
     case "emailVerified":
-      // Spec 11.3 — Verified / Unverified chip in the grid.
-      return m.emailVerified ? (
+      // Phase 1 — semantic changed from "email verified" to
+      // "invitation accepted". Column key + chip styling kept (so
+      // user-saved column visibility / order survives); only the
+      // labels swap. `invitationAccepted` is computed by
+      // `listTeamMembers` against `team_invitations.accepted_at`
+      // (with the workspace owner special-cased to true).
+      return m.invitationAccepted ? (
         <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D1FADF] px-2.5 py-1 text-[12px] font-semibold text-[#027A48]">
           <span className="h-1.5 w-1.5 rounded-full bg-[#12B76A]" />
-          מאומת
+          התקבלה
         </span>
       ) : (
         <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[12px] font-semibold text-[#92400E]">
           <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
-          לא מאומת
+          ממתינה
         </span>
       );
     case "createdAt":

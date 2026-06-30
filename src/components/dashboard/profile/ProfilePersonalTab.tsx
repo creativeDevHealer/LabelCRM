@@ -117,12 +117,19 @@ export function ProfilePersonalTab({
             />
           </Field>
           <Field label="מייל">
+            {/* The email shown here is the auth login email. Changing
+                it requires Supabase admin tooling (auth.users.email)
+                so the field is locked — the user can see what their
+                login email is, but the personal-details form can't
+                rotate it. Future "change email" flow would live in
+                the Security tab with re-auth + confirmation email. */}
             <input
               dir="ltr"
               value={draft.email}
-              onChange={(e) => set({ email: e.target.value })}
+              disabled
+              readOnly
               placeholder="mymail@mail.com"
-              className={INPUT_CLS}
+              className={`${INPUT_CLS} cursor-not-allowed opacity-60`}
             />
           </Field>
         </div>

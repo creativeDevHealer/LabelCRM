@@ -20,6 +20,7 @@ type CalRow = {
   team_label: string;
   is_visible: boolean;
   position: number;
+  external_calendar_id?: string | null;
   created_at: string;
 };
 
@@ -41,26 +42,69 @@ type EventRow = {
   // nullish fallbacks.
   external_id?: string | null;
   source?: string | null;
+  source_calendar_id?: string | null;
+  is_task?: boolean | null;
   created_at: string;
 };
 
-const CAL_SELECT =
+// Progressive degradation again — older DBs without the
+// 20260625180000 migration applied won't have external_calendar_id;
+// the SELECT falls back to the base column list. Local flag mirrors
+// the eventSelectHas* approach so the fallback is one-shot per
+// process.
+const CAL_SELECT_BASE =
   "id, name, color, team_label, is_visible, position, created_at";
-// Spec 9.1 — extra columns for the Google Calendar sync. Optional at
-// runtime (see EVENT_SELECT_BASE fallback below) so deployments that
-// haven't run the 20260610160000 migration yet keep working.
+const CAL_SELECT_FULL = `${CAL_SELECT_BASE}, external_calendar_id`;
+let calSelectHasExternal = true;
+const CAL_SELECT = () =>
+  calSelectHasExternal ? CAL_SELECT_FULL : CAL_SELECT_BASE;
+function isMissingExternalCalendarError(
+  err: { message?: string } | null,
+): boolean {
+  if (!err?.message) return false;
+  return /column\s+"?external_calendar_id"?\s+does not exist/i.test(
+    err.message,
+  );
+}
+// Calendar-event columns are progressively-degraded based on which
+// migrations have been applied. Two independent flags track the two
+// expansions; previously they were a single flag, so a missing
+// `source_calendar_id` column (from the later 20260625130000
+// migration) silently disabled `external_id` + `source` writes too —
+// leading to runaway duplicates because the sync's dedup key
+// disappeared from new inserts.
 const EVENT_SELECT_BASE =
   "id, calendar_id, title, description, location, starts_at, ends_at, all_day, reminder_minutes, linked_entity, recurrence, availability, created_at";
-const EVENT_SELECT_FULL = `${EVENT_SELECT_BASE}, external_id, source`;
+const EVENT_SELECT_WITH_91 = `${EVENT_SELECT_BASE}, external_id, source`;
+const EVENT_SELECT_FULL = `${EVENT_SELECT_WITH_91}, source_calendar_id, is_task`;
 let eventSelectHasSpec91 = true;
-const EVENT_SELECT = () =>
-  eventSelectHasSpec91 ? EVENT_SELECT_FULL : EVENT_SELECT_BASE;
+let eventSelectHasSourceCalendar = true;
+const EVENT_SELECT = () => {
+  if (eventSelectHasSourceCalendar) return EVENT_SELECT_FULL;
+  if (eventSelectHasSpec91) return EVENT_SELECT_WITH_91;
+  return EVENT_SELECT_BASE;
+};
+function isMissingSourceCalendarError(
+  err: { message?: string } | null,
+): boolean {
+  if (!err?.message) return false;
+  // Specifically the "column ... does not exist" error — not any
+  // error that happens to MENTION the column name (e.g. an RLS
+  // error like "permission denied for column source" would NOT flip
+  // the flag with this check). Loose matching here was a silent
+  // foot-gun: any unrelated error containing the word "source"
+  // disabled `external_id` writes in the calling path, causing
+  // duplicates.
+  return /column\s+"?(source_calendar_id|is_task)"?\s+does not exist/i.test(
+    err.message,
+  );
+}
 function isMissingSpec91ColumnError(
   err: { message?: string } | null,
 ): boolean {
   if (!err?.message) return false;
-  return (
-    err.message.includes("external_id") || err.message.includes("source")
+  return /column\s+"?(external_id|source)"?\s+does not exist/i.test(
+    err.message,
   );
 }
 
@@ -72,6 +116,7 @@ function rowToCalendar(r: CalRow): Calendar {
     teamLabel: r.team_label,
     isVisible: r.is_visible,
     position: r.position,
+    externalCalendarId: r.external_calendar_id ?? null,
     createdAt: r.created_at,
   };
 }
@@ -102,6 +147,8 @@ function rowToEvent(r: EventRow): CalendarEvent {
     availability,
     externalId: r.external_id ?? null,
     source: r.source === "google" ? "google" : "local",
+    sourceCalendarId: r.source_calendar_id ?? null,
+    isTask: r.is_task === true,
     createdAt: r.created_at,
   };
 }
@@ -118,13 +165,25 @@ async function getUserId(): Promise<string | null> {
 
 export async function listCalendars(): Promise<Calendar[]> {
   const supabase = await createClient();
-  const { data, error } = await supabase
+  let res = await supabase
     .from("calendars")
-    .select(CAL_SELECT)
+    .select(CAL_SELECT())
     .order("position", { ascending: true })
     .order("created_at", { ascending: true });
-  if (error || !data) return [];
-  return (data as CalRow[]).map(rowToCalendar);
+  if (
+    res.error &&
+    calSelectHasExternal &&
+    isMissingExternalCalendarError(res.error)
+  ) {
+    calSelectHasExternal = false;
+    res = await supabase
+      .from("calendars")
+      .select(CAL_SELECT())
+      .order("position", { ascending: true })
+      .order("created_at", { ascending: true });
+  }
+  if (res.error || !res.data) return [];
+  return (res.data as unknown as CalRow[]).map(rowToCalendar);
 }
 
 /** First-visit bootstrap — make sure every user has at least one calendar. */
@@ -153,20 +212,37 @@ export async function createCalendar(
     .order("position", { ascending: false })
     .limit(1);
   const nextPos = ((max?.[0]?.position as number | undefined) ?? -1) + 1;
-  const { data, error } = await supabase
+  const insertRow: Record<string, unknown> = {
+    user_id: userId,
+    name: input.name ?? "יומן חדש",
+    color: input.color ?? "#7DD3FC",
+    team_label: input.teamLabel ?? "",
+    is_visible: input.isVisible ?? true,
+    position: input.position ?? nextPos,
+  };
+  if (calSelectHasExternal) {
+    insertRow.external_calendar_id = input.externalCalendarId ?? null;
+  }
+  let res = await supabase
     .from("calendars")
-    .insert({
-      user_id: userId,
-      name: input.name ?? "יומן חדש",
-      color: input.color ?? "#7DD3FC",
-      team_label: input.teamLabel ?? "",
-      is_visible: input.isVisible ?? true,
-      position: input.position ?? nextPos,
-    })
-    .select(CAL_SELECT)
+    .insert(insertRow)
+    .select(CAL_SELECT())
     .single();
-  if (error || !data) return { error: error?.message ?? "יצירה נכשלה" };
-  return { data: rowToCalendar(data as CalRow) };
+  if (
+    res.error &&
+    calSelectHasExternal &&
+    isMissingExternalCalendarError(res.error)
+  ) {
+    calSelectHasExternal = false;
+    delete insertRow.external_calendar_id;
+    res = await supabase
+      .from("calendars")
+      .insert(insertRow)
+      .select(CAL_SELECT())
+      .single();
+  }
+  if (res.error || !res.data) return { error: res.error?.message ?? "יצירה נכשלה" };
+  return { data: rowToCalendar(res.data as unknown as CalRow) };
 }
 
 export async function updateCalendar(
@@ -186,10 +262,10 @@ export async function updateCalendar(
     .from("calendars")
     .update(row)
     .eq("id", id)
-    .select(CAL_SELECT)
+    .select(CAL_SELECT())
     .single();
   if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
-  return { data: rowToCalendar(data as CalRow) };
+  return { data: rowToCalendar(data as unknown as CalRow) };
 }
 
 export async function deleteCalendar(
@@ -209,12 +285,27 @@ export async function deleteCalendar(
 
 export async function listCalendarEvents(): Promise<CalendarEvent[]> {
   const supabase = await createClient();
-  // Spec 9.1 — try FULL select first; fall back to BASE if the
-  // migration adding external_id/source hasn't been applied yet.
+  // Try FULL select first. Two-tier fallback: missing source_calendar_id
+  // drops only that column (keeps external_id/source intact — they're
+  // critical for sync dedup); missing external_id/source drops the
+  // rest. Splitting these used to be a single combined flag — and a
+  // missing source_calendar_id was silently disabling external_id
+  // writes, causing every sync to multiply duplicates.
   let res = await supabase
     .from("calendar_events")
     .select(EVENT_SELECT())
     .order("starts_at", { ascending: true });
+  if (
+    res.error &&
+    eventSelectHasSourceCalendar &&
+    isMissingSourceCalendarError(res.error)
+  ) {
+    eventSelectHasSourceCalendar = false;
+    res = await supabase
+      .from("calendar_events")
+      .select(EVENT_SELECT())
+      .order("starts_at", { ascending: true });
+  }
   if (
     res.error &&
     eventSelectHasSpec91 &&
@@ -240,10 +331,19 @@ export async function createCalendarEvent(
     return { error: "חסר תאריך/שעה" };
   const supabase = await createClient();
   // Spec 9.1 — when an external_id is supplied (sync path), short-
-  // circuit any duplicate insert. Two near-simultaneous sync calls
-  // BOTH seeing "not yet mirrored" was producing 2-3 copies of every
-  // imported Google event before the migration's unique index could
-  // catch it. Belt-and-suspenders: server-side guard at the DAL.
+  // circuit any duplicate insert.
+  //
+  // The original guard used `maybeSingle()` which RAISES when more
+  // than one matching row exists. Once even a single duplicate had
+  // somehow landed in the table, every subsequent sync hit the
+  // exception → fell through to the insert → added another copy.
+  // With auto-sync firing on focus + every 30s, the same event ended
+  // up multiplied 30+ times in a day.
+  //
+  // Fix: use `.limit(1)` on an array select so the multi-row case
+  // returns the first row instead of erroring. The 20260625140000
+  // migration adds a partial UNIQUE index that prevents the multi-row
+  // state from re-arising; this is the application-level safety net.
   if (
     input.externalId &&
     input.source === "google" &&
@@ -254,9 +354,10 @@ export async function createCalendarEvent(
       .select(EVENT_SELECT())
       .eq("user_id", userId)
       .eq("external_id", input.externalId)
-      .maybeSingle();
-    if (existing) {
-      return { data: rowToEvent(existing as unknown as EventRow) };
+      .order("created_at", { ascending: true })
+      .limit(1);
+    if (existing && existing.length > 0) {
+      return { data: rowToEvent(existing[0] as unknown as EventRow) };
     }
   }
   const insertRow: Record<string, unknown> = {
@@ -277,11 +378,35 @@ export async function createCalendarEvent(
     insertRow.external_id = input.externalId ?? null;
     insertRow.source = input.source ?? "local";
   }
+  if (eventSelectHasSourceCalendar) {
+    insertRow.source_calendar_id = input.sourceCalendarId ?? null;
+    insertRow.is_task = input.isTask === true;
+  }
   let res = await supabase
     .from("calendar_events")
     .insert(insertRow)
     .select(EVENT_SELECT())
     .single();
+  // Tier 1 fallback — source_calendar_id column missing. Drop ONLY
+  // that column and retry. external_id + source stay in the payload
+  // so the sync's dedup key is preserved.
+  if (
+    res.error &&
+    eventSelectHasSourceCalendar &&
+    isMissingSourceCalendarError(res.error)
+  ) {
+    eventSelectHasSourceCalendar = false;
+    delete insertRow.source_calendar_id;
+    delete insertRow.is_task;
+    res = (await supabase
+      .from("calendar_events")
+      .insert(insertRow)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
+  // Tier 2 fallback — external_id / source columns missing (only
+  // possible if the much older spec-9.1 migration hasn't run). Drop
+  // them too.
   if (
     res.error &&
     eventSelectHasSpec91 &&
@@ -296,6 +421,29 @@ export async function createCalendarEvent(
       .select(EVENT_SELECT_BASE)
       .single()) as unknown as typeof res;
   }
+  // Postgres unique-violation. The partial unique index on
+  // (user_id, external_id) WHERE source='google' fires when two
+  // concurrent sync calls race past the SELECT-then-INSERT guard.
+  // Fetch the winner and return it instead of bubbling the error.
+  if (
+    res.error &&
+    (res.error.code === "23505" ||
+      /duplicate key|unique constraint/i.test(res.error.message)) &&
+    input.externalId &&
+    input.source === "google"
+  ) {
+    const { data: existing } = await supabase
+      .from("calendar_events")
+      .select(EVENT_SELECT())
+      .eq("user_id", userId)
+      .eq("external_id", input.externalId)
+      .order("created_at", { ascending: true })
+      .limit(1);
+    if (existing && existing.length > 0) {
+      return { data: rowToEvent(existing[0] as unknown as EventRow) };
+    }
+  }
+
   if (res.error || !res.data) {
     return { error: res.error?.message ?? "יצירה נכשלה" };
   }
@@ -320,6 +468,14 @@ export async function updateCalendarEvent(
     row.reminder_minutes = patch.reminderMinutes;
   if (patch.linkedEntity !== undefined)
     row.linked_entity = patch.linkedEntity;
+  if (patch.recurrence !== undefined) row.recurrence = patch.recurrence;
+  if (patch.availability !== undefined) row.availability = patch.availability;
+  if (patch.sourceCalendarId !== undefined && eventSelectHasSourceCalendar) {
+    row.source_calendar_id = patch.sourceCalendarId;
+  }
+  if (patch.isTask !== undefined && eventSelectHasSourceCalendar) {
+    row.is_task = patch.isTask === true;
+  }
   if (patch.externalId !== undefined && eventSelectHasSpec91) {
     row.external_id = patch.externalId;
   }

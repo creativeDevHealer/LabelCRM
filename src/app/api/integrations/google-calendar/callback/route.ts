@@ -79,6 +79,11 @@ export async function GET(req: Request) {
       email: tokens.email,
       calendar_id: "primary",
     });
+    // Initial full sync immediately after connect.
+    const { syncGoogleCalendarAction } = await import(
+      "@/app/dashboard/integrations/google-calendar-actions"
+    );
+    await syncGoogleCalendarAction();
     return back(`?gcal=connected`);
   } catch (err) {
     const msg = err instanceof Error ? err.message : "unknown";

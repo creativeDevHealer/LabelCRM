@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
+import { recordActivity } from "@/lib/activity-log";
 
 export type AuthActionResult = { error: string } | undefined;
 
@@ -32,6 +33,19 @@ export async function signInWithPassword(
     }
     return { error: error.message };
   }
+
+  // Audit trail — record this signin in the SecurityTab activity log.
+  // Best-effort: a logging failure must NOT block the redirect that
+  // follows. The helper swallows its own errors.
+  await recordActivity({
+    status: "success",
+    userId: data.user.id,
+    actorEmail: data.user.email ?? email,
+    actorName:
+      (data.user.user_metadata?.full_name as string | undefined) ??
+      (data.user.user_metadata?.name as string | undefined) ??
+      "",
+  });
 
   // Honor an explicit `next` only when the user has finished onboarding.
   const destination =

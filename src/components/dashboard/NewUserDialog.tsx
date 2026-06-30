@@ -4,6 +4,7 @@ import * as React from "react";
 import { SpinnerIcon } from "@/components/icons";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
 import {
   PERMISSION_MODULES,
   summarizeRoleAccess,
@@ -30,6 +31,7 @@ export function NewUserDialog({
   roles,
   onClose,
   onSave,
+  currentUserEmail = "",
 }: {
   initial: TeamMember | null;
   roles: TeamRole[];
@@ -42,8 +44,24 @@ export function NewUserDialog({
     roleId: string | null;
     roleName: string;
   }) => Promise<{ error?: string } | void>;
+  /** Auth email of the currently signed-in user. When `initial.email`
+   *  matches it, we treat this row as the workspace admin: the role
+   *  selector is locked (admin role isn't editable from here), and on
+   *  save we'll mirror full_name + avatar back to the profile row so
+   *  the header avatar / profile page stay in sync. */
+  currentUserEmail?: string;
 }) {
   const isEdit = !!initial;
+  // True when this dialog is editing the workspace owner's own
+  // team_members row. Compared case-insensitively because emails are
+  // case-insensitive in practice. Empty currentUserEmail (e.g. layout
+  // didn't pass it) collapses to "never admin" — safer default than
+  // accidentally locking a regular row.
+  const isAdminRow =
+    isEdit &&
+    !!currentUserEmail &&
+    !!initial?.email &&
+    initial.email.trim().toLowerCase() === currentUserEmail.trim().toLowerCase();
   const [fullName, setFullName] = React.useState(initial?.fullName ?? "");
   const [email, setEmail] = React.useState(initial?.email ?? "");
   const [phone, setPhone] = React.useState(initial?.phone ?? "");
@@ -54,14 +72,30 @@ export function NewUserDialog({
   const [error, setError] = React.useState<string | null>(null);
 
   /**
-   * Avatar picker handler. Uploads the chosen file to the `avatars`
-   * Supabase Storage bucket via the server action and stores the
-   * returned public URL — that URL survives reload, lives in the
-   * `team_members.avatar_url` column, and renders directly in `<img>`.
+   * Avatar picker now funnels through the shared crop dialog: the
+   * user picks a file, we open the cropper with a blob URL, and only
+   * the cropped Blob hits Supabase Storage (avatars bucket). The
+   * returned public URL survives reload, lives in
+   * `team_members.avatar_url`, and renders directly in `<img>`.
    */
-  const handleAvatarPick = async (file: File) => {
+  const [cropSrc, setCropSrc] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (cropSrc) URL.revokeObjectURL(cropSrc);
+    };
+  }, [cropSrc]);
+
+  const handleAvatarFile = (file: File) => {
+    setError(null);
+    setCropSrc(URL.createObjectURL(file));
+  };
+
+  const handleCropConfirm = async (blob: Blob) => {
     setError(null);
     setUploadingAvatar(true);
+    // Wrap as a File so the server's `instanceof File` check passes.
+    const file = new File([blob], "avatar.jpg", { type: "image/jpeg" });
     const fd = new FormData();
     fd.append("file", file);
     const res = await uploadAvatarAction(fd);
@@ -71,6 +105,8 @@ export function NewUserDialog({
       return;
     }
     setAvatarUrl(res.url);
+    if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropSrc(null);
   };
 
   React.useEffect(() => {
@@ -140,7 +176,7 @@ export function NewUserDialog({
   }, [resendCooldownUntil]);
   const resendDisabled =
     !initial?.id ||
-    initial?.emailVerified === true ||
+    initial?.invitationAccepted === true ||
     resending ||
     (resendCooldownUntil !== null && Date.now() < resendCooldownUntil);
   const cooldownLeft = resendCooldownUntil
@@ -234,7 +270,7 @@ export function NewUserDialog({
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
-                  void handleAvatarPick(f);
+                  handleAvatarFile(f);
                   // Reset the input so picking the same file twice still
                   // fires `onChange` (browsers skip the event when the
                   // file value hasn't changed).
@@ -243,6 +279,16 @@ export function NewUserDialog({
               />
             </label>
           </div>
+          <AvatarCropDialog
+            open={cropSrc !== null}
+            src={cropSrc}
+            saving={uploadingAvatar}
+            onCancel={() => {
+              if (cropSrc) URL.revokeObjectURL(cropSrc);
+              setCropSrc(null);
+            }}
+            onCrop={handleCropConfirm}
+          />
 
           {/* Two-column form. Email + Phone are marked required per
               spec 11.2; the asterisk is a visual affordance — the
@@ -263,6 +309,11 @@ export function NewUserDialog({
                 placeholder="email@example.com"
                 icon={<MailGlyph />}
                 type="email"
+                /* Admin's own email IS their auth login email — they
+                   can't change it from this dialog (requires Supabase
+                   admin to update auth.users.email). Lock the field
+                   so the user doesn't think a save would do anything. */
+                disabled={isAdminRow}
               />
             </Field>
             <Field label="טלפון" required>
@@ -280,6 +331,12 @@ export function NewUserDialog({
                 onChange={setRoleId}
                 placeholder="בחר תפקיד"
                 options={roles.map((r) => ({ value: r.id, label: r.name }))}
+                /* Workspace admin can't demote themselves from the
+                   members grid — the role is locked. Demotion (if it
+                   ever becomes a thing) needs to live in a dedicated
+                   "transfer ownership" flow, not the regular edit
+                   dialog. */
+                disabled={isAdminRow}
               />
             </Field>
           </div>
@@ -304,17 +361,17 @@ export function NewUserDialog({
               <div className="flex items-center gap-2.5">
                 <MailGlyph />
                 <span className="text-[13px] font-medium text-[var(--color-fg)]">
-                  אימות אימייל:
+                  סטטוס הזמנה:
                 </span>
-                {initial?.emailVerified ? (
+                {initial?.invitationAccepted ? (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-[#D1FADF] px-2.5 py-1 text-[12px] font-semibold text-[#027A48]">
                     <CheckTinyGlyph />
-                    מאומת
+                    התקבלה
                   </span>
                 ) : (
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[12px] font-semibold text-[#92400E]">
                     <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
-                    לא מאומת
+                    ממתינה
                   </span>
                 )}
               </div>
@@ -332,11 +389,11 @@ export function NewUserDialog({
                   className="relative inline-flex h-9 items-center rounded-lg border border-[var(--color-border)] bg-white px-3 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className={resending ? "invisible" : ""}>
-                    {initial?.emailVerified
-                      ? "כבר מאומת"
+                    {initial?.invitationAccepted
+                      ? "ההזמנה התקבלה"
                       : cooldownLeft > 0
                         ? `שלח שוב (${cooldownLeft}ש׳)`
-                        : "שלח אימייל אימות"}
+                        : "שלח הזמנה שוב"}
                   </span>
                   <ButtonSpinner loading={resending} size={14} />
                 </button>
@@ -431,15 +488,22 @@ function IconInput({
   placeholder,
   icon,
   type = "text",
+  disabled = false,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder: string;
   icon: React.ReactNode;
   type?: "text" | "email" | "tel";
+  disabled?: boolean;
 }) {
   return (
-    <div className="relative h-11 rounded-xl bg-[var(--color-bg-soft)] transition-shadow focus-within:ring-1 focus-within:ring-[var(--color-primary)]">
+    <div
+      className={[
+        "relative h-11 rounded-xl bg-[var(--color-bg-soft)] transition-shadow",
+        disabled ? "opacity-60" : "focus-within:ring-1 focus-within:ring-[var(--color-primary)]",
+      ].join(" ")}
+    >
       <span className="pointer-events-none absolute inset-y-0 right-3 z-10 flex items-center text-[var(--color-fg-subtle)]">
         {icon}
       </span>
@@ -450,7 +514,8 @@ function IconInput({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
-        className="h-full w-full rounded-xl bg-transparent pl-3 pr-10 text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]"
+        disabled={disabled}
+        className="h-full w-full rounded-xl bg-transparent pl-3 pr-10 text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] disabled:cursor-not-allowed"
       />
     </div>
   );

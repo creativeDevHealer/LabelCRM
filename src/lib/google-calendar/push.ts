@@ -1,0 +1,169 @@
+/**
+ * CRM → Google Calendar / Tasks push helpers.
+ * Called from calendar server actions after local DB writes succeed.
+ */
+
+import type { Calendar, CalendarEvent } from "@/lib/db/calendar-types";
+import {
+  deleteGoogleCalendarEvent,
+  deleteGoogleTask,
+  getGoogleCalendarConfig,
+  insertGoogleCalendarEvent,
+  insertGoogleTask,
+  listGoogleTaskLists,
+  patchGoogleCalendarEvent,
+  patchGoogleCalendarListEntry,
+  patchGoogleTask,
+} from "@/lib/google-calendar/client";
+import { crmEventToGoogleBody } from "@/lib/google-calendar/event-mapper";
+
+export const TASKS_CALENDAR_TAG = "__google_tasks__";
+
+type PushTarget =
+  | { kind: "event"; googleCalendarId: string }
+  | { kind: "task"; taskListId: string };
+
+/** Resolve where a CRM row should be pushed on Google. */
+export async function resolvePushTarget(
+  event: CalendarEvent,
+  calendars: Calendar[],
+): Promise<PushTarget | null> {
+  const cfg = await getGoogleCalendarConfig();
+  if (!cfg) return null;
+
+  const cal = calendars.find((c) => c.id === event.calendarId);
+  if (!cal) return null;
+
+  if (event.isTask || cal.externalCalendarId === TASKS_CALENDAR_TAG) {
+    let taskListId = event.sourceCalendarId;
+    if (!taskListId) {
+      const lists = await listGoogleTaskLists();
+      taskListId = lists[0]?.id;
+    }
+    if (!taskListId) return null;
+    return { kind: "task", taskListId };
+  }
+
+  if (cal.externalCalendarId && cal.externalCalendarId !== TASKS_CALENDAR_TAG) {
+    return { kind: "event", googleCalendarId: cal.externalCalendarId };
+  }
+
+  return { kind: "event", googleCalendarId: cfg.calendar_id || "primary" };
+}
+
+function crmTaskDue(event: CalendarEvent): string | undefined {
+  if (event.allDay) {
+    return `${event.startsAt.slice(0, 10)}T00:00:00.000Z`;
+  }
+  return event.startsAt;
+}
+
+/** Create a Google event/task for a new CRM row. Returns Google's id. */
+export async function pushCreateToGoogle(
+  event: CalendarEvent,
+  calendars: Calendar[],
+): Promise<{
+  externalId: string;
+  sourceCalendarId: string;
+} | null> {
+  const target = await resolvePushTarget(event, calendars);
+  if (!target) return null;
+
+  if (target.kind === "task") {
+    const created = await insertGoogleTask({
+      taskListId: target.taskListId,
+      title: event.title || "(ללא כותרת)",
+      notes: event.description,
+      due: crmTaskDue(event),
+    });
+    if (!created.id) return null;
+    return {
+      externalId: created.id,
+      sourceCalendarId: target.taskListId,
+    };
+  }
+
+  const created = await insertGoogleCalendarEvent({
+    calendarId: target.googleCalendarId,
+    body: crmEventToGoogleBody(event),
+  });
+  if (!created.id) return null;
+  return {
+    externalId: created.id,
+    sourceCalendarId: target.googleCalendarId,
+  };
+}
+
+/** Update an existing Google event/task from CRM edits. */
+export async function pushUpdateToGoogle(
+  event: CalendarEvent,
+  calendars: Calendar[],
+): Promise<void> {
+  if (!event.externalId) return;
+  const target = await resolvePushTarget(event, calendars);
+  if (!target) return;
+
+  if (target.kind === "task") {
+    await patchGoogleTask({
+      taskListId: target.taskListId,
+      taskId: event.externalId,
+      title: event.title || "(ללא כותרת)",
+      notes: event.description,
+      due: crmTaskDue(event),
+    });
+    return;
+  }
+
+  await patchGoogleCalendarEvent({
+    calendarId: event.sourceCalendarId ?? target.googleCalendarId,
+    eventId: event.externalId,
+    body: crmEventToGoogleBody(event),
+  });
+}
+
+/** Delete a Google event/task when the CRM row is removed. */
+export async function pushDeleteToGoogle(
+  event: Pick<
+    CalendarEvent,
+    | "externalId"
+    | "sourceCalendarId"
+    | "isTask"
+    | "calendarId"
+  >,
+  calendars: Calendar[],
+): Promise<void> {
+  if (!event.externalId) return;
+  const target = await resolvePushTarget(event as CalendarEvent, calendars);
+  if (!target) return;
+
+  if (target.kind === "task") {
+    await deleteGoogleTask({
+      taskListId: target.taskListId,
+      taskId: event.externalId,
+    });
+    return;
+  }
+
+  const googleCalendarId =
+    event.sourceCalendarId ?? target.googleCalendarId;
+  await deleteGoogleCalendarEvent({
+    calendarId: googleCalendarId,
+    eventId: event.externalId,
+  });
+}
+
+/** Push calendar rename / color to Google calendarList. */
+export async function pushCalendarMetadataToGoogle(
+  calendar: Calendar,
+  patch: { name?: string; color?: string },
+): Promise<void> {
+  if (!calendar.externalCalendarId) return;
+  if (calendar.externalCalendarId === TASKS_CALENDAR_TAG) return;
+  const cfg = await getGoogleCalendarConfig();
+  if (!cfg) return;
+  await patchGoogleCalendarListEntry({
+    calendarId: calendar.externalCalendarId,
+    summaryOverride: patch.name,
+    backgroundColor: patch.color,
+  });
+}

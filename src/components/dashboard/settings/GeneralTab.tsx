@@ -7,6 +7,8 @@ import {
 } from "@/app/dashboard/settings/actions";
 import type { SystemSettings } from "@/lib/db/settings-types";
 import { ButtonSpinner } from "@/components/ui/Spinner";
+import { SpinnerIcon } from "@/components/icons";
+import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
 
 export function GeneralTab({ initial }: { initial: SystemSettings }) {
   // `settings` = the live draft the form binds to.
@@ -41,7 +43,89 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
     value: string,
   ) => setSettings((s) => ({ ...s, [key]: value }));
 
+  /* -------------------------------------------------------------------
+   * Validation — per-field rules, surfaced as inline errors below
+   * each input. Errors only render after the user has touched the
+   * field OR clicked Save once (so a freshly-loaded form doesn't
+   * scream red at the user on first render).
+   * ----------------------------------------------------------------- */
+  type FieldKey =
+    | "companyName"
+    | "businessId"
+    | "phone"
+    | "email"
+    | "postalCode";
+
+  const [touched, setTouched] = React.useState<Record<FieldKey, boolean>>({
+    companyName: false,
+    businessId: false,
+    phone: false,
+    email: false,
+    postalCode: false,
+  });
+  const [attemptedSave, setAttemptedSave] = React.useState(false);
+
+  const errors = React.useMemo<Partial<Record<FieldKey, string>>>(() => {
+    const out: Partial<Record<FieldKey, string>> = {};
+
+    // Company name — required. Empty / whitespace-only fails.
+    if (!settings.companyName.trim()) {
+      out.companyName = "שדה חובה";
+    } else if (settings.companyName.trim().length < 2) {
+      out.companyName = "שם קצר מדי";
+    }
+
+    // Israeli ח.פ / ע.מ — exactly 9 digits when present. Optional.
+    const bid = settings.businessId.trim();
+    if (bid && !/^\d{9}$/.test(bid)) {
+      out.businessId = "מספר ח.פ / ע.מ חייב להיות 9 ספרות";
+    }
+
+    // Israeli phone — accept 9-10 digits with optional dashes / spaces
+    // / leading +972. Optional.
+    const phoneDigits = settings.phone.replace(/[\s\-()]/g, "");
+    if (phoneDigits) {
+      const ok =
+        /^0\d{8,9}$/.test(phoneDigits) || /^\+9725\d{8}$/.test(phoneDigits);
+      if (!ok) {
+        out.phone = "מספר טלפון לא תקין";
+      }
+    }
+
+    // Email — basic format check. Optional.
+    const em = settings.email.trim();
+    if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+      out.email = "כתובת אימייל לא תקינה";
+    }
+
+    // Israeli postal code — 5 or 7 digits when present. Optional.
+    const pc = settings.postalCode.replace(/\s/g, "");
+    if (pc && !/^\d{5}(\d{2})?$/.test(pc)) {
+      out.postalCode = "מיקוד חייב להיות 5 או 7 ספרות";
+    }
+
+    return out;
+  }, [settings]);
+
+  const hasErrors = Object.keys(errors).length > 0;
+
+  /** Show an error iff it exists AND the field was touched (or a save
+   *  attempt fired). Keeps the form quiet until the user engaged. */
+  const visibleError = (k: FieldKey): string | undefined =>
+    touched[k] || attemptedSave ? errors[k] : undefined;
+
+  const markTouched = (k: FieldKey) =>
+    setTouched((t) => (t[k] ? t : { ...t, [k]: true }));
+
   const handleSave = async () => {
+    // First click on Save flips all error chips visible — so a user
+    // who hadn't blurred any field still sees what's wrong before
+    // the action fires.
+    setAttemptedSave(true);
+    if (hasErrors) {
+      setError("נא לתקן את השדות המסומנים");
+      return;
+    }
     setSaving(true);
     setError(null);
     const res = await updateSystemSettingsAction({
@@ -64,9 +148,30 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
     setSavedAt(Date.now());
   };
 
-  const handleLogoPick = async (file: File) => {
-    setUploading(true);
+  // Logo picker now funnels through the shared AvatarCropDialog so
+  // the user can frame the logo to fit the square display container
+  // (h-24 w-24 rounded-2xl) before upload — same UX as the user /
+  // team-member avatar uploads. Picking a file opens the cropper;
+  // only the cropped Blob hits the server.
+  const [logoCropSrc, setLogoCropSrc] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      if (logoCropSrc) URL.revokeObjectURL(logoCropSrc);
+    };
+  }, [logoCropSrc]);
+
+  const handleLogoFile = (file: File) => {
     setError(null);
+    setLogoCropSrc(URL.createObjectURL(file));
+  };
+
+  const handleLogoCropConfirm = async (blob: Blob) => {
+    setError(null);
+    setUploading(true);
+    // Wrap as File so the server's `instanceof File` check passes
+    // (same pattern as ProfileView + NewUserDialog avatar uploads).
+    const file = new File([blob], "logo.jpg", { type: "image/jpeg" });
     const fd = new FormData();
     fd.append("file", file);
     const res = await uploadLogoAction(fd);
@@ -76,6 +181,8 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
       return;
     }
     setSettings((s) => ({ ...s, logoUrl: res.url! }));
+    if (logoCropSrc) URL.revokeObjectURL(logoCropSrc);
+    setLogoCropSrc(null);
   };
 
   return (
@@ -89,7 +196,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
       <div className="rounded-2xl border border-[var(--color-border-soft)] p-6">
         {/* Logo card */}
         <div className="flex items-center justify-between gap-6 pb-6">
-          <label className="flex h-24 w-24 cursor-pointer items-center justify-center rounded-2xl border-2 border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]/50">
+          <label className="relative flex h-24 w-24 cursor-pointer items-center justify-center rounded-2xl border-2 border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]/50">
             {settings.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -97,10 +204,18 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 alt=""
                 className="h-full w-full rounded-2xl object-contain"
               />
-            ) : uploading ? (
-              <span className="text-[11px] font-semibold">מעלה…</span>
             ) : (
-              <UploadCloudGlyph />
+              !uploading && <UploadCloudGlyph />
+            )}
+            {/* Spinner overlay while the upload is in flight — sits
+                on top of the placeholder (or current logo) so the
+                user gets a clear "uploading" signal across the
+                system, matching the avatar spinners in the profile
+                and team-member dialogs. */}
+            {uploading && (
+              <span className="pointer-events-none absolute inset-0 grid place-items-center rounded-2xl bg-white/70 text-[var(--color-primary-strong)]">
+                <SpinnerIcon size={22} />
+              </span>
             )}
             <input
               type="file"
@@ -110,11 +225,23 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
-                void handleLogoPick(f);
+                handleLogoFile(f);
+                // Reset so picking the same file twice still fires.
                 e.target.value = "";
               }}
             />
           </label>
+          <AvatarCropDialog
+            open={logoCropSrc !== null}
+            src={logoCropSrc}
+            saving={uploading}
+            title="חיתוך לוגו"
+            onCancel={() => {
+              if (logoCropSrc) URL.revokeObjectURL(logoCropSrc);
+              setLogoCropSrc(null);
+            }}
+            onCrop={handleLogoCropConfirm}
+          />
           <div className="min-w-0 flex-1 text-right">
             <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
               לוגו חברה
@@ -135,41 +262,49 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
             פרטי העסק בסיסיים
           </h3>
           <div className="grid grid-cols-2 gap-4">
-            <Field label="שם העסק/החברה">
+            <Field label="שם העסק/החברה" error={visibleError("companyName")}>
               <IconInput
                 value={settings.companyName}
                 onChange={(v) => updateField("companyName", v)}
+                onBlur={() => markTouched("companyName")}
                 placeholder="החברה שלי בע״מ"
                 icon={<BuildingGlyph />}
+                invalid={!!visibleError("companyName")}
               />
             </Field>
-            <Field label="ח.פ / ע.מ">
+            <Field label="ח.פ / ע.מ" error={visibleError("businessId")}>
               <IconInput
                 value={settings.businessId}
                 onChange={(v) => updateField("businessId", v)}
+                onBlur={() => markTouched("businessId")}
                 placeholder="123456789"
                 icon={<HashGlyph />}
                 ltr
+                invalid={!!visibleError("businessId")}
               />
             </Field>
-            <Field label="טלפון">
+            <Field label="טלפון" error={visibleError("phone")}>
               <IconInput
                 value={settings.phone}
                 onChange={(v) => updateField("phone", v)}
+                onBlur={() => markTouched("phone")}
                 placeholder="05X-XXXXXXX"
                 icon={<PhoneGlyph />}
                 inputType="tel"
                 ltr
+                invalid={!!visibleError("phone")}
               />
             </Field>
-            <Field label="מייל">
+            <Field label="מייל" error={visibleError("email")}>
               <IconInput
                 value={settings.email}
                 onChange={(v) => updateField("email", v)}
+                onBlur={() => markTouched("email")}
                 placeholder="mymail@mail.com"
                 icon={<MailGlyph />}
                 inputType="email"
                 ltr
+                invalid={!!visibleError("email")}
               />
             </Field>
             <Field label="עיר">
@@ -188,13 +323,15 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 icon={<HomeGlyph />}
               />
             </Field>
-            <Field label="מיקוד">
+            <Field label="מיקוד" error={visibleError("postalCode")}>
               <IconInput
                 value={settings.postalCode}
                 onChange={(v) => updateField("postalCode", v)}
+                onBlur={() => markTouched("postalCode")}
                 placeholder="מיקוד"
                 icon={<MailboxGlyph />}
                 ltr
+                invalid={!!visibleError("postalCode")}
               />
             </Field>
           </div>
@@ -220,7 +357,13 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
         <button
           type="button"
           onClick={() => void handleSave()}
-          disabled={saving || uploading || !dirty}
+          /* Don't pre-emptively disable Save while errors aren't yet
+             visible — the user may not realize WHY the button is
+             dead. Let them click once; that flips errors visible
+             via `attemptedSave` and surfaces the real reason. */
+          disabled={
+            saving || uploading || !dirty || (attemptedSave && hasErrors)
+          }
           aria-busy={saving || undefined}
           className="relative inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -235,9 +378,14 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
 function Field({
   label,
   children,
+  error,
 }: {
   label: string;
   children: React.ReactNode;
+  /** Inline validation message rendered below the input. When set,
+   *  the field reads as invalid (sr-only `aria-invalid` is left to
+   *  the wrapped input via the IconInput `invalid` prop). */
+  error?: string;
 }) {
   return (
     <label className="block text-right">
@@ -245,6 +393,11 @@ function Field({
         {label}
       </span>
       {children}
+      {error && (
+        <span className="mt-1 block text-[12px] font-medium text-[#FF2056]">
+          {error}
+        </span>
+      )}
     </label>
   );
 }
@@ -258,20 +411,33 @@ function Field({
 function IconInput({
   value,
   onChange,
+  onBlur,
   placeholder,
   icon,
   inputType = "text",
   ltr = false,
+  invalid = false,
 }: {
   value: string;
   onChange: (v: string) => void;
+  onBlur?: () => void;
   placeholder: string;
   icon: React.ReactNode;
   inputType?: "text" | "email" | "tel";
   ltr?: boolean;
+  /** Renders a red ring + sets aria-invalid. Combine with the
+   *  matching Field `error` message for the full chrome. */
+  invalid?: boolean;
 }) {
   return (
-    <div className="relative h-11 rounded-xl bg-[var(--color-bg-soft)] transition-shadow focus-within:ring-1 focus-within:ring-[var(--color-primary)]">
+    <div
+      className={[
+        "relative h-11 rounded-xl bg-[var(--color-bg-soft)] transition-shadow",
+        invalid
+          ? "ring-1 ring-[#FF2056] focus-within:ring-[#FF2056]"
+          : "focus-within:ring-1 focus-within:ring-[var(--color-primary)]",
+      ].join(" ")}
+    >
       <span className="pointer-events-none absolute inset-y-0 right-3 z-10 flex items-center text-[var(--color-fg-subtle)]">
         {icon}
       </span>
@@ -281,7 +447,9 @@ function IconInput({
         inputMode={inputType === "tel" ? "tel" : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onBlur={onBlur}
         placeholder={placeholder}
+        aria-invalid={invalid || undefined}
         className="h-full w-full rounded-xl bg-transparent pl-3 pr-10 text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]"
       />
     </div>

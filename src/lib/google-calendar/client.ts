@@ -26,8 +26,13 @@ import { createClient } from "@/lib/supabase/server";
 /* -------------------- OAuth helpers -------------------- */
 
 const SCOPES = [
-  "https://www.googleapis.com/auth/calendar.events",
-  "https://www.googleapis.com/auth/calendar.readonly",
+  // Full calendar access — read/write events and calendar metadata.
+  "https://www.googleapis.com/auth/calendar",
+  // Google Tasks is a separate API from Calendar. Tasks render in
+  // Google Calendar's grid with the circle (○) icon — we sync them
+  // into the CRM's calendar_events table flagged `is_task: true` so
+  // the grid can show the same circle-icon style.
+  "https://www.googleapis.com/auth/tasks",
   // openid + email so we get the connected account's address back
   // (handy for UI: "מחובר ל-someone@gmail.com").
   "openid",
@@ -153,7 +158,30 @@ export type GoogleCalendarConfig = {
   calendar_id: string;
   email?: string;
   last_synced_at?: string;
+  /** @deprecated kept only for backward-compat migration — new code
+   *  reads from `sync_tokens[calendarId]`. On the first multi-calendar
+   *  sync after upgrade we backfill this into `sync_tokens.primary`
+   *  and stop writing here. */
   sync_token?: string;
+  /** Per-calendar incremental sync cursors keyed by Google calendar
+   *  id. Previously this was a single string for the primary only;
+   *  multi-calendar sync needs a token per calendar because Google's
+   *  syncToken is calendar-scoped. */
+  sync_tokens?: Record<string, string>;
+  /** Tombstones — Google event ids the user has explicitly deleted
+   *  from the CRM side. Sync skips re-importing anything in this list
+   *  when the Google-side delete failed or the row was local-only.
+   *  Grows unboundedly in theory, but in practice a calendar accrues
+   *  a few dozen deletes / year — well within JSONB column limits. */
+  deleted_external_ids?: string[];
+  /** Active push-notification channels keyed by channel id. */
+  watch_channels?: Record<
+    string,
+    { calendarId: string; resourceId: string; expiration: number }
+  >;
+  /** Set by the Google push webhook — client polls and syncs when newer
+   *  than `last_synced_at`. */
+  sync_requested_at?: string;
 };
 
 /** Read the persisted config for the current user. Returns null when
@@ -230,22 +258,88 @@ export type GoogleEvent = {
   start: { dateTime?: string; date?: string; timeZone?: string };
   end: { dateTime?: string; date?: string; timeZone?: string };
   status?: string;
+  /** Google's event-type classifier. Known values today:
+   *  "default" (regular event), "outOfOffice", "focusTime",
+   *  "workingLocation", "fromGmail". Google Tasks proper come from
+   *  the separate Tasks API and don't show up here, but the calendar
+   *  UI sometimes surfaces them too. We pass the value through so
+   *  the CRM grid can show a distinct chip style per type. */
+  eventType?: string;
 };
 
-/** List events from the user's primary calendar. Uses Google's
+export type GoogleCalendarListEntry = {
+  id: string;
+  summary: string;
+  /** Friendly display name the user picked in Google's UI. Falls
+   *  back to `summary` when not set. For PRIMARY calendars
+   *  `summary` is the user's email address ("you@gmail.com"); the
+   *  human-readable name ("lori Yoshida") lives only in
+   *  `summaryOverride`. Always prefer this when rendering. */
+  summaryOverride?: string;
+  primary?: boolean;
+  /** False when the user un-ticked this calendar in Google's UI.
+   *  Treat it the same as "do not sync" — the user explicitly opted
+   *  out of seeing those events anywhere. */
+  selected?: boolean;
+  /** `owner`, `writer`, `reader`, or `freeBusyReader`. The last one
+   *  gives only busy/free blocks (no event details) so we skip it. */
+  accessRole?: string;
+  backgroundColor?: string;
+};
+
+/** Enumerate every calendar the connected user can see — their primary
+ *  plus secondary calendars they own and any calendars shared with
+ *  them. Used by the sync action to fan out and pull events from each
+ *  one, not just the primary (spec follow-up — see commit message). */
+export async function listGoogleCalendarList(): Promise<GoogleCalendarListEntry[]> {
+  const token = await getValidAccessToken();
+  const url = new URL(
+    "https://www.googleapis.com/calendar/v3/users/me/calendarList",
+  );
+  url.searchParams.set("minAccessRole", "reader");
+  url.searchParams.set("maxResults", "250");
+  const resp = await fetch(url.toString(), {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!resp.ok) {
+    throw new Error(
+      `Google calendarList failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  const json = (await resp.json()) as { items?: GoogleCalendarListEntry[] };
+  return json.items ?? [];
+}
+
+/** List events from one of the user's calendars. Uses Google's
  *  `syncToken` when available for incremental sync; falls back to a
- *  full `timeMin` window pull on first run / 410 invalid-sync-token. */
+ *  full `timeMin` window pull on first run / 410 invalid-sync-token.
+ *
+ *  Returns `syncTokenInvalid: true` when Google rejects the token
+ *  (HTTP 410). Caller should drop the stored token and re-call this
+ *  function without one to fall back to a full pull. Previously this
+ *  case silently returned `{ events: [] }`, which meant every
+ *  delete-in-Google was invisible to the CRM. */
 export async function listGoogleEvents(opts: {
   calendarId?: string;
   syncToken?: string;
   timeMin?: string;
   maxResults?: number;
-}): Promise<{ events: GoogleEvent[]; nextSyncToken?: string }> {
+}): Promise<{
+  events: GoogleEvent[];
+  nextSyncToken?: string;
+  syncTokenInvalid?: boolean;
+}> {
   const token = await getValidAccessToken();
   const calendarId = opts.calendarId ?? "primary";
   const url = new URL(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`,
   );
+  // `singleEvents=true` MUST be passed on every request (both initial
+  // and incremental) — otherwise a syncToken issued under
+  // `singleEvents=true` is rejected with HTTP 410. That rejection used
+  // to silently drop deletions on the floor (no deletion events
+  // returned → CRM never noticed the user deleted in Google).
+  url.searchParams.set("singleEvents", "true");
   if (opts.syncToken) {
     url.searchParams.set("syncToken", opts.syncToken);
   } else {
@@ -253,7 +347,6 @@ export async function listGoogleEvents(opts: {
       "timeMin",
       opts.timeMin ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString(),
     );
-    url.searchParams.set("singleEvents", "true");
     url.searchParams.set("orderBy", "startTime");
   }
   url.searchParams.set("maxResults", String(opts.maxResults ?? 250));
@@ -262,8 +355,9 @@ export async function listGoogleEvents(opts: {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (resp.status === 410) {
-    // Sync token expired — caller should retry without one.
-    return { events: [] };
+    // Sync token expired or its parameters drifted — caller is
+    // responsible for re-calling without one for a full re-pull.
+    return { events: [], syncTokenInvalid: true };
   }
   if (!resp.ok) {
     throw new Error(`Google events list failed: ${resp.status} ${await resp.text()}`);
@@ -275,10 +369,321 @@ export async function listGoogleEvents(opts: {
   return { events: json.items ?? [], nextSyncToken: json.nextSyncToken };
 }
 
-// Spec 9.1 (clarified) — sync is one-way Google → CRM. The
-// `createGoogleEvent` helper was removed when the push side was
-// dropped. If push is ever re-introduced, the implementation is in
-// git history and the OAuth scopes already include write access.
+/* -------------------- Google Tasks API -------------------- */
+
+export type GoogleTaskList = {
+  id: string;
+  title: string;
+};
+
+export type GoogleTask = {
+  id: string;
+  title?: string;
+  notes?: string;
+  /** RFC3339 datetime — Tasks API only stores DATE precision but
+   *  formats it as the full ISO string with `T00:00:00.000Z`. We
+   *  treat the date portion as authoritative and ignore the time
+   *  (Google's UI does the same — tasks always render as all-day). */
+  due?: string;
+  status?: "needsAction" | "completed";
+  /** When the task was marked completed. Null on open tasks. Used
+   *  to hide / strike completed tasks if we ever want to. */
+  completed?: string | null;
+  deleted?: boolean;
+  hidden?: boolean;
+};
+
+/** Enumerate every task list the connected user can read — Google
+ *  Tasks groups tasks into lists like "My Tasks", "Work", etc.
+ *  Returns at minimum the default list. */
+export async function listGoogleTaskLists(): Promise<GoogleTaskList[]> {
+  const token = await getValidAccessToken();
+  const resp = await fetch(
+    "https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100",
+    { headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!resp.ok) {
+    // 403 = scope not granted yet — caller treats as "no tasks".
+    if (resp.status === 403 || resp.status === 401) return [];
+    throw new Error(
+      `Google taskLists failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  const json = (await resp.json()) as { items?: GoogleTaskList[] };
+  return json.items ?? [];
+}
+
+/** List tasks in a given task list. Includes completed + hidden by
+ *  default so we can mirror Google's own "show completed" toggle
+ *  decisions later — caller filters out completed if it wants. */
+export async function listGoogleTasks(
+  taskListId: string,
+): Promise<GoogleTask[]> {
+  const token = await getValidAccessToken();
+  const url = new URL(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      taskListId,
+    )}/tasks`,
+  );
+  url.searchParams.set("showCompleted", "true");
+  // Completed tasks are often `hidden: true` in the Tasks API — without
+  // this flag they never arrive and we can't purge them from the CRM.
+  url.searchParams.set("showHidden", "true");
+  url.searchParams.set("showDeleted", "false");
+  url.searchParams.set("maxResults", "100");
+  const all: GoogleTask[] = [];
+  let pageToken: string | undefined;
+  do {
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    else url.searchParams.delete("pageToken");
+    const resp = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) {
+      if (resp.status === 403 || resp.status === 401) return [];
+      throw new Error(
+        `Google tasks list failed: ${resp.status} ${await resp.text()}`,
+      );
+    }
+    const json = (await resp.json()) as {
+      items?: GoogleTask[];
+      nextPageToken?: string;
+    };
+    all.push(...(json.items ?? []));
+    pageToken = json.nextPageToken;
+  } while (pageToken);
+  return all;
+}
+
+/* -------------------- Calendar + Tasks write API -------------------- */
+
+export async function insertGoogleCalendarEvent(opts: {
+  calendarId: string;
+  body: Omit<GoogleEvent, "id">;
+}): Promise<GoogleEvent> {
+  const token = await getValidAccessToken();
+  const resp = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      opts.calendarId,
+    )}/events`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(opts.body),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Google event insert failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  return (await resp.json()) as GoogleEvent;
+}
+
+export async function patchGoogleCalendarEvent(opts: {
+  calendarId: string;
+  eventId: string;
+  body: Partial<GoogleEvent>;
+}): Promise<GoogleEvent> {
+  const token = await getValidAccessToken();
+  const resp = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      opts.calendarId,
+    )}/events/${encodeURIComponent(opts.eventId)}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(opts.body),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Google event patch failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  return (await resp.json()) as GoogleEvent;
+}
+
+export async function deleteGoogleCalendarEvent(opts: {
+  calendarId: string;
+  eventId: string;
+}): Promise<void> {
+  const token = await getValidAccessToken();
+  const resp = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      opts.calendarId,
+    )}/events/${encodeURIComponent(opts.eventId)}`,
+    { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!resp.ok && resp.status !== 404 && resp.status !== 410) {
+    throw new Error(
+      `Google event delete failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+}
+
+export async function patchGoogleCalendarListEntry(opts: {
+  calendarId: string;
+  summaryOverride?: string;
+  backgroundColor?: string;
+}): Promise<void> {
+  const token = await getValidAccessToken();
+  const body: Record<string, string> = {};
+  if (opts.summaryOverride !== undefined) {
+    body.summaryOverride = opts.summaryOverride;
+  }
+  if (opts.backgroundColor !== undefined) {
+    body.backgroundColor = opts.backgroundColor;
+  }
+  if (Object.keys(body).length === 0) return;
+  const resp = await fetch(
+    `https://www.googleapis.com/calendar/v3/users/me/calendarList/${encodeURIComponent(
+      opts.calendarId,
+    )}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Google calendarList patch failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+}
+
+export async function insertGoogleTask(opts: {
+  taskListId: string;
+  title: string;
+  notes?: string;
+  due?: string;
+}): Promise<GoogleTask> {
+  const token = await getValidAccessToken();
+  const resp = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      opts.taskListId,
+    )}/tasks`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: opts.title,
+        notes: opts.notes ?? "",
+        due: opts.due,
+      }),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Google task insert failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  return (await resp.json()) as GoogleTask;
+}
+
+export async function patchGoogleTask(opts: {
+  taskListId: string;
+  taskId: string;
+  title?: string;
+  notes?: string;
+  due?: string;
+  status?: "needsAction" | "completed";
+}): Promise<GoogleTask> {
+  const token = await getValidAccessToken();
+  const body: Record<string, string> = {};
+  if (opts.title !== undefined) body.title = opts.title;
+  if (opts.notes !== undefined) body.notes = opts.notes;
+  if (opts.due !== undefined) body.due = opts.due;
+  if (opts.status !== undefined) body.status = opts.status;
+  const resp = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      opts.taskListId,
+    )}/tasks/${encodeURIComponent(opts.taskId)}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Google task patch failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  return (await resp.json()) as GoogleTask;
+}
+
+export async function deleteGoogleTask(opts: {
+  taskListId: string;
+  taskId: string;
+}): Promise<void> {
+  const token = await getValidAccessToken();
+  const resp = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${encodeURIComponent(
+      opts.taskListId,
+    )}/tasks/${encodeURIComponent(opts.taskId)}`,
+    { method: "DELETE", headers: { Authorization: `Bearer ${token}` } },
+  );
+  if (!resp.ok && resp.status !== 404) {
+    throw new Error(
+      `Google task delete failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+}
+
+/** Register a push-notification channel for calendar changes. */
+export async function watchGoogleCalendarEvents(opts: {
+  calendarId: string;
+  channelId: string;
+  webhookUrl: string;
+  token?: string;
+}): Promise<{ resourceId: string; expiration: string }> {
+  const accessToken = await getValidAccessToken();
+  const resp = await fetch(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      opts.calendarId,
+    )}/events/watch`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: opts.channelId,
+        type: "web_hook",
+        address: opts.webhookUrl,
+        token: opts.token,
+      }),
+    },
+  );
+  if (!resp.ok) {
+    throw new Error(
+      `Google events watch failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  const json = (await resp.json()) as {
+    resourceId: string;
+    expiration: string;
+  };
+  return json;
+}
 
 /* -------------------- Utilities -------------------- */
 

@@ -24,7 +24,9 @@ import {
   createCalendarEventAction,
   deleteCalendarAction,
   deleteCalendarEventAction,
+  undeleteCalendarEventAction,
   listCalendarEventsAction,
+  listCalendarsAction,
   updateCalendarAction,
   updateCalendarEventAction,
 } from "@/app/dashboard/calendar/actions";
@@ -86,6 +88,7 @@ export function CalendarView({
     connected: boolean;
     email?: string;
     lastSyncedAt?: string;
+    syncRequestedAt?: string;
   }>({ connected: false });
   const [gcalLoading, setGcalLoading] = React.useState(false);
   const [gcalMessage, setGcalMessage] = React.useState<string | null>(null);
@@ -155,22 +158,34 @@ export function CalendarView({
     syncInFlightRef.current = true;
     try {
       const res = await syncGoogleCalendarAction();
-      if (
-        !res.error &&
-        ((res.pulled ?? 0) > 0 || (res.deleted ?? 0) > 0)
-      ) {
-        // Refetch the events server-side and patch state in place.
-        // We used to `location.reload()` here, which destroyed any
-        // in-progress UI state (open dialogs, drafts) and risked a
-        // reload loop in multi-user setups. Server action refetch +
-        // setEvents is the same data, no remount.
-        const fresh = await listCalendarEventsAction();
-        setEvents(fresh);
+      if (!res.error) {
+        await refreshGcalStatus();
+        if (
+          (res.pulled ?? 0) > 0 ||
+          (res.deleted ?? 0) > 0 ||
+          (res.updated ?? 0) > 0
+        ) {
+        // Refetch BOTH calendars and events in parallel. Previously we
+        // only refreshed events — when the sync created a NEW mirror
+        // calendar (per-Google-calendar routing), the events would
+        // arrive with a `calendar_id` that wasn't in the client's
+        // `calendars` state. `visibleEvents` then filtered them out
+        // (`visibleCalendarIds.has(e.calendarId)` was false) and the
+        // user saw the events disappear after sync — only a full
+        // page refresh would bring them back. Refreshing the calendar
+        // list here fixes the disappearing-events bug.
+        const [freshEvents, freshCalendars] = await Promise.all([
+          listCalendarEventsAction(),
+          listCalendarsAction(),
+        ]);
+        setEvents(freshEvents);
+        setCalendars(freshCalendars);
+        }
       }
     } finally {
       syncInFlightRef.current = false;
     }
-  }, [gcalStatus.connected]);
+  }, [gcalStatus.connected, refreshGcalStatus]);
 
   React.useEffect(() => {
     if (!gcalStatus.connected) return;
@@ -183,14 +198,38 @@ export function CalendarView({
     };
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
-    // Trigger 3 — 30-second fallback for users who never leave the tab.
-    const id = setInterval(() => void runAutoSync(), 30 * 1000);
+    // Trigger 3 — 15-second fallback for users who never leave the tab.
+    const id = setInterval(() => void runAutoSync(), 15 * 1000);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
       clearInterval(id);
     };
   }, [gcalStatus.connected, runAutoSync]);
+
+  // Near-real-time: when Google's push webhook flags a sync request,
+  // pull immediately instead of waiting for the poll interval.
+  React.useEffect(() => {
+    if (!gcalStatus.connected || !gcalStatus.syncRequestedAt) return;
+    const requested = new Date(gcalStatus.syncRequestedAt).getTime();
+    const last = gcalStatus.lastSyncedAt
+      ? new Date(gcalStatus.lastSyncedAt).getTime()
+      : 0;
+    if (requested > last) void runAutoSync();
+  }, [
+    gcalStatus.connected,
+    gcalStatus.syncRequestedAt,
+    gcalStatus.lastSyncedAt,
+    runAutoSync,
+  ]);
+
+  // Poll status every 10s while connected so webhook flags are picked up
+  // even when the user stays on the calendar tab without refocusing.
+  React.useEffect(() => {
+    if (!gcalStatus.connected) return;
+    const id = setInterval(() => void refreshGcalStatus(), 10 * 1000);
+    return () => clearInterval(id);
+  }, [gcalStatus.connected, refreshGcalStatus]);
 
   const handleGcalConnect = () => {
     // Server-side route initiates the OAuth flow with proper CSRF
@@ -212,12 +251,17 @@ export function CalendarView({
       } else {
         const pulled = res.pulled ?? 0;
         const deleted = res.deleted ?? 0;
-        // One-way sync — Google → CRM only. Show what changed
-        // in CRM (added/removed), not "pushed".
+        const updated = res.updated ?? 0;
         setGcalMessage(
-          `סנכרון הושלם — נוספו ${pulled}, הוסרו ${deleted}`,
+          `סנכרון הושלם — נוספו ${pulled}, עודכנו ${updated}, הוסרו ${deleted}`,
         );
         await refreshGcalStatus();
+        const [freshEvents, freshCalendars] = await Promise.all([
+          listCalendarEventsAction(),
+          listCalendarsAction(),
+        ]);
+        setEvents(freshEvents);
+        setCalendars(freshCalendars);
       }
     } finally {
       setGcalLoading(false);
@@ -237,17 +281,55 @@ export function CalendarView({
       await refreshGcalStatus();
       if (res.error) {
         setGcalMessage(`ניתוק נכשל: ${res.error}`);
-      } else {
-        const removed = res.deleted ?? 0;
-        setGcalMessage(
-          removed > 0
-            ? `Google Calendar נותק — הוסרו ${removed} אירועים`
-            : "Google Calendar נותק",
+        return;
+      }
+      const removed = res.deleted ?? 0;
+      setGcalMessage(
+        removed > 0
+          ? `Google Calendar נותק — הוסרו ${removed} אירועים`
+          : "Google Calendar נותק",
+      );
+      // Refetch in place — keeps any open dialog state intact.
+      // Disconnect now also wipes Google mirror CALENDARS, so we
+      // need to refresh both lists; otherwise the sidebar keeps
+      // showing stale "YOSHIDA" / "Tasks" entries that point at
+      // deleted rows.
+      const [fresh, freshCalendars] = await Promise.all([
+        listCalendarEventsAction(),
+        listCalendarsAction(),
+      ]);
+      setEvents(fresh);
+      setCalendars(freshCalendars);
+
+      // If the smart delete didn't remove anything but events are
+      // still hanging around (mistagged legacy rows), offer the
+      // user a one-click sweep that takes out everything not
+      // explicitly tagged as a local CRM event.
+      const remainingGoogleish = fresh.filter(
+        (e) =>
+          e.source !== "local" ||
+          (e.externalId && e.externalId.length > 0),
+      );
+      if (removed === 0 && remainingGoogleish.length > 0) {
+        const ok = confirm(
+          `Google Calendar נותק, אך נשארו ${remainingGoogleish.length} אירועים שנראים מסונכרנים. למחוק גם אותם?`,
         );
-        // Refetch in place instead of full reload — keeps any
-        // open dialog state intact.
-        const fresh = await listCalendarEventsAction();
-        setEvents(fresh);
+        if (ok) {
+          const purge = await disconnectGoogleCalendarAction({ purgeAll: true });
+          if (purge.error) {
+            setGcalMessage(`ניתוק נכשל: ${purge.error}`);
+          } else {
+            setGcalMessage(
+              `Google Calendar נותק — הוסרו ${purge.deleted ?? 0} אירועים`,
+            );
+            const [purgedEvents, purgedCalendars] = await Promise.all([
+              listCalendarEventsAction(),
+              listCalendarsAction(),
+            ]);
+            setEvents(purgedEvents);
+            setCalendars(purgedCalendars);
+          }
+        }
       }
     } finally {
       setGcalLoading(false);
@@ -463,6 +545,115 @@ export function CalendarView({
     setNewEventOpen(false);
     setNewEventSeed(null);
   };
+
+  // Right-click context menu over an event chip / block. The grids
+  // call `setEventMenu` from their onContextMenu handlers; the menu
+  // closes on outside-click + ESC (see effect below).
+  const [eventMenu, setEventMenu] = React.useState<{
+    event: CalendarEvent;
+    x: number;
+    y: number;
+  } | null>(null);
+  const eventMenuRef = React.useRef<HTMLDivElement>(null);
+  // Tracks the in-flight context-menu delete so the button can show a
+  // spinner. Unlike the regular `handleDeleteEvent` (optimistic + 3s
+  // undo), the right-click "מחיקה" commits immediately — the menu
+  // already required a deliberate right-click + option pick, so we
+  // skip the undo window and just confirm with a spinner.
+  const [eventMenuDeleting, setEventMenuDeleting] = React.useState(false);
+
+  const handleEventMenuDelete = React.useCallback(
+    async (eventId: string) => {
+      // Snapshot the row BEFORE delete so the undo toast can hand
+      // the full payload to `undeleteCalendarEventAction`. Without
+      // this snapshot we'd have no way to re-create — the row is
+      // gone from both the in-memory list AND the server by then.
+      const snapshot = events.find((e) => e.id === eventId);
+      if (!snapshot) return;
+
+      setEventMenuDeleting(true);
+      try {
+        const res = await deleteCalendarEventAction(eventId);
+        if (res.error) {
+          showToastRaw({ message: res.error, variant: "error" });
+          return;
+        }
+        // Remove from local state only AFTER the server confirms.
+        setEvents((prev) => prev.filter((e) => e.id !== eventId));
+        setEventMenu(null);
+
+        // Build the undo handler. Re-creates the event server-side
+        // and (for Google-sourced events) pulls the externalId out
+        // of the sync tombstones so the next auto-sync doesn't
+        // re-delete it on the next refresh.
+        showToastRaw({
+          message: "האירוע נמחק",
+          variant: "success",
+          onUndo: () => {
+            void (async () => {
+              const restoreRes = await undeleteCalendarEventAction({
+                event: {
+                  calendarId: snapshot.calendarId,
+                  title: snapshot.title,
+                  description: snapshot.description,
+                  location: snapshot.location,
+                  startsAt: snapshot.startsAt,
+                  endsAt: snapshot.endsAt,
+                  allDay: snapshot.allDay,
+                  reminderMinutes: snapshot.reminderMinutes,
+                  recurrence: snapshot.recurrence,
+                  availability: snapshot.availability,
+                  linkedEntity: snapshot.linkedEntity,
+                  externalId: snapshot.externalId ?? null,
+                  source: snapshot.source,
+                },
+              });
+              if (restoreRes.error || !restoreRes.data) {
+                showToastRaw({
+                  message: restoreRes.error ?? "שחזור האירוע נכשל",
+                  variant: "error",
+                });
+                return;
+              }
+              setEvents((prev) => [restoreRes.data!, ...prev]);
+            })();
+          },
+        });
+      } finally {
+        setEventMenuDeleting(false);
+      }
+    },
+    [events, setEvents],
+  );
+
+  React.useEffect(() => {
+    if (!eventMenu) return;
+    // Native mousedown at document level fires BEFORE React's
+    // synthetic click on the menu button. If we close on every
+    // mousedown, the button unmounts before its click handler fires
+    // — that was the "buttons do nothing" bug. Gate on whether the
+    // event target is inside the menu via a ref: clicks INSIDE
+    // don't close (their own onClick will run; we close after via
+    // the option's handler), only clicks OUTSIDE close.
+    const onDown = (e: MouseEvent) => {
+      // Keep the menu open while a delete is committing — the spinner
+      // needs to render on its anchor button. Once the delete settles
+      // the handler calls `setEventMenu(null)` itself.
+      if (eventMenuDeleting) return;
+      const node = eventMenuRef.current;
+      if (node && e.target instanceof Node && node.contains(e.target)) return;
+      setEventMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !eventMenuDeleting) setEventMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [eventMenu, eventMenuDeleting]);
 
   const handleDeleteEvent = (id: string) => {
     // Soft delete: 3-second window before server commit so the user
@@ -774,6 +965,10 @@ export function CalendarView({
                   setNewEventOpen(true);
                 }}
                 onPickEvent={setOpenEvent}
+                onEventContextMenu={(ev, e) => {
+                  ev.preventDefault();
+                  setEventMenu({ event: e, x: ev.clientX, y: ev.clientY });
+                }}
               />
             )}
             {view === "week" && (
@@ -788,6 +983,10 @@ export function CalendarView({
                   setNewEventOpen(true);
                 }}
                 onPickEvent={setOpenEvent}
+                onEventContextMenu={(ev, e) => {
+                  ev.preventDefault();
+                  setEventMenu({ event: e, x: ev.clientX, y: ev.clientY });
+                }}
                 onPickDayHeader={(d) => {
                   setCursor(startOfDay(d));
                   setView("day");
@@ -804,6 +1003,10 @@ export function CalendarView({
                   setNewEventOpen(true);
                 }}
                 onPickEvent={setOpenEvent}
+                onEventContextMenu={(ev, e) => {
+                  ev.preventDefault();
+                  setEventMenu({ event: e, x: ev.clientX, y: ev.clientY });
+                }}
               />
             )}
           </div>
@@ -823,6 +1026,66 @@ export function CalendarView({
                 setNewEventOpen(true);
               }}
             />
+          )}
+
+          {/* Right-click context menu over an event chip / block.
+              `position: fixed` so the coordinates from the native
+              MouseEvent translate directly. `mousedown` is
+              stopPropagation'd so the outside-click listener that
+              closes the menu doesn't fire when the user clicks an
+              option INSIDE it. */}
+          {eventMenu && (
+            <div
+              ref={eventMenuRef}
+              role="menu"
+              dir="rtl"
+              style={{
+                position: "fixed",
+                top: eventMenu.y,
+                left: eventMenu.x,
+                zIndex: 90,
+              }}
+              className="min-w-[140px] overflow-hidden rounded-xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_40px_rgba(15,17,21,0.18)]"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  // Mirror the EventQuickView "edit" path so the same
+                  // NewEventDialog opens pre-filled in edit mode.
+                  setEditingEvent(eventMenu.event);
+                  setNewEventSeed({ start: new Date(eventMenu.event.startsAt) });
+                  setNewEventOpen(true);
+                  setEventMenu(null);
+                }}
+                disabled={eventMenuDeleting}
+                className="flex w-full items-center gap-2 px-3 py-2 text-right text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <PencilTinyMenuGlyph />
+                עריכה
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleEventMenuDelete(eventMenu.event.id);
+                }}
+                disabled={eventMenuDeleting}
+                aria-busy={eventMenuDeleting || undefined}
+                className="relative flex w-full items-center gap-2 border-t border-[var(--color-border-soft)] px-3 py-2 text-right text-[13px] font-medium text-[#FF2056] transition-colors hover:bg-[#FFE0E2] disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                {/* Invisible label preserves button width during the
+                    spinner overlay so the menu doesn't jiggle. */}
+                <span
+                  className={[
+                    "flex items-center gap-2",
+                    eventMenuDeleting ? "invisible" : "",
+                  ].join(" ")}
+                >
+                  <TrashTinyMenuGlyph />
+                  מחיקה
+                </span>
+                <ButtonSpinner loading={eventMenuDeleting} size={14} />
+              </button>
+            </div>
           )}
         </div>
       </main>
@@ -977,12 +1240,20 @@ function MonthGrid({
   calendars,
   onPickDay,
   onPickEvent,
+  onEventContextMenu,
 }: {
   cursor: Date;
   events: CalendarEvent[];
   calendars: Calendar[];
   onPickDay: (d: Date) => void;
   onPickEvent: (e: CalendarEvent) => void;
+  /** Right-click on an event chip. Parent decides whether to show a
+   *  menu, copy a link, etc. — the grid just forwards the native
+   *  React event + the event row. */
+  onEventContextMenu?: (
+    ev: React.MouseEvent<HTMLElement>,
+    e: CalendarEvent,
+  ) => void;
 }) {
   const cells = monthGridDays(cursor.getFullYear(), cursor.getMonth());
   const today = new Date();
@@ -1040,13 +1311,28 @@ function MonthGrid({
                       ev.stopPropagation();
                       onPickEvent(e);
                     }}
+                    onContextMenu={(ev) => {
+                      ev.stopPropagation();
+                      onEventContextMenu?.(ev, e);
+                    }}
                     className="group/event flex cursor-pointer items-center justify-between gap-1 rounded-md px-1.5 py-0.5 text-right text-[11px] font-medium"
                     style={{
-                      backgroundColor: calColor(e.calendarId) + "33",
+                      // Tasks get a lighter fill + subtle border so they
+                      // read as a checkbox-style row vs the solid event
+                      // chip. Matches Google Calendar's own treatment.
+                      backgroundColor: e.isTask
+                        ? "transparent"
+                        : calColor(e.calendarId) + "33",
+                      boxShadow: e.isTask
+                        ? `inset 0 0 0 1px ${calColor(e.calendarId)}55`
+                        : undefined,
                       color: "#0F1115",
                     }}
                   >
-                    <span className="line-clamp-1 min-w-0">
+                    <span className="line-clamp-1 min-w-0 flex items-center gap-1">
+                      {e.isTask && (
+                        <TaskCircleGlyph color={calColor(e.calendarId)} />
+                      )}
                       {eventTimeLabel(e) && (
                         <span className="me-1 font-bold">
                           {eventTimeLabel(e)}
@@ -1087,6 +1373,7 @@ function TimeGrid({
   onPickSlot,
   onPickEvent,
   onPickDayHeader,
+  onEventContextMenu,
 }: {
   days: Date[];
   events: CalendarEvent[];
@@ -1096,6 +1383,12 @@ function TimeGrid({
   // When provided, clicking a day header in week mode jumps to that day in
   // day mode. Omitted in day mode (no other day to jump to).
   onPickDayHeader?: (d: Date) => void;
+  /** Right-click on an event block. Mirrors MonthGrid's handler so
+   *  week + day views also surface the edit/delete context menu. */
+  onEventContextMenu?: (
+    ev: React.MouseEvent<HTMLElement>,
+    e: CalendarEvent,
+  ) => void;
 }) {
   const today = new Date();
   const calColor = (id: string) =>
@@ -1103,7 +1396,32 @@ function TimeGrid({
   const rootRef = React.useRef<HTMLDivElement | null>(null);
 
   // Pre-bucket events by day index so each column only iterates its share.
-  const eventsByDay: CalendarEvent[][] = days.map((d) => eventsOnDay(events, d));
+  // Split into all-day vs timed: all-day events render in a header band
+  // right below the date row (Google-style); timed events render
+  // positioned in the hour grid below.
+  const dayBuckets = days.map((d) => {
+    const all = eventsOnDay(events, d);
+    return {
+      allDay: all.filter((e) => e.allDay),
+      timed: all.filter((e) => !e.allDay),
+    };
+  });
+  // Height of the all-day band: row count = max across all days, so
+  // the band stretches enough for the densest day; minimum one row so
+  // the band still occupies a clean separation line even when empty.
+  const ALL_DAY_ROW_HEIGHT = 22;
+  const ALL_DAY_GAP = 2;
+  const ALL_DAY_PADDING = 4;
+  const maxAllDayRows = Math.max(
+    0,
+    ...dayBuckets.map((b) => b.allDay.length),
+  );
+  const allDayBandHeight =
+    maxAllDayRows > 0
+      ? maxAllDayRows * ALL_DAY_ROW_HEIGHT +
+        (maxAllDayRows - 1) * ALL_DAY_GAP +
+        ALL_DAY_PADDING * 2
+      : 0;
 
   const GRID_HEIGHT = HOURS.length * ROW_HEIGHT;
 
@@ -1132,6 +1450,18 @@ function TimeGrid({
           day-header row above the grid as the parent scrolls. */}
       <div className="relative border-l border-[var(--color-border-soft)]">
         <div className="sticky top-0 z-20 h-14 border-b border-[var(--color-border-soft)] bg-white" />
+        {/* Spacer in the time-axis column that matches the all-day
+            band height in the day columns so the rows line up. The
+            "כל היום" label is right-aligned to mirror the hour
+            labels below; hidden when no all-day events exist. */}
+        {allDayBandHeight > 0 && (
+          <div
+            className="sticky z-10 flex items-center justify-end border-b border-[var(--color-border-soft)] bg-white pe-2 text-[10px] font-medium text-[var(--color-fg-muted)]"
+            style={{ top: 56, height: allDayBandHeight }}
+          >
+            כל היום
+          </div>
+        )}
         <div className="relative" style={{ height: GRID_HEIGHT }}>
           {HOURS.map((h, hi) => (
             <span
@@ -1200,6 +1530,54 @@ function TimeGrid({
           })}
         </div>
 
+        {/* All-day band — one row per day, stacked under the date
+            header. Each day cell renders its all-day events as thin
+            chips so they read like Google's "above the hour grid"
+            band. Hidden when no day has any all-day events. */}
+        {allDayBandHeight > 0 && (
+          <div className="contents">
+            {days.map((d, idx) => (
+              <div
+                key={`allday-${idx}`}
+                className="sticky z-10 flex flex-col gap-[2px] border-b border-l border-[var(--color-border-soft)] bg-white p-1 last:border-l-0"
+                style={{ top: 56, height: allDayBandHeight }}
+              >
+                {dayBuckets[idx].allDay.map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onPickEvent(e);
+                    }}
+                    onContextMenu={(ev) => {
+                      ev.stopPropagation();
+                      onEventContextMenu?.(ev, e);
+                    }}
+                    className="flex h-[22px] items-center gap-1 rounded-md px-2 text-right text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: e.isTask
+                        ? "transparent"
+                        : calColor(e.calendarId) + "55",
+                      boxShadow: e.isTask
+                        ? `inset 0 0 0 1px ${calColor(e.calendarId)}55`
+                        : undefined,
+                      color: "#0F1115",
+                    }}
+                  >
+                    {e.isTask && (
+                      <TaskCircleGlyph color={calColor(e.calendarId)} />
+                    )}
+                    <span className="line-clamp-1">
+                      {e.title || "ללא כותרת"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Hour rows + events overlay */}
         <div
           className="contents"
@@ -1224,7 +1602,7 @@ function TimeGrid({
                   aria-label={`צור אירוע ב-${String(h).padStart(2, "0")}:00`}
                 />
               ))}
-              {eventsByDay[idx].map((e) => {
+              {dayBuckets[idx].timed.map((e) => {
                 const start = new Date(e.startsAt);
                 const end = new Date(e.endsAt);
                 const startMin = start.getHours() * 60 + start.getMinutes();
@@ -1245,16 +1623,34 @@ function TimeGrid({
                       ev.stopPropagation();
                       onPickEvent(e);
                     }}
+                    onContextMenu={(ev) => {
+                      ev.stopPropagation();
+                      onEventContextMenu?.(ev, e);
+                    }}
                     className="absolute inset-x-1 z-[2] flex flex-col items-stretch rounded-lg px-2 py-1 text-right shadow-[0_1px_3px_rgba(15,17,21,0.08)]"
                     style={{
                       top,
                       height,
-                      backgroundColor: calColor(e.calendarId) + "55",
+                      // Timed tasks: transparent + 1px colored
+                      // outline + ○ icon prefix on the title row
+                      // below. Matches Google Calendar's task chip
+                      // treatment for time-bounded tasks.
+                      backgroundColor: e.isTask
+                        ? "transparent"
+                        : calColor(e.calendarId) + "55",
+                      boxShadow: e.isTask
+                        ? `inset 0 0 0 1px ${calColor(e.calendarId)}55`
+                        : "0_1px_3px_rgba(15,17,21,0.08)",
                       color: "#0F1115",
                     }}
                   >
-                    <span className="text-[12px] font-bold line-clamp-2">
-                      {e.title || "ללא כותרת"}
+                    <span className="text-[12px] font-bold line-clamp-2 flex items-center gap-1.5">
+                      {e.isTask && (
+                        <TaskCircleGlyph color={calColor(e.calendarId)} />
+                      )}
+                      <span className="min-w-0 truncate">
+                        {e.title || "ללא כותרת"}
+                      </span>
                     </span>
                     <span className="text-[11px] opacity-80">
                       {eventTimeLabel(e)}
@@ -1867,6 +2263,27 @@ function PlusGlyph() {
 /** Tiny arrow-out hint at the end of each calendar event chip. Always
  *  visible — same intent as the OpenItemIndicator on tabular rows, just
  *  scaled down so it fits inside the day-cell chip. */
+/** Open-circle glyph rendered on Google Tasks. Matches the ○ icon
+ *  Google Calendar's own grid uses to differentiate tasks from
+ *  regular events. Stroke color tracks the calendar color so it
+ *  reads as a colored task instead of a black outline. */
+function TaskCircleGlyph({ color }: { color: string }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke={color}
+      strokeWidth="2.2"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <circle cx="12" cy="12" r="9" />
+    </svg>
+  );
+}
+
 function EventOpenGlyph() {
   return (
     <svg
@@ -1882,6 +2299,46 @@ function EventOpenGlyph() {
       className="shrink-0 opacity-60 group-hover/event:opacity-100"
     >
       <path d="M14 3h7v7M21 3l-9 9" />
+    </svg>
+  );
+}
+
+function PencilTinyMenuGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+    </svg>
+  );
+}
+
+function TrashTinyMenuGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6" />
+      <path d="M10 11v6M14 11v6" />
+      <path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2" />
     </svg>
   );
 }

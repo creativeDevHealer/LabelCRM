@@ -26,6 +26,11 @@ type DropdownProps = {
    *  trigger button. Used by the new-event dialog for the calendar /
    *  reminder pills (calendar + bell icons). */
   leadingIcon?: React.ReactNode;
+  /** When true the trigger button is non-interactive and the menu
+   *  cannot be opened. Selected label still renders so the user can
+   *  see the current value. Used for read-only fields like the role
+   *  selector on the workspace owner's own team_members row. */
+  disabled?: boolean;
 };
 
 /**
@@ -43,6 +48,7 @@ export function Dropdown({
   menuWidth,
   ariaLabel,
   leadingIcon,
+  disabled = false,
 }: DropdownProps) {
   const [open, setOpen] = React.useState(false);
   const [coords, setCoords] = React.useState<{
@@ -110,10 +116,16 @@ export function Dropdown({
         type="button"
         aria-label={ariaLabel}
         aria-expanded={open}
-        onClick={() => (open ? setOpen(false) : openMenu())}
+        aria-disabled={disabled || undefined}
+        disabled={disabled}
+        onClick={() => {
+          if (disabled) return;
+          open ? setOpen(false) : openMenu();
+        }}
         className={[
           "flex w-full items-center justify-between bg-[var(--color-bg-soft)] text-right outline-none transition-colors focus-visible:ring-1 focus-visible:ring-[var(--color-primary)]",
           triggerCls,
+          disabled ? "cursor-not-allowed opacity-60" : "",
           className,
         ].join(" ")}
       >

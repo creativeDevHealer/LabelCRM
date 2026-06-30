@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
+import { recordActivity } from "@/lib/activity-log";
 
 /**
  * OAuth + magic-link callback. Supabase redirects here with a `code` after the
@@ -28,6 +29,22 @@ export async function GET(request: NextRequest) {
   const {
     data: { user },
   } = await supabase.auth.getUser();
+
+  // Audit trail — OAuth + magic-link sign-ins land here. Same write
+  // as the password-auth path so the activity grid shows every kind
+  // of sign-in, not just the email/password ones.
+  if (user) {
+    const meta = user.user_metadata ?? {};
+    await recordActivity({
+      status: "success",
+      userId: user.id,
+      actorEmail: user.email ?? "",
+      actorName:
+        (meta.full_name as string | undefined) ??
+        (meta.name as string | undefined) ??
+        "",
+    });
+  }
 
   // Open-redirect guard: `next` must be a strictly relative path so
   // an attacker can't pass `next=//evil.com` (protocol-relative) or
