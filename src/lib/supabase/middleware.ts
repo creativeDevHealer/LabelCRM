@@ -9,6 +9,7 @@ const PUBLIC_ROUTES = [
   "/reset-password",
   "/auth", // /auth/callback, /auth/signout, ...
   "/sign", // /sign/<token> — recipient-facing signing page
+  "/api/webhooks", // Facebook leadgen etc. — HMAC/signature auth, no session
 ];
 
 const isPublic = (pathname: string) =>
