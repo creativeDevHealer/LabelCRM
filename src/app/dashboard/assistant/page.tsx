@@ -2,13 +2,15 @@ import { AssistantView } from "@/components/dashboard/AssistantView";
 import { listCalendarEvents } from "@/lib/db/calendars";
 import { listTasks } from "@/lib/db/tasks";
 import { getCurrentProfile } from "@/lib/db/profile";
+import { loadAssistantChatHistory } from "@/lib/db/assistant-chat";
 import { eventsOnDay } from "@/lib/db/calendar-types";
 
 export default async function AssistantPage() {
-  const [events, tasks, profile] = await Promise.all([
+  const [events, tasks, profile, chatHistory] = await Promise.all([
     listCalendarEvents(),
     listTasks(),
     getCurrentProfile(),
+    loadAssistantChatHistory(),
   ]);
   // Today's meetings — feed through the calendar's `eventsOnDay` so
   // recurring events expand naturally.
@@ -42,6 +44,7 @@ export default async function AssistantPage() {
       todayEvents={todayEvents}
       urgentTasks={urgentTasks}
       firstName={firstName}
+      initialChatHistory={chatHistory}
     />
   );
 }

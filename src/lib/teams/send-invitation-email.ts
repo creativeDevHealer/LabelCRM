@@ -1,14 +1,9 @@
 /* ===========================================================================
  * Hebrew invitation email helper.
- *
- * Extracted out of `/app/dashboard/teams/actions.ts` so other server
- * actions (specifically the legacy `resendVerificationEmailAction` in
- * /app/dashboard/users/actions.ts) can reuse the SAME email template
- * and FROM address without duplicating the Resend API call.
- *
- * Not a server action — plain server-side module. Server actions
- * import + await it; clients can't touch it directly.
+ * Uses the shared Resend client (Spec 10.2).
  * ========================================================================= */
+
+import { sendResendEmail, isResendConfigured } from "@/lib/email/resend-client";
 
 export function buildInvitationUrl(token: string): string {
   const base =
@@ -26,9 +21,7 @@ export async function sendInvitationEmail(input: {
   inviteUrl: string;
   roleName: string;
 }): Promise<{ sent: boolean; reason?: string }> {
-  const apiKey = process.env.RESEND_API_KEY;
-  const fromAddr = process.env.RESEND_FROM_EMAIL;
-  if (!apiKey || !fromAddr) {
+  if (!isResendConfigured()) {
     return {
       sent: false,
       reason: "RESEND_API_KEY / RESEND_FROM_EMAIL not configured",
@@ -81,32 +74,14 @@ export async function sendInvitationEmail(input: {
 </body>
 </html>`;
 
-  try {
-    const resp = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        from: fromAddr,
-        to: [input.toEmail],
-        subject,
-        text,
-        html,
-      }),
-    });
-    if (!resp.ok) {
-      const body = await resp.text();
-      return { sent: false, reason: `Resend HTTP ${resp.status}: ${body.slice(0, 200)}` };
-    }
-    return { sent: true };
-  } catch (err) {
-    return {
-      sent: false,
-      reason: err instanceof Error ? err.message : "unknown fetch error",
-    };
-  }
+  const res = await sendResendEmail({
+    to: input.toEmail,
+    subject,
+    text,
+    html,
+  });
+  if (!res.sent) return { sent: false, reason: res.reason };
+  return { sent: true };
 }
 
 function escapeHtml(s: string): string {

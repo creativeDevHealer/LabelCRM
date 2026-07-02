@@ -16,24 +16,50 @@
 
 import type { ChatCompletionTool } from "openai/resources/index";
 
-import { listTasks, createTask, updateTask } from "@/lib/db/tasks";
+import {
+  assertUserConfirmed,
+  stripConfirmationArg,
+} from "@/lib/ai/confirmation";
+import { listTasks, createTask, updateTask, deleteTasks } from "@/lib/db/tasks";
 import {
   listPipelineItems,
   listPipelines,
   createPipelineItem,
   updatePipelineItem,
+  deletePipelineItem,
 } from "@/lib/db/pipelines";
-import { listCalendarEvents, listCalendars } from "@/lib/db/calendars";
-import { createCalendarEvent } from "@/lib/db/calendars";
-import { listContacts } from "@/lib/db/contacts";
+import {
+  listCalendarEvents,
+  listCalendars,
+  createCalendarEvent,
+  deleteCalendarEvent,
+} from "@/lib/db/calendars";
+import { listContacts, createContact } from "@/lib/db/contacts";
 import { createContactActivity } from "@/lib/db/contact-children";
-import { listDocuments } from "@/lib/db/documents";
+import {
+  listDocuments,
+  createDocument,
+  updateDocument,
+} from "@/lib/db/documents";
 import { createNotification } from "@/lib/db/notifications";
 import { createClient } from "@/lib/supabase/server";
+import { buildMailtoUrl, sendEmail } from "@/lib/email/send";
 import {
   stageLifecycleCategory,
   type Pipeline,
 } from "@/lib/db/pipeline-types";
+
+const USER_CONFIRMED_PROP = {
+  userConfirmed: {
+    type: "boolean" as const,
+    description:
+      "חובה: true רק לאחר שהמשתמש אישר במפורש (כן, המשך, בסדר). בלי אישור — הפעולה תיחסם.",
+  },
+};
+
+function siteOrigin(): string {
+  return process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "";
+}
 
 /* ===========================================================================
  * Type contracts
@@ -89,6 +115,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
         "Create a new task. MUTATING. Always confirm with the user first by describing the title + due date + assignee.",
       parameters: {
         type: "object",
+        required: ["title"],
         properties: {
           title: { type: "string" },
           description: { type: "string" },
@@ -105,8 +132,8 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             type: "string",
             description: "Optional contact id to link to.",
           },
+          ...USER_CONFIRMED_PROP,
         },
-        required: ["title"],
       },
     },
   },
@@ -132,8 +159,29 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             enum: ["קריטית", "גבוהה", "בינונית", "נמוכה"],
           },
           assignee: { type: "string" },
+          ...USER_CONFIRMED_PROP,
         },
         required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "tasks.delete",
+      description:
+        "Delete one or more tasks by id. MUTATING. Always confirm with the user first.",
+      parameters: {
+        type: "object",
+        properties: {
+          ids: {
+            type: "array",
+            items: { type: "string" },
+            description: "Task ids to delete.",
+          },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["ids"],
       },
     },
   },
@@ -195,6 +243,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             type: "string",
             enum: ["קריטית", "גבוהה", "בינונית", "נמוכה"],
           },
+          ...USER_CONFIRMED_PROP,
         },
         required: ["title"],
       },
@@ -222,6 +271,23 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             type: "string",
             enum: ["קריטית", "גבוהה", "בינונית", "נמוכה"],
           },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "pipelines.delete_item",
+      description:
+        "Delete a pipeline item / opportunity by id. MUTATING. Always confirm first.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Pipeline item id." },
+          ...USER_CONFIRMED_PROP,
         },
         required: ["id"],
       },
@@ -283,8 +349,25 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             type: "string",
             description: "If omitted, uses the first available calendar.",
           },
+          ...USER_CONFIRMED_PROP,
         },
         required: ["title", "startsAt"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "meetings.delete",
+      description:
+        "Delete a calendar event / meeting by id. MUTATING. Always confirm first.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Calendar event id." },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["id"],
       },
     },
   },
@@ -307,6 +390,30 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      name: "contacts.create",
+      description:
+        "Create a new contact. MUTATING. Always confirm name + key fields with the user first.",
+      parameters: {
+        type: "object",
+        properties: {
+          fullName: { type: "string" },
+          email: { type: "string" },
+          phone: { type: "string" },
+          company: { type: "string" },
+          type: {
+            type: "string",
+            enum: ["ליד", "לקוח", "ספק", "קולגה", "צוות"],
+            description: "Contact type. Default 'ליד'.",
+          },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["fullName"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "contacts.create_note",
       description:
         "Add an activity note to a contact's history. Use this to autonomously document something that happened ('logged call', 'sent quote', etc). MUTATING.",
@@ -315,6 +422,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
         properties: {
           contactId: { type: "string" },
           body: { type: "string" },
+          ...USER_CONFIRMED_PROP,
         },
         required: ["contactId", "body"],
       },
@@ -343,6 +451,78 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      name: "documents.create",
+      description:
+        "Create a document record (draft). Does NOT upload a PDF — user must attach PDF in Documents module before sending for signature. MUTATING.",
+      parameters: {
+        type: "object",
+        properties: {
+          title: { type: "string" },
+          recipientName: { type: "string" },
+          recipientEmail: { type: "string" },
+          recipientPhone: { type: "string" },
+          notes: { type: "string" },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["title"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "documents.get_sign_link",
+      description:
+        "Get the public signing URL for a document (read-only). Requires the document to have a sign token.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Document id." },
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "documents.send_for_signature",
+      description:
+        "Mark a document as awaiting signature and email the signing link to the recipient (or return mailto fallback). Document must already have a PDF attached. MUTATING.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: { type: "string", description: "Document id." },
+          emailNotes: {
+            type: "string",
+            description: "Optional intro text in the email body.",
+          },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "revenue.summary",
+      description:
+        "Summarize won deal revenue for the last quarter (or custom months back). Use for 'revenue summary', 'how much did we close'. Returns monthly breakdown + chart data.",
+      parameters: {
+        type: "object",
+        properties: {
+          monthsBack: {
+            type: "number",
+            description: "How many months to include. Default 3 (last quarter).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "system.create_self_notification",
       description:
         "Create a notification for the CURRENT user (reminder, follow-up). Use proactively when the user wants to be pinged later about something. MUTATING.",
@@ -356,6 +536,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             description:
               "Optional in-app link the notification should open, e.g. /dashboard/tasks?openTask=<id>",
           },
+          ...USER_CONFIRMED_PROP,
         },
         required: ["title"],
       },
@@ -382,34 +563,59 @@ export async function executeToolCall(
       mutated: false,
     };
   }
+  const confirm = assertUserConfirmed(name, args);
+  if (!confirm.ok) {
+    return {
+      result: confirm.result,
+      summary: confirm.summary,
+      mutated: false,
+    };
+  }
+  const cleanArgs = stripConfirmationArg(args);
   try {
     switch (name) {
       case "tasks.list":
-        return await exec_tasks_list(args);
+        return await exec_tasks_list(cleanArgs);
       case "tasks.create":
-        return await exec_tasks_create(args);
+        return await exec_tasks_create(cleanArgs);
       case "tasks.update":
-        return await exec_tasks_update(args);
+        return await exec_tasks_update(cleanArgs);
+      case "tasks.delete":
+        return await exec_tasks_delete(cleanArgs);
       case "pipelines.list_items":
-        return await exec_pipeline_list(args);
+        return await exec_pipeline_list(cleanArgs);
       case "pipelines.list_pipelines":
         return await exec_pipeline_list_pipelines();
       case "pipelines.create_item":
-        return await exec_pipeline_create(args);
+        return await exec_pipeline_create(cleanArgs);
       case "pipelines.update_item":
-        return await exec_pipeline_update(args);
+        return await exec_pipeline_update(cleanArgs);
+      case "pipelines.delete_item":
+        return await exec_pipeline_delete_item(cleanArgs);
       case "meetings.list":
-        return await exec_meetings_list(args);
+        return await exec_meetings_list(cleanArgs);
       case "meetings.create":
-        return await exec_meetings_create(args);
+        return await exec_meetings_create(cleanArgs);
+      case "meetings.delete":
+        return await exec_meetings_delete(cleanArgs);
       case "contacts.search":
-        return await exec_contacts_search(args);
+        return await exec_contacts_search(cleanArgs);
+      case "contacts.create":
+        return await exec_contacts_create(cleanArgs);
       case "contacts.create_note":
-        return await exec_contacts_create_note(args);
+        return await exec_contacts_create_note(cleanArgs);
       case "documents.list":
-        return await exec_documents_list(args);
+        return await exec_documents_list(cleanArgs);
+      case "documents.create":
+        return await exec_documents_create(cleanArgs);
+      case "documents.get_sign_link":
+        return await exec_documents_get_sign_link(cleanArgs);
+      case "documents.send_for_signature":
+        return await exec_documents_send_for_signature(cleanArgs);
+      case "revenue.summary":
+        return await exec_revenue_summary(cleanArgs);
       case "system.create_self_notification":
-        return await exec_system_create_notification(args);
+        return await exec_system_create_notification(cleanArgs);
       default:
         return {
           result: { error: `Unknown tool: ${name}` },
@@ -919,6 +1125,368 @@ async function exec_system_create_notification(
     result: { ok: true },
     summary: `נוספה תזכורת: "${title}"`,
     mutated: true,
+  };
+}
+
+async function exec_tasks_delete(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const ids = Array.isArray(args.ids)
+    ? (args.ids as unknown[]).map(String).filter(Boolean)
+    : [];
+  if (ids.length === 0) {
+    return {
+      result: { error: "ids required" },
+      summary: "מחיקת משימות: חסרים מזהים",
+      mutated: false,
+    };
+  }
+  const res = await deleteTasks(ids);
+  if (res.error) {
+    return {
+      result: { error: res.error },
+      summary: `מחיקת משימות נכשלה: ${res.error}`,
+      mutated: false,
+    };
+  }
+  return {
+    result: { deleted: ids.length, ids },
+    summary: `נמחקו ${ids.length} משימות`,
+    mutated: true,
+  };
+}
+
+async function exec_pipeline_delete_item(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const id = String(args.id ?? "").trim();
+  if (!id) {
+    return {
+      result: { error: "id required" },
+      summary: "מחיקת עסקה: חסר מזהה",
+      mutated: false,
+    };
+  }
+  const res = await deletePipelineItem(id);
+  if (res.error) {
+    return {
+      result: { error: res.error },
+      summary: `מחיקת עסקה נכשלה: ${res.error}`,
+      mutated: false,
+    };
+  }
+  return {
+    result: { deleted: true, id },
+    summary: "העסקה נמחקה",
+    mutated: true,
+  };
+}
+
+async function exec_meetings_delete(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const id = String(args.id ?? "").trim();
+  if (!id) {
+    return {
+      result: { error: "id required" },
+      summary: "מחיקת פגישה: חסר מזהה",
+      mutated: false,
+    };
+  }
+  const res = await deleteCalendarEvent(id);
+  if (res.error) {
+    return {
+      result: { error: res.error },
+      summary: `מחיקת פגישה נכשלה: ${res.error}`,
+      mutated: false,
+    };
+  }
+  return {
+    result: { deleted: true, id },
+    summary: "הפגישה נמחקה",
+    mutated: true,
+  };
+}
+
+async function exec_contacts_create(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const fullName = String(args.fullName ?? "").trim();
+  if (!fullName) {
+    return {
+      result: { error: "fullName required" },
+      summary: "יצירת איש קשר: חסר שם",
+      mutated: false,
+    };
+  }
+  const res = await createContact({
+    fullName,
+    email: (args.email as string) ?? "",
+    phone: (args.phone as string) ?? "",
+    company: (args.company as string) ?? "",
+    type: (args.type as never) ?? "ליד",
+  });
+  if (res.error || !res.data) {
+    return {
+      result: { error: res.error ?? "create failed" },
+      summary: `יצירת איש קשר נכשלה: ${res.error}`,
+      mutated: false,
+    };
+  }
+  return {
+    result: {
+      id: res.data.id,
+      fullName: res.data.fullName,
+      email: res.data.email,
+      phone: res.data.phone,
+    },
+    summary: `נוצר איש קשר: ${res.data.fullName}`,
+    mutated: true,
+  };
+}
+
+async function exec_documents_create(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const title = String(args.title ?? "").trim();
+  if (!title) {
+    return {
+      result: { error: "title required" },
+      summary: "יצירת מסמך: חסרה כותרת",
+      mutated: false,
+    };
+  }
+  const res = await createDocument({
+    title,
+    status: "טיוטה",
+    recipientName: (args.recipientName as string) ?? "",
+    recipientEmail: (args.recipientEmail as string) ?? "",
+    recipientPhone: (args.recipientPhone as string) ?? "",
+    notes: (args.notes as string) ?? "",
+  });
+  if (res.error || !res.data) {
+    return {
+      result: { error: res.error ?? "create failed" },
+      summary: `יצירת מסמך נכשלה: ${res.error}`,
+      mutated: false,
+    };
+  }
+  const origin = siteOrigin();
+  const signUrl =
+    res.data.signToken && origin
+      ? `${origin}/sign/${res.data.signToken}`
+      : null;
+  return {
+    result: {
+      id: res.data.id,
+      docNumber: res.data.docNumber,
+      title: res.data.title,
+      signUrl,
+      note: "העלה PDF דרך מודול המסמכים לפני שליחה לחתימה.",
+    },
+    summary: `נוצר מסמך טיוטה: ${res.data.title}`,
+    mutated: true,
+  };
+}
+
+async function exec_documents_get_sign_link(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const id = String(args.id ?? "").trim();
+  if (!id) {
+    return {
+      result: { error: "id required" },
+      summary: "קישור חתימה: חסר מזהה מסמך",
+      mutated: false,
+    };
+  }
+  const all = await listDocuments();
+  const doc = all.find((d) => d.id === id);
+  if (!doc) {
+    return {
+      result: { error: "document not found" },
+      summary: "מסמך לא נמצא",
+      mutated: false,
+    };
+  }
+  const origin = siteOrigin();
+  if (!doc.signToken || !origin) {
+    return {
+      result: { error: "no sign token or site url" },
+      summary: "אין קישור חתימה זמין",
+      mutated: false,
+    };
+  }
+  const signUrl = `${origin}/sign/${doc.signToken}`;
+  return {
+    result: {
+      id: doc.id,
+      title: doc.title,
+      status: doc.status,
+      signUrl,
+      hasPdf: !!doc.pdfPath,
+    },
+    summary: `קישור חתימה עבור ${doc.title}`,
+    mutated: false,
+  };
+}
+
+async function exec_documents_send_for_signature(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const id = String(args.id ?? "").trim();
+  if (!id) {
+    return {
+      result: { error: "id required" },
+      summary: "שליחה לחתימה: חסר מזהה",
+      mutated: false,
+    };
+  }
+  const all = await listDocuments();
+  const doc = all.find((d) => d.id === id);
+  if (!doc) {
+    return {
+      result: { error: "document not found" },
+      summary: "מסמך לא נמצא",
+      mutated: false,
+    };
+  }
+  if (!doc.pdfPath) {
+    return {
+      result: {
+        error: "no_pdf",
+        message: "למסמך אין PDF מצורף. העלה קובץ דרך מודול המסמכים תחילה.",
+      },
+      summary: "לא ניתן לשלוח — חסר PDF",
+      mutated: false,
+    };
+  }
+  const origin = siteOrigin();
+  if (!doc.signToken || !origin) {
+    return {
+      result: { error: "no sign token" },
+      summary: "אין אסימון חתימה",
+      mutated: false,
+    };
+  }
+  const signUrl = `${origin}/sign/${doc.signToken}`;
+  const emailNotes = (args.emailNotes as string) ?? doc.emailNotes ?? "";
+  const recipientEmail = doc.recipientEmail?.trim();
+  const recipientName = doc.recipientName?.trim() || "לקוח";
+
+  const updateRes = await updateDocument(id, {
+    status: "ממתין לחתימה",
+    emailNotes: emailNotes || undefined,
+  });
+  if (updateRes.error || !updateRes.data) {
+    return {
+      result: { error: updateRes.error ?? "update failed" },
+      summary: `עדכון סטטוס מסמך נכשל: ${updateRes.error}`,
+      mutated: false,
+    };
+  }
+
+  let emailResult: unknown = { skipped: true, reason: "no recipient email" };
+  if (recipientEmail) {
+    const subject = `חתימה דיגיטלית: ${doc.title || doc.docNumber}`;
+    const text = `שלום ${recipientName},\n\n${emailNotes ? `${emailNotes}\n\n` : ""}נשלח אליך מסמך לחתימה.\nליחצו כאן לחתימה: ${signUrl}\n`;
+    const sent = await sendEmail({ to: recipientEmail, subject, text });
+    if (sent.sent) {
+      emailResult = { sent: true, provider: sent.provider };
+    } else {
+      emailResult = {
+        sent: false,
+        mailtoUrl: buildMailtoUrl({ to: recipientEmail, subject, text }),
+        reason: sent.reason,
+      };
+    }
+  }
+
+  return {
+    result: {
+      id: doc.id,
+      status: "ממתין לחתימה",
+      signUrl,
+      email: emailResult,
+    },
+    summary: `המסמך "${doc.title}" נשלח לחתימה`,
+    mutated: true,
+  };
+}
+
+const HEBREW_MONTHS = [
+  "ינו",
+  "פבר",
+  "מרץ",
+  "אפר",
+  "מאי",
+  "יונ",
+  "יול",
+  "אוג",
+  "ספט",
+  "אוק",
+  "נוב",
+  "דצמ",
+];
+
+async function exec_revenue_summary(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const monthsBack = Math.min(
+    12,
+    Math.max(1, Number(args.monthsBack ?? 3)),
+  );
+  const [items, pipelines] = await Promise.all([
+    listPipelineItems(),
+    listPipelines(),
+  ]);
+  const byId = new Map(pipelines.map((p) => [p.id, p]));
+
+  const now = new Date();
+  const buckets: { key: string; label: string; value: number }[] = [];
+  for (let i = monthsBack - 1; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    buckets.push({
+      key,
+      label: HEBREW_MONTHS[d.getMonth()] ?? key,
+      value: 0,
+    });
+  }
+  const bucketMap = new Map(buckets.map((b) => [b.key, b]));
+
+  for (const item of items) {
+    const pipeline = byId.get(item.pipelineId);
+    if (!pipeline) continue;
+    const stage = pipeline.stages.find((s) => s.key === item.stageKey);
+    if (!stage || stageLifecycleCategory(stage) !== "success") continue;
+    if (item.valueAmount == null || item.valueAmount <= 0) continue;
+    const when = item.lastStageChangeAt || item.createdAt;
+    const monthKey = when.slice(0, 7);
+    const bucket = bucketMap.get(monthKey);
+    if (bucket) bucket.value += item.valueAmount;
+  }
+
+  const chartData = buckets.map((b) => ({
+    label: b.label,
+    value: Math.round(b.value),
+  }));
+  const total = chartData.reduce((s, p) => s + p.value, 0);
+  const first = chartData[0]?.value ?? 0;
+  const last = chartData[chartData.length - 1]?.value ?? 0;
+  const growthPercent =
+    first > 0 ? Math.round(((last - first) / first) * 100) : last > 0 ? 100 : 0;
+
+  return {
+    result: {
+      total,
+      growthPercent,
+      months: chartData,
+      chartData,
+      currency: "ILS",
+    },
+    summary: `סיכום הכנסות: ₪${total.toLocaleString("he-IL")} (${monthsBack} חודשים)`,
+    mutated: false,
   };
 }
 

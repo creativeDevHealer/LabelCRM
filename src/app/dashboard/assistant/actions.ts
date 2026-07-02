@@ -9,41 +9,15 @@ import type {
 import { getChatModel, getOpenAI } from "@/lib/ai/openai-client";
 import { buildSystemPrompt } from "@/lib/ai/system-prompt";
 import { CRM_TOOLS, executeToolCall } from "@/lib/ai/tools";
+import type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
+import {
+  loadAssistantChatHistory,
+  saveAssistantChatHistory,
+  clearAssistantChatHistory,
+} from "@/lib/db/assistant-chat";
 import { getCurrentProfile } from "@/lib/db/profile";
 
-/* ===========================================================================
- * Public types — what the client component round-trips with the
- * server action. We deliberately keep these slim and JSON-safe so the
- * client doesn't pull `openai` package types.
- * ========================================================================= */
-
-export type ChatTurn =
-  | { role: "user"; content: string }
-  | { role: "assistant"; content: string }
-  | {
-      role: "tool";
-      /** Stable id supplied by the model in its `tool_call`. */
-      toolCallId: string;
-      toolName: string;
-      /** Short hebrew summary the UI can show as a "ran X" chip. */
-      summary: string;
-      /** JSON-serialised result the model needs to see in context. */
-      content: string;
-      mutated: boolean;
-    }
-  | {
-      role: "assistant_tool_calls";
-      /** Stamp of which tools the assistant asked to call this turn. */
-      toolCalls: { id: string; name: string; arguments: string }[];
-    };
-
-export type AssistantChatResult = {
-  /** New turns to append to the client's history, in order. Always
-   *  ends with a final `assistant` text turn (or an `error` turn). */
-  newTurns: ChatTurn[];
-  /** Set when the run failed mid-loop. */
-  error?: string;
-};
+export type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
 
 /* ===========================================================================
  * Main entry point. Implements the OpenAI tool-use loop:
@@ -197,6 +171,20 @@ export async function assistantChatAction(
       error: msg,
     };
   }
+}
+
+export async function loadAssistantHistoryAction(): Promise<ChatTurn[]> {
+  return loadAssistantChatHistory();
+}
+
+export async function saveAssistantHistoryAction(
+  history: ChatTurn[],
+): Promise<{ error?: string }> {
+  return saveAssistantChatHistory(history);
+}
+
+export async function clearAssistantHistoryAction(): Promise<{ error?: string }> {
+  return clearAssistantChatHistory();
 }
 
 /* ===========================================================================

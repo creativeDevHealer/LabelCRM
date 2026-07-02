@@ -5,6 +5,7 @@ import type { CalendarEvent } from "@/lib/db/calendar-types";
 import type { Task } from "@/lib/db/task-types";
 import { AssistantSidebar } from "@/components/dashboard/assistant/AssistantSidebar";
 import { AssistantChat } from "@/components/dashboard/assistant/AssistantChat";
+import type { ChatTurn } from "@/lib/ai/assistant-types";
 
 /**
  * /dashboard/assistant — Label.AI personal data agent.
@@ -22,17 +23,22 @@ export function AssistantView({
   todayEvents,
   urgentTasks,
   firstName,
+  initialChatHistory = [],
 }: {
   todayEvents: CalendarEvent[];
   urgentTasks: Task[];
   firstName: string;
+  initialChatHistory?: ChatTurn[];
 }) {
   return (
     <div
       dir="rtl"
       className="flex h-full gap-6 bg-[var(--color-bg-soft)]/40 p-6"
     >
-      <AssistantChat firstName={firstName} />
+      <AssistantChat
+        firstName={firstName}
+        initialHistory={initialChatHistory}
+      />
       <AssistantSidebar events={todayEvents} tasks={urgentTasks} />
     </div>
   );

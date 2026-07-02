@@ -199,21 +199,6 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
       providerLabel: "Google",
     },
   },
-  // Spec 10.2 — the "email-resend" integration card was removed per
-  // client request. The supporting code in `lib/email/send.ts` +
-  // `documents/email-actions.ts` stays in place: when called, it
-  // checks for the `email-resend` row in `user_integrations` and
-  // (since there's now no way to connect it via UI) always falls
-  // back to mailto: gracefully. To re-enable, restore the catalog
-  // entry below — no other code changes needed.
-  //
-  // {
-  //   id: "email-resend",
-  //   name: "שליחת אימייל מהמערכת",
-  //   description: "שליחת מיילים ישירות מ-CRM דרך Resend SMTP.",
-  //   category: "comms",
-  //   ...
-  // },
 ];
 
 export type IntegrationState = "connected" | "waiting" | "disconnected";

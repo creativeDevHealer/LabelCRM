@@ -97,6 +97,14 @@ function MeetingsCard({
   );
 }
 
+function extractMeetUrl(event: CalendarEvent): string | null {
+  const text = `${event.description ?? ""} ${event.location ?? ""}`;
+  const match = text.match(
+    /https?:\/\/[^\s"'<>]*meet\.google\.com[^\s"'<>]*/i,
+  );
+  return match?.[0] ?? null;
+}
+
 function MeetingRow({
   event,
   showJoin,
@@ -112,7 +120,7 @@ function MeetingRow({
   // in the description, which hid it for most real events. The join
   // button still requires a Meet link in the description.
   const showCam = !event.allDay;
-  const hasMeetLink = event.description?.toLowerCase().includes("meet");
+  const meetUrl = extractMeetUrl(event);
 
   // DOM order: title block FIRST → sits at the visual right (RTL start);
   // join button SECOND → sits at the visual left (RTL end).
@@ -131,13 +139,15 @@ function MeetingRow({
           <span dir="ltr">{timeLabel}</span>
         </p>
       </div>
-      {showJoin && hasMeetLink && (
-        <button
-          type="button"
+      {showJoin && meetUrl && (
+        <a
+          href={meetUrl}
+          target="_blank"
+          rel="noopener noreferrer"
           className="inline-flex h-9 shrink-0 items-center rounded-full bg-[var(--color-primary-bg)] px-4 text-[12.5px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary)]/15"
         >
           הצטרף
-        </button>
+        </a>
       )}
     </div>
   );

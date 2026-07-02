@@ -3,14 +3,21 @@
 import * as React from "react";
 import {
   assistantChatAction,
+  clearAssistantHistoryAction,
+  saveAssistantHistoryAction,
   type ChatTurn,
 } from "@/app/dashboard/assistant/actions";
+import {
+  AssistantRevenueChart,
+  type RevenueChartPoint,
+} from "@/components/dashboard/assistant/AssistantRevenueChart";
 
 /**
  * Message shape. `kind` controls how the bubble renders:
- *   - text         → plain user / agent message
- *   - tool         → chip showing "ran X" (server-side tool execution)
- *   - loading      → typing/loading shimmer with the sparkle ring
+ *   - text          → plain user / agent message
+ *   - tool          → chip showing "ran X" (server-side tool execution)
+ *   - revenue_chart → inline chart from revenue.summary tool
+ *   - loading       → typing/loading shimmer with the sparkle ring
  */
 type Message =
   | { id: string; role: "user" | "assistant"; kind: "text"; body: string }
@@ -21,7 +28,112 @@ type Message =
       summary: string;
       mutated: boolean;
     }
+  | {
+      id: string;
+      role: "assistant";
+      kind: "revenue_chart";
+      data: RevenueChartPoint[];
+      growthPercent?: number;
+      total?: number;
+    }
   | { id: string; role: "assistant"; kind: "loading"; body?: string };
+
+function turnsToMessages(turns: ChatTurn[]): Message[] {
+  const out: Message[] = [];
+  let seq = 0;
+  for (const turn of turns) {
+    if (turn.role === "user") {
+      out.push({
+        id: `u-${seq++}`,
+        role: "user",
+        kind: "text",
+        body: turn.content,
+      });
+    } else if (turn.role === "assistant") {
+      out.push({
+        id: `a-${seq++}`,
+        role: "assistant",
+        kind: "text",
+        body: turn.content,
+      });
+    } else if (turn.role === "tool") {
+      out.push({
+        id: `t-${seq++}`,
+        role: "assistant",
+        kind: "tool",
+        summary: turn.summary,
+        mutated: turn.mutated,
+      });
+      if (turn.toolName === "revenue.summary") {
+        try {
+          const parsed = JSON.parse(turn.content) as {
+            chartData?: RevenueChartPoint[];
+            growthPercent?: number;
+            total?: number;
+          };
+          if (parsed.chartData?.length) {
+            out.push({
+              id: `r-${seq++}`,
+              role: "assistant",
+              kind: "revenue_chart",
+              data: parsed.chartData,
+              growthPercent: parsed.growthPercent,
+              total: parsed.total,
+            });
+          }
+        } catch {
+          /* ignore malformed tool payload */
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function turnsFromToolResults(turns: ChatTurn[]): Message[] {
+  const bubbles: Message[] = [];
+  let seq = 0;
+  for (const turn of turns) {
+    if (turn.role === "assistant") {
+      bubbles.push({
+        id: `a-${Date.now()}-${seq++}`,
+        role: "assistant",
+        kind: "text",
+        body: turn.content,
+      });
+    } else if (turn.role === "tool") {
+      bubbles.push({
+        id: `t-${Date.now()}-${seq++}`,
+        role: "assistant",
+        kind: "tool",
+        summary: turn.summary,
+        mutated: turn.mutated,
+      });
+      if (turn.toolName === "revenue.summary") {
+        try {
+          const parsed = JSON.parse(turn.content) as {
+            chartData?: RevenueChartPoint[];
+            growthPercent?: number;
+            total?: number;
+          };
+          if (parsed.chartData?.length) {
+            bubbles.push({
+              id: `r-${Date.now()}-${seq++}`,
+              role: "assistant",
+              kind: "revenue_chart",
+              data: parsed.chartData,
+              growthPercent: parsed.growthPercent,
+              total: parsed.total,
+            });
+          }
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+  return bubbles;
+}
 
 /** Quick-action pills along the empty state. Each `seed` is the user
  *  prompt that gets inserted into the chat when the chip is clicked. */
@@ -32,13 +144,17 @@ const QUICK_ACTIONS: { label: string; seed: string; icon: "calendar" | "mail" | 
   { label: "לוז יומי", seed: "סכם לי את הלוז של היום", icon: "calendar" },
 ];
 
-export function AssistantChat({ firstName }: { firstName: string }) {
-  const [messages, setMessages] = React.useState<Message[]>([]);
-  // Server-side conversation history — what gets re-sent to OpenAI on
-  // every turn so the model has full context (spec 16.6). Includes
-  // tool-call + tool-result turns the UI doesn't render but the model
-  // needs to see.
-  const [history, setHistory] = React.useState<ChatTurn[]>([]);
+export function AssistantChat({
+  firstName,
+  initialHistory = [],
+}: {
+  firstName: string;
+  initialHistory?: ChatTurn[];
+}) {
+  const [messages, setMessages] = React.useState<Message[]>(() =>
+    turnsToMessages(initialHistory),
+  );
+  const [history, setHistory] = React.useState<ChatTurn[]>(initialHistory);
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
@@ -78,46 +194,44 @@ export function AssistantChat({ firstName }: { firstName: string }) {
     // text reply.
     const res = await assistantChatAction(history, text);
 
-    // Convert returned turns into UI bubbles. Persist into the
-    // server-side history (including tool-call + tool-result turns)
-    // so the next request includes the full context.
-    setHistory((prev) => [
-      ...prev,
+    const nextHistory: ChatTurn[] = [
+      ...history,
       { role: "user", content: text },
       ...res.newTurns,
-    ]);
+    ];
+    setHistory(nextHistory);
+    void saveAssistantHistoryAction(nextHistory);
+
     setMessages((p) => {
       const next = p.filter((m) => m.id !== loadingId);
-      const bubbles: Message[] = [];
-      for (const turn of res.newTurns) {
-        if (turn.role === "assistant") {
-          bubbles.push({
-            id: `a-${Date.now()}-${bubbles.length}`,
-            role: "assistant",
-            kind: "text",
-            body: turn.content,
-          });
-        } else if (turn.role === "tool") {
-          bubbles.push({
-            id: `t-${Date.now()}-${bubbles.length}`,
-            role: "assistant",
-            kind: "tool",
-            summary: turn.summary,
-            mutated: turn.mutated,
-          });
-        }
-        // assistant_tool_calls turns don't get their own bubble —
-        // the user sees the tool-result chips instead.
-      }
-      return [...next, ...bubbles];
+      return [...next, ...turnsFromToolResults(res.newTurns)];
     });
     setSending(false);
+  };
+
+  const clearChat = async () => {
+    if (sending) return;
+    await clearAssistantHistoryAction();
+    setHistory([]);
+    setMessages([]);
+    setInput("");
   };
 
   const empty = messages.length === 0;
 
   return (
     <section className="flex min-w-0 flex-1 flex-col gap-4">
+      {!empty && (
+        <div className="flex justify-end px-1">
+          <button
+            type="button"
+            onClick={() => void clearChat()}
+            className="text-[12px] font-semibold text-[var(--color-fg-muted)] hover:text-[#FF2056] hover:underline"
+          >
+            נקה שיחה
+          </button>
+        </div>
+      )}
       <div
         ref={scrollRef}
         className="scrollbar-modern flex min-h-0 flex-1 flex-col items-stretch overflow-y-auto rounded-3xl bg-white"
@@ -251,6 +365,23 @@ function MessageBubble({ msg }: { msg: Message }) {
           <ToolChipIcon mutated={msg.mutated} />
           <span>{msg.summary}</span>
         </div>
+      </div>
+    );
+  }
+  if (msg.kind === "revenue_chart") {
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <div className="flex items-center justify-start gap-3">
+          <SparkleRing />
+          <span className="text-[12px] font-semibold text-[var(--color-fg-muted)]">
+            תרשים הכנסות
+          </span>
+        </div>
+        <AssistantRevenueChart
+          data={msg.data}
+          growthPercent={msg.growthPercent}
+          total={msg.total}
+        />
       </div>
     );
   }
