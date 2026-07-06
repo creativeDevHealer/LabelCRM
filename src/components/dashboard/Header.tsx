@@ -3,14 +3,8 @@
 /* eslint-disable @next/next/no-img-element */
 import * as React from "react";
 import Link from "next/link";
-import {
-  CalendarIcon,
-  CheckIcon,
-  CheckSquareIcon,
-  SearchIcon,
-  UsersIcon,
-  XIcon,
-} from "@/components/icons";
+import { XIcon } from "@/components/icons";
+import { GlobalSearch } from "@/components/dashboard/GlobalSearch";
 import { NotificationCenter } from "@/components/dashboard/NotificationCenter";
 import {
   countUnreadNotificationsAction,
@@ -33,16 +27,6 @@ export function Header({
   avatarUrl,
   currentTeamName = "",
 }: HeaderProps) {
-  // ⌘ on macOS, Ctrl on everything else. Rendered client-side so it stays in
-  // sync with the user's device.
-  const [shortcutKey, setShortcutKey] = React.useState("⌘");
-  React.useEffect(() => {
-    const isMac =
-      typeof navigator !== "undefined" &&
-      /Mac|iPod|iPhone|iPad/.test(navigator.platform);
-    setShortcutKey(isMac ? "⌘" : "Ctrl");
-  }, []);
-
   return (
     // Same reasoning as the Sidebar's `translate="no"`: keep the nav
     // chrome out of browser auto-translation so the search placeholder,
@@ -53,22 +37,10 @@ export function Header({
       className="relative flex h-[80px] shrink-0 items-center justify-end gap-5 border-b border-[var(--color-border-soft)] bg-white px-6 lg:px-8"
     >
       {/* Search bar — absolutely centered in the header so it stays in the
-          middle regardless of how much room the profile cluster takes. */}
-      <label className="absolute left-1/2 top-1/2 flex h-11 w-full max-w-[520px] -translate-x-1/2 -translate-y-1/2 items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4">
-        <SearchIcon
-          size={18}
-          className="shrink-0 text-[var(--color-fg-muted)]"
-        />
-        <input
-          type="search"
-          placeholder="חיפוש מהיר בדשבורד..."
-          className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-muted)]"
-        />
-        <div className="flex shrink-0 items-center gap-1">
-          <Kbd>{shortcutKey}</Kbd>
-          <Kbd>K</Kbd>
-        </div>
-      </label>
+          middle regardless of how much room the profile cluster takes.
+          Live cross-entity command palette (contacts / pipeline / tasks /
+          documents) with ⌘K focus and keyboard navigation. */}
+      <GlobalSearch />
 
       {/* Team switcher chip — sits between the search bar and the
           notification cluster on the RTL end. Lists every team the
@@ -447,10 +419,3 @@ function Avatar({ src, name }: { src: string | null; name: string }) {
   );
 }
 
-function Kbd({ children }: { children: React.ReactNode }) {
-  return (
-    <kbd className="grid h-6 min-w-[24px] place-items-center rounded-md border border-[var(--color-border-soft)] bg-white px-1 text-[11px] font-medium text-[var(--color-fg-muted)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]">
-      {children}
-    </kbd>
-  );
-}

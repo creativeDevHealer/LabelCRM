@@ -52,3 +52,70 @@ export function clearOnboardingDraft(userId: string): void {
     // ignore
   }
 }
+
+/* -------------------------------------------------------------------------
+ * Migration → processing handoff.
+ *
+ * The final onboarding step hands the resolved payload to the /processing
+ * screen, which runs the actual import work and shows the spinner while it
+ * genuinely runs (instead of a fixed fake delay). We use sessionStorage —
+ * it survives the client-side navigation but is scoped to the tab and
+ * cleared on close, and it comfortably holds the parsed-contacts array.
+ * ---------------------------------------------------------------------- */
+
+const PENDING_KEY = "label:onboarding:pending";
+const ERROR_KEY = "label:onboarding:error";
+
+/** Serializable handoff — `payload` is the OnboardingPayload for the
+ *  server action; `userId` lets the processing screen clear the draft on
+ *  success. Typed loosely so this module stays free of server imports. */
+export type PendingOnboarding<TPayload = unknown> = {
+  payload: TPayload;
+  userId: string;
+};
+
+export function writePendingOnboarding(data: PendingOnboarding): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(data));
+  } catch {
+    // Quota / permission — the processing screen falls back to skipping.
+  }
+}
+
+/** Read the pending handoff AND remove it in one shot, so a duplicate
+ *  effect run (e.g. React StrictMode's double-mount in dev) can't kick
+ *  off the import a second time. */
+export function takePendingOnboarding<
+  TPayload = unknown,
+>(): PendingOnboarding<TPayload> | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    window.sessionStorage.removeItem(PENDING_KEY);
+    return JSON.parse(raw) as PendingOnboarding<TPayload>;
+  } catch {
+    return null;
+  }
+}
+
+export function setOnboardingError(message: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(ERROR_KEY, message);
+  } catch {
+    // ignore
+  }
+}
+
+export function takeOnboardingError(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const msg = window.sessionStorage.getItem(ERROR_KEY);
+    if (msg) window.sessionStorage.removeItem(ERROR_KEY);
+    return msg;
+  } catch {
+    return null;
+  }
+}

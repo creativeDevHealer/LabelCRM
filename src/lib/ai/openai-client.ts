@@ -12,6 +12,15 @@ import OpenAI from "openai";
 
 let cached: OpenAI | null = null;
 
+/**
+ * True when a server-side OpenAI key is present. Callers that can
+ * degrade gracefully (dashboard insights, voice transcription) check
+ * this instead of catching the throw from `getOpenAI()`.
+ */
+export function isOpenAiConfigured(): boolean {
+  return !!process.env.OPENAI_API_KEY?.trim();
+}
+
 export function getOpenAI(): OpenAI {
   if (cached) return cached;
   const apiKey = process.env.OPENAI_API_KEY;

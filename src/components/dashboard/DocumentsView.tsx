@@ -217,6 +217,22 @@ export function DocumentsView({
     url.searchParams.delete("contactId");
     window.history.replaceState({}, "", url.toString());
   }, []);
+  // Deep-link from global search / notifications: `?openDoc=<id>` opens the
+  // matching document drawer, then strips the param so a refresh won't
+  // re-open it.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("openDoc");
+    if (!targetId) return;
+    const found = documents.find((d) => d.id === targetId);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (found) setOpenDoc(found);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("openDoc");
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Ids pending deletion via the styled confirm dialog. Null when no
   // confirmation is open; a non-empty array while the user is deciding.
   const [pendingDeleteIds, setPendingDeleteIds] = React.useState<

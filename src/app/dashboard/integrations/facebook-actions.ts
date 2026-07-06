@@ -4,10 +4,22 @@ import { revalidatePath } from "next/cache";
 import {
   disconnectFacebook,
   getFacebookConfig,
+  getLeadgenWebhookStatus,
+  refreshFacebookTokenIfNeeded,
+  registerLeadgenWebhook,
   subscribePageToLeadgen,
   unsubscribePageFromLeadgen,
+  type LeadgenWebhookStatus,
 } from "@/lib/facebook/client";
 import { createClient } from "@/lib/supabase/server";
+
+/** The public URL Meta must POST leadgen notifications to. Derived from
+ *  NEXT_PUBLIC_SITE_URL so it matches the OAuth redirect origin. */
+function leadgenCallbackUrl(): string | null {
+  const base = process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "");
+  if (!base) return null;
+  return `${base}/api/webhooks/facebook/leadgen`;
+}
 
 export type FacebookPageStatus = {
   pageId: string;
@@ -17,24 +29,49 @@ export type FacebookPageStatus = {
 };
 
 /** UI helper — returns the connection status + connected account name +
- *  the list of pages the user has authorized (with their subscribe state). */
+ *  the list of pages the user has authorized (with their subscribe state).
+ *
+ *  Side effect: opportunistically renews the long-lived token when it's
+ *  close to expiry (`refreshFacebookTokenIfNeeded`), and reports `expired`
+ *  / `expiresSoon` so the UI can prompt a reconnect before leads stop
+ *  flowing. */
 export async function getFacebookStatusAction(): Promise<{
   connected: boolean;
   userName?: string;
   expiresAt?: string;
+  expired: boolean;
+  expiresSoon: boolean;
   pages: FacebookPageStatus[];
 }> {
+  const refresh = await refreshFacebookTokenIfNeeded().catch(() => ({
+    refreshed: false,
+    expired: false,
+  }));
+
   const cfg = await getFacebookConfig();
-  if (!cfg) return { connected: false, pages: [] };
+  if (!cfg) {
+    return { connected: false, expired: false, expiresSoon: false, pages: [] };
+  }
   const supabase = await createClient();
   const { data } = await supabase
     .from("facebook_pages")
     .select("page_id, page_name, is_subscribed, last_error")
     .order("page_name", { ascending: true });
+
+  const expiresMs = Date.parse(cfg.expires_at);
+  const now = Date.now();
+  const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
+  const expired =
+    refresh.expired || (!Number.isNaN(expiresMs) && expiresMs <= now);
+  const expiresSoon =
+    !expired && !Number.isNaN(expiresMs) && expiresMs - now <= SEVEN_DAYS;
+
   return {
     connected: true,
     userName: cfg.user_name,
     expiresAt: cfg.expires_at,
+    expired,
+    expiresSoon,
     pages: (data ?? []).map((p) => ({
       pageId: p.page_id as string,
       pageName: p.page_name as string,
@@ -42,6 +79,46 @@ export async function getFacebookStatusAction(): Promise<{
       lastError: (p.last_error as string | null) ?? null,
     })),
   };
+}
+
+/** Report whether the app-level `page`/`leadgen` webhook is registered
+ *  with Meta, plus the callback URL the UI should show. This is the
+ *  Meta-side plumbing that must exist for leads to actually arrive. */
+export async function getFacebookWebhookStatusAction(): Promise<{
+  status: LeadgenWebhookStatus;
+  callbackUrl: string | null;
+}> {
+  const status = await getLeadgenWebhookStatus().catch(() => ({
+    configured: false,
+    fields: [] as string[],
+    leadgenActive: false,
+    envReady: false,
+  }));
+  return { status, callbackUrl: leadgenCallbackUrl() };
+}
+
+/** Register the app-level leadgen webhook with Meta automatically, so the
+ *  admin doesn't have to configure it by hand in the App Dashboard. */
+export async function configureFacebookWebhookAction(): Promise<{
+  ok?: true;
+  error?: string;
+  status?: LeadgenWebhookStatus;
+}> {
+  const callbackUrl = leadgenCallbackUrl();
+  if (!callbackUrl) {
+    return {
+      error:
+        "חסר NEXT_PUBLIC_SITE_URL — לא ניתן לקבוע את כתובת ה-Webhook הציבורית.",
+    };
+  }
+  try {
+    await registerLeadgenWebhook({ callbackUrl });
+    const status = await getLeadgenWebhookStatus();
+    revalidatePath("/dashboard/integrations");
+    return { ok: true, status };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "unknown" };
+  }
 }
 
 export async function disconnectFacebookAction(): Promise<{

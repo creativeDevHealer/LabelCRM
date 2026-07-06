@@ -147,22 +147,20 @@ export type TeamMember = {
    *  the user is active; set when the status transitions to inactive
    *  or the row is archived. */
   removedAt: string | null;
-  /** Spec 11.3 — whether the email has been verified. Stored on the
-   *  user row so the management grid can show a chip without an
-   *  extra round-trip.
+  /** Spec 11.3 — legacy "email verified" flag stored on the row.
    *
-   *  ⚠️ TODO(client-confirmation) — the SEMANTICS of "verified" are
-   *  not yet pinned down for the team-member model. The admin can't
-   *  see the team member's inbox, so the meaning depends on whether
-   *  team members log in themselves (auto-verify via Supabase auth)
-   *  or are pure reference records (admin-manual toggle). See the
-   *  full discussion in `app/dashboard/users/actions.ts` →
-   *  `resendVerificationEmailAction` header comment. */
+   *  RESOLVED (Phase 1): the management grid no longer surfaces this
+   *  field directly. The "status" chip is driven entirely by
+   *  `invitationAccepted` (see below) — i.e. "verified" for a team
+   *  member means "accepted the invitation to this workspace", which
+   *  is the only signal the admin can actually observe (they can't
+   *  see the member's inbox). This boolean is kept for backwards
+   *  compatibility with older rows / imports but is not authoritative
+   *  for the UI. */
   emailVerified: boolean;
-  /** Timestamp of the last verification email sent — drives the
-   *  "Resend Verification" rate limit on the client. (See the
-   *  `emailVerified` note above — this field's meaning shifts if we
-   *  switch to the manual-toggle interpretation.) */
+  /** Timestamp of the last invitation/verification email sent — drives
+   *  the "Resend Invitation" 60-second cooldown on the client. Stamped
+   *  by `resendVerificationEmailAction`. */
   verificationSentAt: string | null;
   /** Derived (NOT stored on team_members) — true when the team
    *  member has either accepted an invitation to this workspace OR

@@ -27,6 +27,14 @@ const isOnboardingRoute = (pathname: string) =>
  * server and browser.
  */
 export async function updateSession(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+
+  // Webhooks authenticate via HMAC / verify token — skip Supabase session
+  // work so Meta's verification GET gets a fast plain-text response.
+  if (pathname.startsWith("/api/webhooks")) {
+    return NextResponse.next({ request });
+  }
+
   let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
@@ -73,8 +81,6 @@ export async function updateSession(request: NextRequest) {
   const userMetadata = claims?.user_metadata as
     | { onboarding_completed?: boolean }
     | undefined;
-
-  const { pathname } = request.nextUrl;
 
   // Unauthenticated request to a protected page → bounce to /login.
   if (!userId && !isPublic(pathname) && pathname !== "/") {

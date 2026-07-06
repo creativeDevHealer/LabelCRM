@@ -44,6 +44,12 @@ type EventRow = {
   source?: string | null;
   source_calendar_id?: string | null;
   is_task?: boolean | null;
+  // Added by the 20260703120000 migration. Older DBs without it return
+  // undefined; rowToEvent defaults to null.
+  meet_link?: string | null;
+  // Added by the 20260703130000 migration. jsonb string[]; older DBs
+  // return undefined and rowToEvent defaults to [].
+  participants?: string[] | null;
   created_at: string;
 };
 
@@ -77,13 +83,36 @@ const EVENT_SELECT_BASE =
   "id, calendar_id, title, description, location, starts_at, ends_at, all_day, reminder_minutes, linked_entity, recurrence, availability, created_at";
 const EVENT_SELECT_WITH_91 = `${EVENT_SELECT_BASE}, external_id, source`;
 const EVENT_SELECT_FULL = `${EVENT_SELECT_WITH_91}, source_calendar_id, is_task`;
+// Newest columns. Independent flags so a DB missing only one of these
+// keeps every other spec-9.1 column intact.
+const EVENT_SELECT_WITH_MEET = `${EVENT_SELECT_FULL}, meet_link`; // 20260703120000
+const EVENT_SELECT_WITH_PARTICIPANTS = `${EVENT_SELECT_WITH_MEET}, participants`; // 20260703130000
 let eventSelectHasSpec91 = true;
 let eventSelectHasSourceCalendar = true;
+let eventSelectHasMeetLink = true;
+let eventSelectHasParticipants = true;
 const EVENT_SELECT = () => {
-  if (eventSelectHasSourceCalendar) return EVENT_SELECT_FULL;
+  if (eventSelectHasSourceCalendar) {
+    if (!eventSelectHasMeetLink) return EVENT_SELECT_FULL;
+    return eventSelectHasParticipants
+      ? EVENT_SELECT_WITH_PARTICIPANTS
+      : EVENT_SELECT_WITH_MEET;
+  }
   if (eventSelectHasSpec91) return EVENT_SELECT_WITH_91;
   return EVENT_SELECT_BASE;
 };
+function isMissingMeetLinkError(
+  err: { message?: string } | null,
+): boolean {
+  if (!err?.message) return false;
+  return /column\s+"?meet_link"?\s+does not exist/i.test(err.message);
+}
+function isMissingParticipantsError(
+  err: { message?: string } | null,
+): boolean {
+  if (!err?.message) return false;
+  return /column\s+"?participants"?\s+does not exist/i.test(err.message);
+}
 function isMissingSourceCalendarError(
   err: { message?: string } | null,
 ): boolean {
@@ -149,6 +178,10 @@ function rowToEvent(r: EventRow): CalendarEvent {
     source: r.source === "google" ? "google" : "local",
     sourceCalendarId: r.source_calendar_id ?? null,
     isTask: r.is_task === true,
+    meetLink: r.meet_link ?? null,
+    participants: Array.isArray(r.participants)
+      ? r.participants.filter((p): p is string => typeof p === "string")
+      : [],
     createdAt: r.created_at,
   };
 }
@@ -297,6 +330,24 @@ export async function listCalendarEvents(): Promise<CalendarEvent[]> {
     .order("starts_at", { ascending: true });
   if (
     res.error &&
+    eventSelectHasParticipants &&
+    isMissingParticipantsError(res.error)
+  ) {
+    eventSelectHasParticipants = false;
+    res = await supabase
+      .from("calendar_events")
+      .select(EVENT_SELECT())
+      .order("starts_at", { ascending: true });
+  }
+  if (res.error && eventSelectHasMeetLink && isMissingMeetLinkError(res.error)) {
+    eventSelectHasMeetLink = false;
+    res = await supabase
+      .from("calendar_events")
+      .select(EVENT_SELECT())
+      .order("starts_at", { ascending: true });
+  }
+  if (
+    res.error &&
     eventSelectHasSourceCalendar &&
     isMissingSourceCalendarError(res.error)
   ) {
@@ -382,11 +433,42 @@ export async function createCalendarEvent(
     insertRow.source_calendar_id = input.sourceCalendarId ?? null;
     insertRow.is_task = input.isTask === true;
   }
+  if (eventSelectHasMeetLink) {
+    insertRow.meet_link = input.meetLink ?? null;
+  }
+  if (eventSelectHasParticipants) {
+    insertRow.participants = input.participants ?? [];
+  }
   let res = await supabase
     .from("calendar_events")
     .insert(insertRow)
     .select(EVENT_SELECT())
     .single();
+  // Tier -1 fallback — participants column missing (newest migration).
+  if (
+    res.error &&
+    eventSelectHasParticipants &&
+    isMissingParticipantsError(res.error)
+  ) {
+    eventSelectHasParticipants = false;
+    delete insertRow.participants;
+    res = (await supabase
+      .from("calendar_events")
+      .insert(insertRow)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
+  // Tier 0 fallback — meet_link column missing (newest migration). Drop
+  // only that column and retry with the rest of the payload intact.
+  if (res.error && eventSelectHasMeetLink && isMissingMeetLinkError(res.error)) {
+    eventSelectHasMeetLink = false;
+    delete insertRow.meet_link;
+    res = (await supabase
+      .from("calendar_events")
+      .insert(insertRow)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
   // Tier 1 fallback — source_calendar_id column missing. Drop ONLY
   // that column and retry. external_id + source stay in the payload
   // so the sync's dedup key is preserved.
@@ -482,6 +564,12 @@ export async function updateCalendarEvent(
   if (patch.source !== undefined && eventSelectHasSpec91) {
     row.source = patch.source;
   }
+  if (patch.meetLink !== undefined && eventSelectHasMeetLink) {
+    row.meet_link = patch.meetLink;
+  }
+  if (patch.participants !== undefined && eventSelectHasParticipants) {
+    row.participants = patch.participants;
+  }
   const supabase = await createClient();
   let res = await supabase
     .from("calendar_events")
@@ -489,6 +577,30 @@ export async function updateCalendarEvent(
     .eq("id", id)
     .select(EVENT_SELECT())
     .single();
+  if (
+    res.error &&
+    eventSelectHasParticipants &&
+    isMissingParticipantsError(res.error)
+  ) {
+    eventSelectHasParticipants = false;
+    delete row.participants;
+    res = (await supabase
+      .from("calendar_events")
+      .update(row)
+      .eq("id", id)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
+  if (res.error && eventSelectHasMeetLink && isMissingMeetLinkError(res.error)) {
+    eventSelectHasMeetLink = false;
+    delete row.meet_link;
+    res = (await supabase
+      .from("calendar_events")
+      .update(row)
+      .eq("id", id)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
   if (
     res.error &&
     eventSelectHasSpec91 &&

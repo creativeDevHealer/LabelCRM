@@ -1,9 +1,12 @@
 import * as React from "react";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Header } from "@/components/dashboard/Header";
+import { BillingGuard } from "@/components/dashboard/BillingGuard";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getCurrentTeam } from "@/lib/db/teams";
+import { getCurrentSubscription } from "@/lib/db/billing";
+import { isTranzilaConfigured } from "@/lib/tranzila/client";
 
 export default async function DashboardLayout({
   children,
@@ -19,6 +22,13 @@ export default async function DashboardLayout({
   const email = (data?.claims?.email as string | undefined) ?? "";
   const profile = await getCurrentProfile();
   const currentTeam = await getCurrentTeam();
+
+  // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
+  // when Tranzila is configured — otherwise there's no way to pay, so we
+  // never gate. This prevents a config-less deploy from locking everyone out.
+  const enforceBilling =
+    process.env.BILLING_ENFORCE === "true" && isTranzilaConfigured();
+  const subscription = enforceBilling ? await getCurrentSubscription() : null;
 
   // Name fallback chain: profiles.full_name (set during onboarding) →
   // OAuth metadata (Google etc. store the display name here) → email.
@@ -61,6 +71,7 @@ export default async function DashboardLayout({
           avatarUrl={profile?.avatar_url || null}
           currentTeamName={currentTeam?.name ?? ""}
         />
+        <BillingGuard subscription={subscription} enforced={enforceBilling} />
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
           {children}
         </main>

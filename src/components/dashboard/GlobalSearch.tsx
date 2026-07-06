@@ -1,0 +1,273 @@
+"use client";
+
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import { SearchIcon } from "@/components/icons";
+import { globalSearchAction } from "@/app/dashboard/search/actions";
+import type {
+  SearchResult,
+  SearchResults,
+  SearchResultType,
+} from "@/lib/db/search";
+
+const GROUP_ORDER: { key: keyof Omit<SearchResults, "total">; label: string }[] =
+  [
+    { key: "contacts", label: "אנשי קשר" },
+    { key: "pipeline", label: "פייפליין" },
+    { key: "tasks", label: "משימות" },
+    { key: "documents", label: "מסמכים" },
+  ];
+
+/**
+ * Header command palette. Live cross-entity search (contacts / pipeline /
+ * tasks / documents) with debounced queries, keyboard navigation, and
+ * ⌘K / Ctrl+K to focus. Selecting a result deep-links into the relevant
+ * section (each view opens the matching record via its `?open…=<id>` param).
+ */
+export function GlobalSearch() {
+  const router = useRouter();
+  const [shortcutKey, setShortcutKey] = React.useState("⌘");
+  const [query, setQuery] = React.useState("");
+  const [results, setResults] = React.useState<SearchResults | null>(null);
+  const [loading, setLoading] = React.useState(false);
+  const [open, setOpen] = React.useState(false);
+  const [activeIndex, setActiveIndex] = React.useState(0);
+
+  const inputRef = React.useRef<HTMLInputElement>(null);
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
+  const reqId = React.useRef(0);
+
+  React.useEffect(() => {
+    const isMac =
+      typeof navigator !== "undefined" &&
+      /Mac|iPod|iPhone|iPad/.test(navigator.platform);
+    setShortcutKey(isMac ? "⌘" : "Ctrl");
+  }, []);
+
+  // Flattened result list for keyboard navigation (matches render order).
+  const flat = React.useMemo<SearchResult[]>(() => {
+    if (!results) return [];
+    return GROUP_ORDER.flatMap((g) => results[g.key]);
+  }, [results]);
+
+  // ⌘K / Ctrl+K focuses the search from anywhere.
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        inputRef.current?.focus();
+        setOpen(true);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Close on outside click.
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointer);
+    return () => document.removeEventListener("mousedown", onPointer);
+  }, [open]);
+
+  // Debounced search.
+  React.useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults(null);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    const id = ++reqId.current;
+    const handle = setTimeout(async () => {
+      const res = await globalSearchAction(q);
+      // Ignore out-of-order responses.
+      if (id !== reqId.current) return;
+      setResults(res);
+      setActiveIndex(0);
+      setLoading(false);
+    }, 250);
+    return () => clearTimeout(handle);
+  }, [query]);
+
+  const go = (result: SearchResult) => {
+    setOpen(false);
+    setQuery("");
+    setResults(null);
+    router.push(result.href);
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") {
+      setOpen(false);
+      inputRef.current?.blur();
+      return;
+    }
+    if (!flat.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIndex((i) => (i + 1) % flat.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIndex((i) => (i - 1 + flat.length) % flat.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const target = flat[activeIndex];
+      if (target) go(target);
+    }
+  };
+
+  const showDropdown = open && query.trim().length >= 2;
+
+  return (
+    <div
+      ref={wrapperRef}
+      className="absolute left-1/2 top-1/2 w-full max-w-[520px] -translate-x-1/2 -translate-y-1/2"
+    >
+      <label className="flex h-11 w-full items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4">
+        <SearchIcon
+          size={18}
+          className="shrink-0 text-[var(--color-fg-muted)]"
+        />
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onFocus={() => setOpen(true)}
+          onKeyDown={onKeyDown}
+          placeholder="חיפוש מהיר בדשבורד..."
+          className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-muted)]"
+        />
+        <div className="flex shrink-0 items-center gap-1">
+          <Kbd>{shortcutKey}</Kbd>
+          <Kbd>K</Kbd>
+        </div>
+      </label>
+
+      {showDropdown && (
+        <div
+          role="listbox"
+          className="absolute inset-x-0 top-full z-50 mt-2 max-h-[70vh] overflow-y-auto rounded-2xl bg-white p-2 shadow-[0_16px_48px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+        >
+          {loading && !results && (
+            <div className="px-3 py-6 text-center text-[13px] text-[var(--color-fg-muted)]">
+              מחפש...
+            </div>
+          )}
+
+          {results && results.total === 0 && !loading && (
+            <div className="px-3 py-6 text-center text-[13px] text-[var(--color-fg-muted)]">
+              לא נמצאו תוצאות עבור &ldquo;{query.trim()}&rdquo;
+            </div>
+          )}
+
+          {results &&
+            GROUP_ORDER.map((group) => {
+              const rows = results[group.key];
+              if (rows.length === 0) return null;
+              return (
+                <div key={group.key} className="mb-1 last:mb-0">
+                  <div className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-fg-muted)]">
+                    {group.label}
+                  </div>
+                  {rows.map((row) => {
+                    const idx = flat.indexOf(row);
+                    const active = idx === activeIndex;
+                    return (
+                      <button
+                        key={`${row.type}-${row.id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => go(row)}
+                        className={[
+                          "flex w-full items-center gap-3 rounded-xl px-3 py-2 text-right transition-colors",
+                          active
+                            ? "bg-[var(--color-bg-soft)]"
+                            : "hover:bg-[var(--color-bg-soft)]",
+                        ].join(" ")}
+                      >
+                        <ResultIcon type={row.type} />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[14px] font-medium text-[var(--color-fg)]">
+                            {row.title}
+                          </span>
+                          <span className="truncate text-[12px] text-[var(--color-fg-muted)]">
+                            {row.subtitle}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ResultIcon({ type }: { type: SearchResultType }) {
+  const paths: Record<SearchResultType, React.ReactNode> = {
+    contact: (
+      <>
+        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+        <circle cx="12" cy="7" r="4" />
+      </>
+    ),
+    task: (
+      <>
+        <path d="M9 11l3 3L22 4" />
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+      </>
+    ),
+    pipeline: (
+      <>
+        <line x1="6" y1="3" x2="6" y2="15" />
+        <circle cx="18" cy="6" r="3" />
+        <circle cx="6" cy="18" r="3" />
+        <path d="M18 9a9 9 0 0 1-9 9" />
+      </>
+    ),
+    document: (
+      <>
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+        <path d="M14 2v6h6" />
+      </>
+    ),
+  };
+  return (
+    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]">
+      <svg
+        width="18"
+        height="18"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        {paths[type]}
+      </svg>
+    </span>
+  );
+}
+
+function Kbd({ children }: { children: React.ReactNode }) {
+  return (
+    <kbd className="grid h-6 min-w-[24px] place-items-center rounded-md border border-[var(--color-border-soft)] bg-white px-1 text-[11px] font-medium text-[var(--color-fg-muted)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]">
+      {children}
+    </kbd>
+  );
+}

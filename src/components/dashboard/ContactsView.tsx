@@ -55,6 +55,7 @@ import type { Task } from "@/lib/db/task-types";
 import { buildMentionOptions } from "@/lib/task-mentions";
 import {
   createContactAction,
+  importContactsAction,
   updateContactAction,
   deleteContactsAction,
   setContactsStatusAction,
@@ -2054,6 +2055,19 @@ export function ContactsView({
           getCellValue={valueOf}
           fileName="contacts.csv"
           subtitle="ייבוא או ייצוא של רשימת אנשי הקשר"
+          importHelpText="גרור קובץ CSV / Excel של אנשי הקשר לכאן"
+          onImport={async (rows) => {
+            const res = await importContactsAction(
+              rows,
+              customFields.map((f) => ({ id: f.id })),
+            );
+            if (!res.error && res.created > 0) {
+              // Bulk insert bypasses the optimistic local state — reload so
+              // the grid reflects the freshly imported rows.
+              setTimeout(() => window.location.reload(), 900);
+            }
+            return res;
+          }}
           onClose={() => setExcelOpen(false)}
         />
       )}

@@ -140,6 +140,45 @@ export async function createContact(
   return { data: rowToContact(data as ContactRow) };
 }
 
+/**
+ * Bulk-insert contacts in a single round-trip (used by the Excel import
+ * dialog and the onboarding migration step). Returns how many rows were
+ * created; on a DB error it reports the error but still returns the count
+ * of any rows written before the failure (Supabase inserts are atomic per
+ * call, so on error `created` is 0).
+ */
+export async function createContacts(
+  inputs: ContactInput[],
+): Promise<{ created: number; error?: string }> {
+  if (inputs.length === 0) return { created: 0 };
+  const userId = await getUserId();
+  if (!userId) return { created: 0, error: "לא מחובר" };
+
+  const supabase = await createClient();
+  const rows = inputs.map((input) => ({
+    user_id: userId,
+    full_name: input.fullName,
+    company: input.company,
+    type: input.type,
+    email: input.email,
+    phone: input.phone,
+    status: input.status ?? "חדש",
+    linked_processes: input.linkedProcesses ?? "-",
+    has_whatsapp: input.hasWhatsapp ?? false,
+    birthday: input.birthday ?? null,
+    custom_fields: input.customFields ?? {},
+    extended_info: input.extendedInfo ?? EMPTY_EXTENDED,
+    utm: input.utm ?? EMPTY_UTM,
+  }));
+
+  const { data, error } = await supabase
+    .from("contacts")
+    .insert(rows)
+    .select("id");
+  if (error) return { created: 0, error: error.message };
+  return { created: data?.length ?? 0 };
+}
+
 export async function updateContact(
   id: string,
   patch: Partial<ContactInput>,

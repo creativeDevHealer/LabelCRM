@@ -17,6 +17,7 @@ import { cookies } from "next/headers";
 import {
   exchangeCodeForLongLivedToken,
   getFacebookUserProfile,
+  getGrantedScopes,
   listUserPages,
   saveFacebookConfig,
 } from "@/lib/facebook/client";
@@ -65,13 +66,15 @@ export async function GET(req: Request) {
     // 2. Fetch the FB user profile so we can show "מחובר ל-{name}".
     const profile = await getFacebookUserProfile(tokens.access_token);
 
-    // 3. Save the user_integrations config row.
+    // 3. Save the user_integrations config row, persisting the scopes
+    //    the user actually granted (they may decline some).
+    const scopes = await getGrantedScopes(tokens.access_token).catch(() => []);
     await saveFacebookConfig({
       user_access_token: tokens.access_token,
       user_id: profile.id,
       user_name: profile.name,
       expires_at: tokens.expires_at,
-      scopes: [],
+      scopes,
     });
 
     // 4. Fetch the user's pages and upsert them into facebook_pages.

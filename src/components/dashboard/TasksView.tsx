@@ -40,6 +40,7 @@ import type {
 } from "@/lib/db/task-types";
 import {
   createTaskAction,
+  importTasksAction,
   updateTaskAction,
   deleteTasksAction,
   setTasksStatusAction,
@@ -2032,6 +2033,17 @@ export function TasksView({
           getCellValue={taskValueOf}
           fileName="tasks.csv"
           subtitle="ייבוא או ייצוא של רשימת המשימות"
+          importHelpText="גרור קובץ CSV / Excel של המשימות לכאן"
+          onImport={async (rows) => {
+            const res = await importTasksAction(
+              rows,
+              customFields.map((f) => ({ id: f.id })),
+            );
+            if (!res.error && res.created > 0) {
+              setTimeout(() => window.location.reload(), 900);
+            }
+            return res;
+          }}
           onClose={() => setExcelOpen(false)}
         />
       )}

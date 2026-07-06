@@ -1,0 +1,228 @@
+"use server";
+
+/**
+ * Tranzila billing server actions (called from client components).
+ *
+ * Auth is via the Supabase session cookie (same-origin). Checkout sessions
+ * are written with the service-role admin client so we don't need an insert
+ * RLS policy; the webhook + cron mutate subscriptions the same way.
+ */
+
+import { revalidatePath } from "next/cache";
+
+import { createClient } from "@/lib/supabase/server";
+import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import {
+  buildTranzilaCheckout,
+  buildTranzilaNotifyUrl,
+  isTranzilaConfigured,
+  type TranzilaCheckoutTarget,
+} from "@/lib/tranzila/client";
+import {
+  isCadence,
+  isPaidPlan,
+  resolveChargeAmount,
+  resolveCheckoutMode,
+  resolveSiteUrl,
+  type Cadence,
+  type CheckoutMode,
+  type PaidPlanId,
+} from "@/lib/tranzila/config";
+import {
+  getCurrentSubscription,
+  listBillingInvoices,
+  type BillingInvoice,
+  type BillingSubscription,
+} from "@/lib/db/billing";
+
+export type BillingOverview = {
+  subscription: BillingSubscription | null;
+  invoices: BillingInvoice[];
+  tranzilaConfigured: boolean;
+};
+
+export async function getBillingOverviewAction(): Promise<BillingOverview> {
+  const [subscription, invoices] = await Promise.all([
+    getCurrentSubscription(),
+    listBillingInvoices(),
+  ]);
+  return {
+    subscription,
+    invoices,
+    tranzilaConfigured: isTranzilaConfigured(),
+  };
+}
+
+export type CheckoutActionResult =
+  | {
+      ok: true;
+      sessionId: string;
+      iframeUrl: string;
+      formFields: Record<string, string>;
+      useIframeSrc: boolean;
+      checkoutTarget: TranzilaCheckoutTarget;
+      mode: CheckoutMode;
+      amount: number;
+      plan: PaidPlanId;
+      cadence: Cadence;
+    }
+  | { ok: false; error: string };
+
+async function currentUser(): Promise<{ id: string; email: string | null } | null> {
+  const supabase = await createClient();
+  const { data } = await supabase.auth.getUser();
+  if (!data.user) return null;
+  return { id: data.user.id, email: data.user.email ?? null };
+}
+
+export async function createTranzilaCheckoutAction(input: {
+  plan: PaidPlanId;
+  cadence: Cadence;
+  mode?: CheckoutMode;
+  redirectPath?: string;
+}): Promise<CheckoutActionResult> {
+  if (!isPaidPlan(input.plan) || !isCadence(input.cadence)) {
+    return { ok: false, error: "מסלול או מחזור חיוב לא נתמך." };
+  }
+  if (!isTranzilaConfigured()) {
+    return {
+      ok: false,
+      error: "מערכת התשלומים אינה מוגדרת (חסר TRANZILA_TERMINAL_NAME).",
+    };
+  }
+
+  const user = await currentUser();
+  if (!user) return { ok: false, error: "יש להתחבר לפני רכישת מנוי." };
+
+  const admin = tryCreateAdminClient();
+  if (!admin) {
+    return { ok: false, error: "שירות התשלומים אינו זמין כרגע." };
+  }
+
+  const mode = resolveCheckoutMode(input.mode);
+  const amount = resolveChargeAmount(input.plan, input.cadence);
+  const isTrial = mode === "trial";
+  const redirectPath = input.redirectPath ?? "/dashboard/settings";
+
+  const { data: session, error: insertErr } = await admin
+    .from("tranzila_checkout_sessions")
+    .insert({
+      user_id: user.id,
+      plan_id: input.plan,
+      cadence: input.cadence,
+      checkout_mode: mode,
+      status: "pending",
+      amount_total: isTrial ? 0 : amount,
+      currency: "ILS",
+    })
+    .select("id")
+    .single();
+
+  if (insertErr || !session) {
+    return {
+      ok: false,
+      error: insertErr?.message ?? "יצירת עסקת תשלום נכשלה.",
+    };
+  }
+
+  const sessionId = session.id as string;
+  const site = resolveSiteUrl();
+  const returnUrlBase = `${site}/api/billing/tranzila/return`;
+  const notifyUrl = buildTranzilaNotifyUrl(
+    `${site}/api/billing/tranzila/notify`,
+    sessionId,
+  );
+
+  try {
+    const checkout = buildTranzilaCheckout({
+      plan: input.plan,
+      cadence: input.cadence,
+      mode,
+      amount,
+      sessionId,
+      userEmail: user.email,
+      returnUrlBase,
+      redirectPath,
+      notifyUrl,
+    });
+
+    return {
+      ok: true,
+      sessionId,
+      iframeUrl: checkout.iframeUrl,
+      formFields: checkout.formFields,
+      useIframeSrc: checkout.useIframeSrc,
+      checkoutTarget: checkout.checkoutTarget,
+      mode,
+      amount: isTrial ? 0 : amount,
+      plan: input.plan,
+      cadence: input.cadence,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "בניית תשלום נכשלה.",
+    };
+  }
+}
+
+export type ReconcileActionResult = {
+  checkoutStatus: string;
+  subscription: BillingSubscription | null;
+};
+
+export async function reconcileTranzilaCheckoutAction(
+  sessionId: string,
+): Promise<ReconcileActionResult> {
+  const clean = sessionId.trim();
+  if (!/^[0-9a-f-]{36}$/i.test(clean)) {
+    return { checkoutStatus: "invalid", subscription: null };
+  }
+  const supabase = await createClient();
+  const { data: session } = await supabase
+    .from("tranzila_checkout_sessions")
+    .select("status")
+    .eq("id", clean)
+    .maybeSingle();
+
+  const subscription = await getCurrentSubscription();
+  revalidatePath("/dashboard/settings");
+  return {
+    checkoutStatus: (session?.status as string) ?? "pending",
+    subscription,
+  };
+}
+
+export async function cancelSubscriptionAction(): Promise<{
+  ok?: true;
+  error?: string;
+}> {
+  const user = await currentUser();
+  if (!user) return { error: "לא מחובר." };
+  const admin = tryCreateAdminClient();
+  if (!admin) return { error: "השירות אינו זמין כרגע." };
+  const { error } = await admin
+    .from("billing_subscriptions")
+    .update({ will_renew: false, sync_source: "manual" })
+    .eq("user_id", user.id);
+  if (error) return { error: error.message };
+  revalidatePath("/dashboard/settings");
+  return { ok: true };
+}
+
+export async function resumeSubscriptionAction(): Promise<{
+  ok?: true;
+  error?: string;
+}> {
+  const user = await currentUser();
+  if (!user) return { error: "לא מחובר." };
+  const admin = tryCreateAdminClient();
+  if (!admin) return { error: "השירות אינו זמין כרגע." };
+  const { error } = await admin
+    .from("billing_subscriptions")
+    .update({ will_renew: true, sync_source: "manual" })
+    .eq("user_id", user.id);
+  if (error) return { error: error.message };
+  revalidatePath("/dashboard/settings");
+  return { ok: true };
+}

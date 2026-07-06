@@ -25,7 +25,11 @@
  */
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
-import { fetchLeadData, type FacebookLead } from "@/lib/facebook/client";
+import {
+  fetchFormName,
+  fetchLeadData,
+  type FacebookLead,
+} from "@/lib/facebook/client";
 
 export async function processLeadgenChange(opts: {
   leadgenId: string;
@@ -144,6 +148,15 @@ async function processForWorkspace(
     .map((f) => `${f.name}: ${(f.values ?? []).join(", ")}`)
     .join("\n");
 
+  // Resolve the lead form's display name (best-effort) for the audit row.
+  const formId = lead.form_id ?? opts.formId ?? null;
+  const formName = formId
+    ? await fetchFormName({
+        formId,
+        pageAccessToken: opts.pageAccessToken,
+      })
+    : null;
+
   // 2d. Look up existing contact by phone OR email.
   let contactId: string | null = null;
   if (phone || email) {
@@ -169,7 +182,10 @@ async function processForWorkspace(
         user_id: opts.workspaceUserId,
         full_name: fullName,
         company: "",
-        type: "פרטי",
+        // Must be one of the values allowed by the contacts_type_check
+        // constraint ('ליד','לקוח','ספק','קולגה','צוות'). A FB lead-form
+        // submission is, by definition, a lead.
+        type: "ליד",
         email,
         phone,
         status: "פעיל",
@@ -258,8 +274,8 @@ async function processForWorkspace(
         workspace_user_id: opts.workspaceUserId,
         leadgen_id: opts.leadgenId,
         page_id: opts.pageId,
-        form_id: lead.form_id ?? opts.formId ?? null,
-        form_name: null,
+        form_id: formId,
+        form_name: formName,
         ad_id: lead.ad_id ?? opts.adId ?? null,
         campaign_id: lead.campaign_id ?? null,
         raw_payload: lead as unknown as Record<string, unknown>,

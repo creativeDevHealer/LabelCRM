@@ -102,6 +102,35 @@ export async function createTask(
   return { data: rowToTask(data as TaskRow) };
 }
 
+/** Bulk-insert tasks in a single round-trip (Excel import). */
+export async function createTasks(
+  inputs: TaskInput[],
+): Promise<{ created: number; error?: string }> {
+  if (inputs.length === 0) return { created: 0 };
+  const userId = await getUserId();
+  if (!userId) return { created: 0, error: "לא מחובר" };
+
+  const supabase = await createClient();
+  const rows = inputs.map((input) => ({
+    user_id: userId,
+    title: input.title,
+    description: input.description ?? "",
+    due_date: input.dueDate || null,
+    reminder_at: input.reminderAt || null,
+    status: input.status ?? "פתוח",
+    priority: input.priority ?? "בינונית",
+    assignee: input.assignee ?? "",
+    linked_entity: input.linkedEntity ?? "",
+    linked_contact_id: input.linkedContactId ?? null,
+    linked_entity_type: input.linkedEntityType ?? "",
+    custom_fields: input.customFields ?? {},
+  }));
+
+  const { data, error } = await supabase.from("tasks").insert(rows).select("id");
+  if (error) return { created: 0, error: error.message };
+  return { created: data?.length ?? 0 };
+}
+
 export async function updateTask(
   id: string,
   patch: Partial<TaskInput>,

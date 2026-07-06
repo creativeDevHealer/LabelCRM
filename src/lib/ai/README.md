@@ -10,7 +10,7 @@ This folder contains the OpenAI integration that powers `/dashboard/assistant`.
 | 16.2 CRM Operator (perform actions) | ✅ Tool registry exposes `tasks.create/update`, `pipelines.create_item/update_item`, `meetings.create`, `contacts.create_note`, `system.create_self_notification` |
 | 16.3 Confirmation before execution | ✅ Enforced via the system prompt: model is instructed to describe + confirm before any MUTATING tool call |
 | 16.4 Autonomous documentation | ✅ `contacts.create_note` lets the model add activity entries after actions |
-| 16.5 Voice input | ✅ Browser Web Speech API in `AssistantChat.tsx` → `VoiceMicButton` (Hebrew `he-IL`). Mic button shows red pulsing dot while listening. |
+| 16.5 Voice input | ✅ Two-tier in `AssistantChat.tsx` → `VoiceMicButton`: records via `MediaRecorder` and transcribes server-side through OpenAI Whisper (`transcribeAudioAction`), falling back to the browser Web Speech API (Hebrew `he-IL`) when recording is unavailable. Mic shows a red pulsing dot while recording and a spinner while Whisper runs. |
 | 16.6 Context awareness | ✅ Full conversation history (`ChatTurn[]`) round-trips with every action call, including tool-call/tool-result turns the model needs but the UI doesn't render |
 | 16.7 Ambiguity resolution | ✅ System prompt explicitly forbids guessing; model asks "which David?" when `contacts.search` returns multiple |
 | 16.8 Action engine | ✅ Tool registry pattern — adding new actions is just registering a new tool definition + executor |
@@ -20,13 +20,24 @@ This folder contains the OpenAI integration that powers `/dashboard/assistant`.
 | 16.15 Missing information detection | ✅ System prompt instructs the model to ask before attempting actions with insufficient data |
 | 16.16 AI as primary UI | ✅ Chat surface + tool execution loop; user can now do most CRM operations conversationally |
 
+## Dashboard AI insights
+
+The dashboard "תובנות Label AI" widget is powered by `lib/ai/insights.ts`.
+`lib/db/dashboard.ts` computes a compact, pre-aggregated
+`DashboardInsightMetrics` summary (never raw rows) and the client calls
+`generateDashboardInsightsAction` after the initial render. The model
+returns strict JSON that we validate into `DashboardAiInsight[]`. On any
+failure (no key, network, bad JSON) it falls back to the deterministic
+heuristic insights, so the widget is never empty. The widget shows a
+refresh control and re-generates whenever the date range changes.
+
 ## What's stubbed / requires more infra
 
 | Spec | Status |
 |---|---|
-| 16.12 Whisper Intelligence | ⚠️ **Stubbed**. Browser STT is the placeholder. To upgrade: route uploaded audio (meeting recordings) through `openai.audio.transcriptions.create({ model: "whisper-1", file })` server-side, then summarise with the chat model and link back to the meeting / contact / process. Requires an audio upload pipeline + a place to surface transcripts (proposed: new "Recording" tab on the meeting drawer). |
-| 16.13 Voice Center Intelligence | ⚠️ **Not implemented**. Requires telephony provider integration (Twilio / Vonage / Israeli equivalent). Once recordings arrive as MP3/WAV URLs, the existing Whisper pipeline (once built) can consume them and the chat model can fire CRM updates from the summary. |
-| 16.14 WhatsApp Intelligence | ⚠️ **Not implemented**. Requires WhatsApp Business API access (Meta) or a provider like 360dialog / Twilio. Once message threads land in a `wa_conversations` table, the chat model can summarise / detect intent via plain prompting — no new tool primitives needed. |
+| 16.12 Whisper Intelligence | ✅ **Voice transcription shipped** (`transcribeAudioAction` → `whisper-1`). Still open as a follow-up: an audio *upload* pipeline for meeting recordings + a place to surface transcripts/summaries (proposed: a "Recording" tab on the meeting drawer). The transcription primitive it would build on is now in place. |
+| 16.13 Voice Center Intelligence | ⚠️ **Not implemented** — needs external infra. Requires a telephony provider integration (Twilio / Vonage / Israeli equivalent) to deliver call recordings. Once recordings arrive as MP3/WAV URLs, the Whisper action can consume them and the chat model can fire CRM updates from the summary. Blocked on provider credentials. |
+| 16.14 WhatsApp Intelligence | ⚠️ **Not implemented** — needs external infra. Requires WhatsApp Business API access (Meta) or a provider like 360dialog / Twilio, plus a `wa_conversations` table. Once threads land, the chat model can summarise / detect intent via plain prompting — no new tool primitives needed. Blocked on provider credentials. |
 
 ## Required env vars
 

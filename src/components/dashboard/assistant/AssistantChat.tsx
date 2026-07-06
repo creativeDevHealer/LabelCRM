@@ -5,6 +5,7 @@ import {
   assistantChatAction,
   clearAssistantHistoryAction,
   saveAssistantHistoryAction,
+  transcribeAudioAction,
   type ChatTurn,
 } from "@/app/dashboard/assistant/actions";
 import {
@@ -158,6 +159,22 @@ export function AssistantChat({
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
+
+  // Seed the composer from a `?q=` param (e.g. the calendar's "דבר עם AI
+  // על הפגישה" button deep-links here with a prep question). We prefill —
+  // not auto-send — so the user reviews before triggering CRM actions,
+  // matching the voice-input flow. The param is stripped from the URL so
+  // a refresh doesn't re-seed.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get("q");
+    if (!q) return;
+    setInput(q);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("q");
+    window.history.replaceState({}, "", url.toString());
+  }, []);
 
   // Auto-scroll the conversation to the bottom whenever a new message
   // arrives. Without this the user has to manually scroll to follow
@@ -472,22 +489,26 @@ function ChatInput({
 }
 
 /* ===========================================================================
- * Voice input — Web Speech API (browser-native, no API key).
+ * Voice input — Spec 16.5 / 16.12.
  *
- * Spec 16.5 — voice support. Uses the browser's `SpeechRecognition`
- * for real-time STT. Hebrew (`he-IL`) is the primary locale; we
- * fall back to the browser's default if unsupported.
+ * Two-tier strategy, chosen at mount:
+ *   1. PREFERRED — record the clip with `MediaRecorder` and transcribe
+ *      server-side via OpenAI Whisper (`transcribeAudioAction`). Higher
+ *      quality, works cross-browser (incl. Firefox), and handles noisy
+ *      audio + mixed Hebrew/English far better than the browser engine.
+ *   2. FALLBACK — the browser `SpeechRecognition` (Web Speech) engine
+ *      when recording/upload isn't available.
  *
- * Click → start listening (red pulsing dot). Click again → stop.
- * The final transcript fires through `onTranscript`.
+ * States:
+ *   - idle         → click to start
+ *   - recording    → red pulsing dot; click to stop
+ *   - transcribing → spinner while Whisper runs (Whisper path only)
  *
- * If the browser lacks support (Firefox without extensions, some
- * mobile browsers) the button stays disabled with a tooltip.
- *
- * NOTE: For higher-quality transcription on multiple languages /
- * background noise, route audio through OpenAI Whisper instead. See
- * the "Whisper Intelligence" doc comment in `lib/ai/README.md`.
+ * The final transcript fires through `onTranscript` — never auto-sent,
+ * so a misrecognition can't trigger a CRM action.
  * ========================================================================= */
+
+type MicMode = "idle" | "recording" | "transcribing";
 
 function VoiceMicButton({
   onTranscript,
@@ -496,12 +517,24 @@ function VoiceMicButton({
   onTranscript: (text: string) => void;
   disabled: boolean;
 }) {
-  const [listening, setListening] = React.useState(false);
-  const [supported, setSupported] = React.useState(true);
+  const [mode, setMode] = React.useState<MicMode>("idle");
+  // "whisper" | "webspeech" | "none" — resolved once on mount.
+  const [engine, setEngine] = React.useState<"whisper" | "webspeech" | "none">(
+    "none",
+  );
+  const [error, setError] = React.useState<string | null>(null);
+
+  const recorderRef = React.useRef<MediaRecorder | null>(null);
+  const chunksRef = React.useRef<Blob[]>([]);
+  const streamRef = React.useRef<MediaStream | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recRef = React.useRef<any>(null);
+  const speechRef = React.useRef<any>(null);
 
   React.useEffect(() => {
+    const hasRecorder =
+      typeof window !== "undefined" &&
+      typeof window.MediaRecorder !== "undefined" &&
+      !!navigator.mediaDevices?.getUserMedia;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const SR =
       typeof window !== "undefined"
@@ -510,15 +543,76 @@ function VoiceMicButton({
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           (window as any).webkitSpeechRecognition
         : null;
-    setSupported(!!SR);
+    setEngine(hasRecorder ? "whisper" : SR ? "webspeech" : "none");
   }, []);
 
-  const toggle = () => {
-    if (disabled || !supported) return;
-    if (listening) {
-      recRef.current?.stop?.();
-      return;
+  const stopStream = React.useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  }, []);
+
+  // Clean up on unmount so the mic isn't held open.
+  React.useEffect(() => {
+    return () => {
+      try {
+        recorderRef.current?.stop?.();
+      } catch {
+        /* ignore */
+      }
+      try {
+        speechRef.current?.stop?.();
+      } catch {
+        /* ignore */
+      }
+      stopStream();
+    };
+  }, [stopStream]);
+
+  const flashError = (msg: string) => {
+    setError(msg);
+    setTimeout(() => setError(null), 4000);
+  };
+
+  /* --- Whisper path --- */
+  const startWhisper = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      chunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stopStream();
+        const type = recorder.mimeType || "audio/webm";
+        const blob = new Blob(chunksRef.current, { type });
+        chunksRef.current = [];
+        if (blob.size === 0) {
+          setMode("idle");
+          return;
+        }
+        setMode("transcribing");
+        const ext = type.includes("mp4") || type.includes("mpeg") ? "mp4" : "webm";
+        const fd = new FormData();
+        fd.append("audio", blob, `recording.${ext}`);
+        const res = await transcribeAudioAction(fd);
+        setMode("idle");
+        if (res.ok) onTranscript(res.text);
+        else flashError(res.error);
+      };
+      recorder.start();
+      recorderRef.current = recorder;
+      setMode("recording");
+    } catch {
+      setMode("idle");
+      flashError("לא ניתן לגשת למיקרופון. בדוק הרשאות דפדפן.");
     }
+  };
+
+  /* --- Web Speech fallback --- */
+  const startWebSpeech = () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const SR =
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -536,25 +630,25 @@ function VoiceMicButton({
       const text = last?.[0]?.transcript ?? "";
       if (text.trim()) onTranscript(text.trim());
     };
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
-    recRef.current = rec;
-    setListening(true);
+    rec.onend = () => setMode("idle");
+    rec.onerror = () => setMode("idle");
+    speechRef.current = rec;
+    setMode("recording");
     rec.start();
   };
 
-  // Stop on unmount so the mic isn't held open.
-  React.useEffect(() => {
-    return () => {
-      try {
-        recRef.current?.stop?.();
-      } catch {
-        /* ignore */
-      }
-    };
-  }, []);
+  const toggle = () => {
+    if (disabled || engine === "none" || mode === "transcribing") return;
+    if (mode === "recording") {
+      if (engine === "whisper") recorderRef.current?.stop?.();
+      else speechRef.current?.stop?.();
+      return;
+    }
+    if (engine === "whisper") void startWhisper();
+    else startWebSpeech();
+  };
 
-  if (!supported) {
+  if (engine === "none") {
     return (
       <button
         type="button"
@@ -568,29 +662,61 @@ function VoiceMicButton({
     );
   }
 
+  const recording = mode === "recording";
+  const transcribing = mode === "transcribing";
+  const title = error
+    ? error
+    : transcribing
+      ? "מתמלל..."
+      : recording
+        ? "הפסק הקלטה"
+        : engine === "whisper"
+          ? "התחל הקלטה קולית (תמלול Whisper)"
+          : "התחל הקלטה קולית (עברית)";
+
   return (
     <button
       type="button"
       onClick={toggle}
-      disabled={disabled}
-      aria-label={listening ? "הפסק הקלטה" : "התחל הקלטה קולית"}
-      aria-pressed={listening}
-      title={listening ? "הפסק הקלטה" : "התחל הקלטה קולית (עברית)"}
+      disabled={disabled || transcribing}
+      aria-label={recording ? "הפסק הקלטה" : "התחל הקלטה קולית"}
+      aria-pressed={recording}
+      title={title}
       className={[
         "relative grid h-10 w-10 place-items-center rounded-full transition-all disabled:opacity-50",
-        listening
-          ? "bg-[#FFE0E2] text-[#FF2056] ring-2 ring-[#FF2056]"
-          : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] hover:bg-[var(--color-border-soft)]",
+        error
+          ? "bg-[#FFE0E2] text-[#FF2056] ring-1 ring-[#FF2056]"
+          : recording
+            ? "bg-[#FFE0E2] text-[#FF2056] ring-2 ring-[#FF2056]"
+            : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] hover:bg-[var(--color-border-soft)]",
       ].join(" ")}
     >
-      <MicGlyph />
-      {listening && (
+      {transcribing ? <MicSpinner /> : <MicGlyph />}
+      {recording && (
         <span
           aria-hidden="true"
           className="absolute -top-0.5 -left-0.5 h-2.5 w-2.5 animate-pulse rounded-full bg-[#FF2056] ring-2 ring-white"
         />
       )}
     </button>
+  );
+}
+
+function MicSpinner() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      aria-hidden="true"
+      className="animate-spin"
+    >
+      <path d="M21 12a9 9 0 1 1-6.22-8.56" />
+    </svg>
   );
 }
 

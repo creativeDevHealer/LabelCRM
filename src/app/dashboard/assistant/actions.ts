@@ -6,7 +6,11 @@ import type {
   ChatCompletionMessageToolCall,
 } from "openai/resources/index";
 
-import { getChatModel, getOpenAI } from "@/lib/ai/openai-client";
+import {
+  getChatModel,
+  getOpenAI,
+  isOpenAiConfigured,
+} from "@/lib/ai/openai-client";
 import { buildSystemPrompt } from "@/lib/ai/system-prompt";
 import { CRM_TOOLS, executeToolCall } from "@/lib/ai/tools";
 import type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
@@ -170,6 +174,53 @@ export async function assistantChatAction(
       ],
       error: msg,
     };
+  }
+}
+
+/* ===========================================================================
+ * Spec 16.5 / 16.12 — server-side voice transcription via OpenAI Whisper.
+ *
+ * The browser records a short audio clip (webm/opus or mp4) and posts
+ * it here as multipart form-data. We forward it to Whisper and return
+ * the recognised Hebrew text, which the client drops into the composer
+ * (never auto-sent — the user reviews before triggering CRM actions).
+ *
+ * This is the higher-quality, cross-browser path. The client falls
+ * back to the browser Web Speech API when recording isn't available.
+ * ========================================================================= */
+
+export type TranscribeResult =
+  | { ok: true; text: string }
+  | { ok: false; error: string };
+
+const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // OpenAI hard limit is 25 MB.
+
+export async function transcribeAudioAction(
+  formData: FormData,
+): Promise<TranscribeResult> {
+  if (!isOpenAiConfigured()) {
+    return { ok: false, error: "שירות התמלול אינו מוגדר (חסר OPENAI_API_KEY)." };
+  }
+  const file = formData.get("audio");
+  if (!(file instanceof File) || file.size === 0) {
+    return { ok: false, error: "לא התקבל קובץ שמע." };
+  }
+  if (file.size > MAX_AUDIO_BYTES) {
+    return { ok: false, error: "קובץ השמע גדול מדי (מקסימום 25MB)." };
+  }
+  try {
+    const openai = getOpenAI();
+    const transcription = await openai.audio.transcriptions.create({
+      file,
+      model: "whisper-1",
+      language: "he",
+    });
+    const text = transcription.text?.trim() ?? "";
+    if (!text) return { ok: false, error: "לא זוהה דיבור בהקלטה." };
+    return { ok: true, text };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: `תמלול נכשל: ${msg}` };
   }
 }
 

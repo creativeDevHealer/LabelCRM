@@ -11,6 +11,8 @@ import {
   saveGoogleCalendarConfig,
 } from "@/lib/google-calendar/client";
 import {
+  extractMeetLink,
+  extractParticipants,
   crmIdsMatchingCompletedTask,
   googleEventDiffersFromCrm,
   googleEventMatchesCompletedTask,
@@ -263,7 +265,7 @@ export async function syncGoogleCalendarAction(): Promise<{
     const deletedIds = new Set(cfg.deleted_external_ids ?? []);
 
     let crmEvents = await listCalendarEvents();
-    let calendars = await listCalendars();
+    const calendars = await listCalendars();
 
     // Find or create a CRM calendar for each Google calendar we sync
     // FROM, so each Google calendar's events land in their own CRM
@@ -615,6 +617,17 @@ export async function syncGoogleCalendarAction(): Promise<{
                 if (existing.calendarId !== targetCalendarId) {
                   patch.calendarId = targetCalendarId;
                 }
+                const meetLink = extractMeetLink(ge);
+                if (meetLink && meetLink !== existing.meetLink) {
+                  patch.meetLink = meetLink;
+                }
+                const guests = extractParticipants(ge);
+                if (
+                  guests.length > 0 &&
+                  guests.join("|") !== (existing.participants ?? []).join("|")
+                ) {
+                  patch.participants = guests;
+                }
                 const res = await updateCalendarEvent(existing.id, patch);
                 if (!res.error) updated++;
               }
@@ -669,6 +682,8 @@ export async function syncGoogleCalendarAction(): Promise<{
             source: "google",
             sourceCalendarId: cal.id,
             isTask: isOpenTask,
+            meetLink: extractMeetLink(ge),
+            participants: extractParticipants(ge),
           });
           if (!res.error) {
             pulled++;

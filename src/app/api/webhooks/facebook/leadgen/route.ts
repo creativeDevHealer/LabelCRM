@@ -19,7 +19,6 @@
 
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { processLeadgenChange } from "@/lib/facebook/lead-processor";
 
 /* ---- GET: verification ---- */
 
@@ -36,7 +35,10 @@ export async function GET(req: Request) {
     challenge
   ) {
     // FB expects the raw challenge string, not JSON.
-    return new Response(challenge, { status: 200 });
+    return new Response(challenge, {
+      status: 200,
+      headers: { "Content-Type": "text/plain" },
+    });
   }
   return new Response("forbidden", { status: 403 });
 }
@@ -93,7 +95,11 @@ export async function POST(req: Request) {
       if (change.field !== "leadgen") continue;
       const v = change.value;
       if (!v.leadgen_id || !v.page_id) continue;
-      // No await — fire and continue.
+      // No await — fire and continue. Dynamic import keeps GET verification
+      // fast (Meta times out if cold-start + heavy deps exceed ~5s).
+      const { processLeadgenChange } = await import(
+        "@/lib/facebook/lead-processor"
+      );
       processLeadgenChange({
         leadgenId: v.leadgen_id,
         pageId: v.page_id,

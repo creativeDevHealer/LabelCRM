@@ -89,11 +89,28 @@ export async function exchangeCodeForLongLivedToken(opts: {
   };
 
   // Step 2 — short-lived → long-lived (~60 days).
+  return refreshLongLivedUserToken(shortJson.access_token);
+}
+
+/**
+ * Exchange a currently-valid user token (short- OR long-lived) for a
+ * fresh long-lived (~60 day) token via `fb_exchange_token`. Used at the
+ * tail of the OAuth code exchange AND by `refreshFacebookTokenIfNeeded`
+ * to extend a token before it lapses.
+ */
+export async function refreshLongLivedUserToken(
+  userToken: string,
+): Promise<{ access_token: string; expires_at: string }> {
+  const appId = process.env.FB_APP_ID;
+  const appSecret = process.env.FB_APP_SECRET;
+  if (!appId || !appSecret) {
+    throw new Error("Missing FB_APP_ID/FB_APP_SECRET");
+  }
   const longUrl = new URL(`${GRAPH}/oauth/access_token`);
   longUrl.searchParams.set("grant_type", "fb_exchange_token");
   longUrl.searchParams.set("client_id", appId);
   longUrl.searchParams.set("client_secret", appSecret);
-  longUrl.searchParams.set("fb_exchange_token", shortJson.access_token);
+  longUrl.searchParams.set("fb_exchange_token", userToken);
   const longResp = await fetch(longUrl.toString());
   if (!longResp.ok) {
     throw new Error(
@@ -124,6 +141,22 @@ export async function getFacebookUserProfile(
     throw new Error(`FB /me failed: ${resp.status} ${await resp.text()}`);
   }
   return (await resp.json()) as { id: string; name: string };
+}
+
+/** Return the permissions the user actually granted (status === 'granted').
+ *  The token-exchange responses don't echo the scope list, so we query it
+ *  explicitly to persist an accurate record of what was authorized. */
+export async function getGrantedScopes(userToken: string): Promise<string[]> {
+  const url = new URL(`${GRAPH}/me/permissions`);
+  url.searchParams.set("access_token", userToken);
+  const resp = await fetch(url.toString());
+  if (!resp.ok) return [];
+  const json = (await resp.json()) as {
+    data?: { permission: string; status: string }[];
+  };
+  return (json.data ?? [])
+    .filter((p) => p.status === "granted")
+    .map((p) => p.permission);
 }
 
 /* -------------------- Token storage on user_integrations -------------------- */
@@ -181,6 +214,87 @@ export async function disconnectFacebook(): Promise<void> {
     .from("facebook_pages")
     .delete()
     .eq("workspace_user_id", userId);
+}
+
+/** Refresh the long-lived token when it has <= 7 days of life left. */
+const REFRESH_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Lazy token refresh — called whenever the integration status is read.
+ * FB long-lived user tokens last ~60 days; without renewal the whole
+ * integration silently stops. When the current token is within the
+ * refresh window (but not yet expired) we exchange it for a fresh
+ * ~60-day token, persist it, and re-sync page tokens (preserving each
+ * page's `is_subscribed`). Returns `expired: true` when the token has
+ * already lapsed (a refresh is impossible — the user must re-authorize).
+ */
+export async function refreshFacebookTokenIfNeeded(): Promise<{
+  refreshed: boolean;
+  expired: boolean;
+}> {
+  const cfg = await getFacebookConfig();
+  if (!cfg) return { refreshed: false, expired: false };
+
+  const expiresMs = Date.parse(cfg.expires_at);
+  if (Number.isNaN(expiresMs)) return { refreshed: false, expired: false };
+  const now = Date.now();
+
+  // Already expired — `fb_exchange_token` won't work; needs reconnect.
+  if (expiresMs <= now) return { refreshed: false, expired: true };
+  // Still comfortably valid — nothing to do.
+  if (expiresMs - now > REFRESH_THRESHOLD_MS) {
+    return { refreshed: false, expired: false };
+  }
+
+  try {
+    const tokens = await refreshLongLivedUserToken(cfg.user_access_token);
+    const scopes = await getGrantedScopes(tokens.access_token).catch(
+      () => cfg.scopes,
+    );
+    await saveFacebookConfig({
+      user_access_token: tokens.access_token,
+      user_id: cfg.user_id,
+      user_name: cfg.user_name,
+      expires_at: tokens.expires_at,
+      scopes,
+    });
+
+    // Page tokens derive from the user token — re-list and update them
+    // so subscriptions keep working, preserving each page's toggle.
+    const pages = await listUserPages(tokens.access_token);
+    if (pages.length > 0) {
+      const supabase = await createClient();
+      const { data: claims } = await supabase.auth.getClaims();
+      const userId = claims?.claims?.sub;
+      if (userId) {
+        const { data: existing } = await supabase
+          .from("facebook_pages")
+          .select("page_id, is_subscribed")
+          .eq("workspace_user_id", userId);
+        const subMap = new Map(
+          (existing ?? []).map((r) => [
+            r.page_id as string,
+            r.is_subscribed as boolean,
+          ]),
+        );
+        await supabase.from("facebook_pages").upsert(
+          pages.map((p) => ({
+            workspace_user_id: userId,
+            page_id: p.id,
+            page_name: p.name,
+            page_access_token: p.access_token,
+            is_subscribed: subMap.get(p.id) ?? false,
+          })),
+          { onConflict: "workspace_user_id,page_id" },
+        );
+      }
+    }
+    return { refreshed: true, expired: false };
+  } catch {
+    // Refresh failed but the token isn't dead yet — leave it and let the
+    // next status read retry. Non-fatal.
+    return { refreshed: false, expired: false };
+  }
 }
 
 /* -------------------- Graph API wrappers -------------------- */
@@ -253,6 +367,107 @@ export async function unsubscribePageFromLeadgen(opts: {
   }
 }
 
+/* -------------------- App-level webhook subscription -------------------- */
+
+/** App access token = `{app-id}|{app-secret}`. Valid for app-owned Graph
+ *  endpoints such as `/{app-id}/subscriptions`. Server-only — never send
+ *  it to the client. */
+function getAppAccessToken(): string {
+  const appId = process.env.FB_APP_ID;
+  const appSecret = process.env.FB_APP_SECRET;
+  if (!appId || !appSecret) {
+    throw new Error("Missing FB_APP_ID/FB_APP_SECRET");
+  }
+  return `${appId}|${appSecret}`;
+}
+
+export type LeadgenWebhookStatus = {
+  /** true when the app has a `page` object subscription at all. */
+  configured: boolean;
+  callbackUrl?: string;
+  fields: string[];
+  /** true when the `page` subscription is active AND includes `leadgen`. */
+  leadgenActive: boolean;
+  /** false when FB_WEBHOOK_VERIFY_TOKEN / app credentials are missing, so
+   *  the UI can tell the difference between "not set up" and "can't set
+   *  up because env is incomplete". */
+  envReady: boolean;
+};
+
+/** Register (or update) the app-level `page` webhook subscription so Meta
+ *  delivers leadgen notifications to our receiver. This automates the step
+ *  that otherwise must be done by hand in the Meta App Dashboard
+ *  ("Webhooks → Page → callback URL + verify token → subscribe to
+ *  leadgen"). Uses the app access token + our own verify token. */
+export async function registerLeadgenWebhook(opts: {
+  callbackUrl: string;
+}): Promise<void> {
+  const appId = process.env.FB_APP_ID;
+  const verifyToken = process.env.FB_WEBHOOK_VERIFY_TOKEN;
+  if (!appId) throw new Error("Missing FB_APP_ID");
+  if (!verifyToken) throw new Error("Missing FB_WEBHOOK_VERIFY_TOKEN");
+  const url = new URL(`${GRAPH}/${appId}/subscriptions`);
+  const body = new URLSearchParams({
+    object: "page",
+    callback_url: opts.callbackUrl,
+    fields: "leadgen",
+    verify_token: verifyToken,
+    include_values: "true",
+    access_token: getAppAccessToken(),
+  });
+  const resp = await fetch(url.toString(), { method: "POST", body });
+  if (!resp.ok) {
+    throw new Error(
+      `Register leadgen webhook failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+}
+
+/** Read the app's current webhook subscriptions to report whether the
+ *  `page` / `leadgen` subscription is live. Never throws — returns a
+ *  "not configured" status on any error so the UI stays resilient. */
+export async function getLeadgenWebhookStatus(): Promise<LeadgenWebhookStatus> {
+  const appId = process.env.FB_APP_ID;
+  const appSecret = process.env.FB_APP_SECRET;
+  const verifyToken = process.env.FB_WEBHOOK_VERIFY_TOKEN;
+  const envReady = Boolean(appId && appSecret && verifyToken);
+  if (!appId || !appSecret) {
+    return { configured: false, fields: [], leadgenActive: false, envReady };
+  }
+  try {
+    const url = new URL(`${GRAPH}/${appId}/subscriptions`);
+    url.searchParams.set("access_token", getAppAccessToken());
+    const resp = await fetch(url.toString());
+    if (!resp.ok) {
+      return { configured: false, fields: [], leadgenActive: false, envReady };
+    }
+    const json = (await resp.json()) as {
+      data?: {
+        object?: string;
+        callback_url?: string;
+        active?: boolean;
+        fields?: ({ name?: string } | string)[];
+      }[];
+    };
+    const pageSub = (json.data ?? []).find((s) => s.object === "page");
+    if (!pageSub) {
+      return { configured: false, fields: [], leadgenActive: false, envReady };
+    }
+    const fields = (pageSub.fields ?? []).map((f) =>
+      typeof f === "string" ? f : (f.name ?? ""),
+    );
+    return {
+      configured: true,
+      callbackUrl: pageSub.callback_url,
+      fields,
+      leadgenActive: fields.includes("leadgen") && pageSub.active !== false,
+      envReady,
+    };
+  } catch {
+    return { configured: false, fields: [], leadgenActive: false, envReady };
+  }
+}
+
 /* -------------------- Lead retrieval -------------------- */
 
 export type FacebookLeadField = {
@@ -292,4 +507,24 @@ export async function fetchLeadData(opts: {
     );
   }
   return (await resp.json()) as FacebookLead;
+}
+
+/** Resolve a lead form's human-readable name by id. Best-effort — returns
+ *  null on any error so lead processing never fails just because the form
+ *  name couldn't be fetched. Needs the PAGE access token. */
+export async function fetchFormName(opts: {
+  formId: string;
+  pageAccessToken: string;
+}): Promise<string | null> {
+  try {
+    const url = new URL(`${GRAPH}/${opts.formId}`);
+    url.searchParams.set("fields", "name");
+    url.searchParams.set("access_token", opts.pageAccessToken);
+    const resp = await fetch(url.toString());
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { name?: string };
+    return json.name ?? null;
+  } catch {
+    return null;
+  }
 }

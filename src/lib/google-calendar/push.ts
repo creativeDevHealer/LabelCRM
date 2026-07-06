@@ -15,7 +15,11 @@ import {
   patchGoogleCalendarListEntry,
   patchGoogleTask,
 } from "@/lib/google-calendar/client";
-import { crmEventToGoogleBody } from "@/lib/google-calendar/event-mapper";
+import {
+  crmEventToGoogleBody,
+  extractMeetLink,
+  isEmailLike,
+} from "@/lib/google-calendar/event-mapper";
 
 export const TASKS_CALENDAR_TAG = "__google_tasks__";
 
@@ -58,13 +62,18 @@ function crmTaskDue(event: CalendarEvent): string | undefined {
   return event.startsAt;
 }
 
-/** Create a Google event/task for a new CRM row. Returns Google's id. */
+/** Create a Google event/task for a new CRM row. Returns Google's id.
+ *  When `opts.requestMeet` is set and the target is a calendar event,
+ *  asks Google to provision a Meet room and returns its URL in
+ *  `meetLink`. */
 export async function pushCreateToGoogle(
   event: CalendarEvent,
   calendars: Calendar[],
+  opts?: { requestMeet?: boolean },
 ): Promise<{
   externalId: string;
   sourceCalendarId: string;
+  meetLink?: string | null;
 } | null> {
   const target = await resolvePushTarget(event, calendars);
   if (!target) return null;
@@ -83,22 +92,30 @@ export async function pushCreateToGoogle(
     };
   }
 
+  const requestMeet = opts?.requestMeet === true;
+  const hasGuests = (event.participants ?? []).some(isEmailLike);
   const created = await insertGoogleCalendarEvent({
     calendarId: target.googleCalendarId,
-    body: crmEventToGoogleBody(event),
+    body: crmEventToGoogleBody(event, { requestMeet }),
+    conferenceDataVersion: requestMeet ? 1 : undefined,
+    sendUpdates: hasGuests ? "all" : undefined,
   });
   if (!created.id) return null;
   return {
     externalId: created.id,
     sourceCalendarId: target.googleCalendarId,
+    meetLink: requestMeet ? extractMeetLink(created) : null,
   };
 }
 
-/** Update an existing Google event/task from CRM edits. */
+/** Update an existing Google event/task from CRM edits. When
+ *  `opts.requestMeet` is set on a calendar event that has no Meet room
+ *  yet, patches one in and returns its URL in `meetLink`. */
 export async function pushUpdateToGoogle(
   event: CalendarEvent,
   calendars: Calendar[],
-): Promise<void> {
+  opts?: { requestMeet?: boolean },
+): Promise<{ meetLink?: string | null } | void> {
   if (!event.externalId) return;
   const target = await resolvePushTarget(event, calendars);
   if (!target) return;
@@ -114,11 +131,18 @@ export async function pushUpdateToGoogle(
     return;
   }
 
-  await patchGoogleCalendarEvent({
+  const requestMeet = opts?.requestMeet === true;
+  const hasGuests = (event.participants ?? []).some(isEmailLike);
+  const patched = await patchGoogleCalendarEvent({
     calendarId: event.sourceCalendarId ?? target.googleCalendarId,
     eventId: event.externalId,
-    body: crmEventToGoogleBody(event),
+    body: crmEventToGoogleBody(event, { requestMeet }),
+    conferenceDataVersion: requestMeet ? 1 : undefined,
+    sendUpdates: hasGuests ? "all" : undefined,
   });
+  if (requestMeet) {
+    return { meetLink: extractMeetLink(patched) };
+  }
 }
 
 /** Delete a Google event/task when the CRM row is removed. */

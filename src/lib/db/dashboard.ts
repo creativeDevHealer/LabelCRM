@@ -79,6 +79,40 @@ export type DashboardAiInsight = {
   tone: "info" | "warning" | "opportunity";
   title: string;
   body: string;
+  /** Where the insight came from — "ai" (LLM-generated) or
+   *  "heuristic" (deterministic rules). Drives the widget badge and
+   *  lets the client know whether an AI upgrade already happened. */
+  source?: "ai" | "heuristic";
+};
+
+/**
+ * Compact numeric summary of the current period, fed to the LLM to
+ * generate natural-language insights. Kept small + already-aggregated
+ * so we never ship raw rows to the model (privacy + token cost).
+ */
+export type DashboardInsightMetrics = {
+  range: DashboardRange;
+  openDeals: number;
+  activeValue: number;
+  wonCount: number;
+  lostCount: number;
+  conversionPct: number | null;
+  prevConversionPct: number | null;
+  revenue: number;
+  prevRevenue: number;
+  overdueTasks: number;
+  dueTodayTasks: number;
+  completedThisWeek: number;
+  noFollowupCount: number;
+  noFollowupValue: number;
+  stagnantCount: number;
+  stagnantValue: number;
+  unassignedHighValueCount: number;
+  unassignedHighValue: number;
+  avgSalesCycleDays: number | null;
+  topLeadSources: { source: string; count: number }[];
+  monthlyRevenue: { label: string; revenue: number }[];
+  upcomingMeetings: number;
 };
 
 export type DashboardSnapshot = {
@@ -792,7 +826,187 @@ function buildAiInsights(
   }
 
   // Cap at 5 — too many cards turns the widget into noise.
-  return insights.slice(0, 5);
+  return insights.slice(0, 5).map((ins) => ({ ...ins, source: "heuristic" as const }));
+}
+
+/* ===========================================================================
+ * Insight metrics — compact, pre-aggregated summary for the LLM.
+ * Fetches the same underlying data as the snapshot and reduces it to a
+ * small set of numbers. Returned alongside the deterministic heuristic
+ * insights so the caller always has a fallback if the model is
+ * unavailable.
+ * ========================================================================= */
+
+export async function getDashboardInsightsData(
+  range?: DashboardRange,
+): Promise<{
+  metrics: DashboardInsightMetrics;
+  heuristic: DashboardAiInsight[];
+}> {
+  const effectiveRange = range ?? defaultDashboardRange();
+  const [pipelinesRes, itemsRes, tasksRes, eventsRes] = await Promise.allSettled([
+    safelyListPipelines(),
+    safelyListPipelineItems(),
+    safelyListTasks(),
+    safelyListCalendarEvents(),
+  ]);
+  const pipelines = pipelinesRes.status === "fulfilled" ? pipelinesRes.value : [];
+  const items = itemsRes.status === "fulfilled" ? itemsRes.value : [];
+  const tasks = tasksRes.status === "fulfilled" ? tasksRes.value : [];
+  const events = eventsRes.status === "fulfilled" ? eventsRes.value : [];
+
+  return {
+    metrics: buildInsightMetrics(items, tasks, pipelines, events, effectiveRange),
+    heuristic: buildAiInsights(items, tasks, pipelines, effectiveRange),
+  };
+}
+
+function buildInsightMetrics(
+  items: PipelineItem[],
+  tasks: Task[],
+  pipelines: Pipeline[],
+  events: CalendarEvent[],
+  range: DashboardRange,
+): DashboardInsightMetrics {
+  const pipelinesById = new Map(pipelines.map((p) => [p.id, p]));
+  const rangeStart = isoToTimestamp(range.start, "start");
+  const rangeEnd = isoToTimestamp(range.end, "end");
+  const rangeMs = rangeEnd - rangeStart;
+  const prevStart = rangeStart - rangeMs;
+  const prevEnd = rangeStart;
+  const todayIso = todayIsoDate();
+  const now = Date.now();
+
+  const catOf = (it: PipelineItem) => {
+    const p = pipelinesById.get(it.pipelineId);
+    if (!p) return null;
+    const stage = p.stages.find((s) => s.key === it.stageKey);
+    if (!stage) return null;
+    return stageLifecycleCategory(stage);
+  };
+  const isActive = (it: PipelineItem) => {
+    const cat = catOf(it);
+    return cat !== "success" && cat !== "failure";
+  };
+
+  const activeItems = items.filter(isActive);
+  const openDeals = activeItems.length;
+  const activeValue = activeItems.reduce((s, it) => s + (it.valueAmount ?? 0), 0);
+
+  const closingsIn = (start: number, end: number) => {
+    let won = 0;
+    let lost = 0;
+    let revenue = 0;
+    for (const it of items) {
+      if (!it.lastStageChangeAt) continue;
+      const ts = new Date(it.lastStageChangeAt).getTime();
+      if (ts < start || ts > end) continue;
+      const cat = catOf(it);
+      if (cat === "success") {
+        won++;
+        revenue += it.valueAmount ?? 0;
+      } else if (cat === "failure") {
+        lost++;
+      }
+    }
+    return { won, lost, revenue };
+  };
+  const cur = closingsIn(rangeStart, rangeEnd);
+  const prev = closingsIn(prevStart, prevEnd);
+  const conversionPct =
+    cur.won + cur.lost > 0 ? (cur.won / (cur.won + cur.lost)) * 100 : null;
+  const prevConversionPct =
+    prev.won + prev.lost > 0 ? (prev.won / (prev.won + prev.lost)) * 100 : null;
+
+  const overdueTasks = tasks.filter(
+    (t) =>
+      t.status !== "הושלם" &&
+      t.status !== "בוטל" &&
+      t.dueDate &&
+      t.dueDate.slice(0, 10) < todayIso,
+  ).length;
+  const dueTodayTasks = tasks.filter(
+    (t) =>
+      t.status !== "הושלם" &&
+      t.status !== "בוטל" &&
+      t.dueDate &&
+      t.dueDate.slice(0, 10) === todayIso,
+  ).length;
+  const completedThisWeekCutoff = now - 7 * 24 * 60 * 60 * 1000;
+  const completedThisWeek = tasks.filter(
+    (t) =>
+      t.status === "הושלם" &&
+      t.dueDate &&
+      new Date(t.dueDate).getTime() >= completedThisWeekCutoff,
+  ).length;
+
+  const noFollowup = activeItems.filter(
+    (it) => catOf(it) === "in_progress" && !it.followUpAt,
+  );
+  const stagnationCutoff = now - 30 * 24 * 60 * 60 * 1000;
+  const stagnant = activeItems.filter((it) => {
+    if (catOf(it) !== "in_progress") return false;
+    const ref = it.lastStageChangeAt ?? it.createdAt;
+    return ref ? new Date(ref).getTime() < stagnationCutoff : false;
+  });
+  const unassignedHighValue = activeItems.filter(
+    (it) => !it.assignee.trim() && (it.valueAmount ?? 0) >= 5000,
+  );
+
+  const closedInRange = items.filter((it) => {
+    if (!it.lastStageChangeAt || !it.createdAt) return false;
+    if (catOf(it) !== "success") return false;
+    const ts = new Date(it.lastStageChangeAt).getTime();
+    return ts >= rangeStart && ts <= rangeEnd;
+  });
+  const avgSalesCycleDays =
+    closedInRange.length > 0
+      ? closedInRange.reduce((sum, it) => {
+          const created = new Date(it.createdAt!).getTime();
+          const closed = new Date(it.lastStageChangeAt!).getTime();
+          return sum + Math.max(0, (closed - created) / (24 * 60 * 60 * 1000));
+        }, 0) / closedInRange.length
+      : null;
+
+  const sum = (arr: PipelineItem[]) =>
+    arr.reduce((s, it) => s + (it.valueAmount ?? 0), 0);
+
+  const upcomingMeetings = events.filter((e) => {
+    const t = new Date(e.startsAt).getTime();
+    return t >= now && t <= now + 7 * 24 * 60 * 60 * 1000;
+  }).length;
+
+  return {
+    range,
+    openDeals,
+    activeValue: Math.round(activeValue),
+    wonCount: cur.won,
+    lostCount: cur.lost,
+    conversionPct: conversionPct == null ? null : Math.round(conversionPct * 10) / 10,
+    prevConversionPct:
+      prevConversionPct == null ? null : Math.round(prevConversionPct * 10) / 10,
+    revenue: Math.round(cur.revenue),
+    prevRevenue: Math.round(prev.revenue),
+    overdueTasks,
+    dueTodayTasks,
+    completedThisWeek,
+    noFollowupCount: noFollowup.length,
+    noFollowupValue: Math.round(sum(noFollowup)),
+    stagnantCount: stagnant.length,
+    stagnantValue: Math.round(sum(stagnant)),
+    unassignedHighValueCount: unassignedHighValue.length,
+    unassignedHighValue: Math.round(sum(unassignedHighValue)),
+    avgSalesCycleDays: avgSalesCycleDays == null ? null : Math.round(avgSalesCycleDays),
+    topLeadSources: buildLeadSources(items, range).map((s) => ({
+      source: s.source,
+      count: s.count,
+    })),
+    monthlyRevenue: buildMonthlyRevenue(items, pipelines, range).map((m) => ({
+      label: m.label,
+      revenue: Math.round(m.revenue),
+    })),
+    upcomingMeetings,
+  };
 }
 
 /* ===========================================================================

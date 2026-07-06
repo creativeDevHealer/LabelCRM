@@ -74,6 +74,14 @@ export type CalendarEvent = {
    *  Tasks come from the separate Tasks API and render with a circle
    *  (○) icon prefix in the grid to match Google's visual treatment. */
   isTask: boolean;
+  /** Real Google Meet conference URL (Google's `hangoutLink`). Populated
+   *  only when the event was created / updated with a Meet room requested
+   *  and Google Calendar is connected — Google provisions the room and
+   *  returns the link. Null for events without a Meet conference. */
+  meetLink: string | null;
+  /** Attendee names / emails, persisted from the dialog's chip picker.
+   *  Empty array for events with no explicit participants. */
+  participants: string[];
   createdAt: string;
 };
 
@@ -93,6 +101,8 @@ export type CalendarEventInput = {
   source?: "local" | "google";
   sourceCalendarId?: string | null;
   isTask?: boolean;
+  meetLink?: string | null;
+  participants?: string[];
 };
 
 /** Palette offered by the calendar-create dialog's color swatch row. Order

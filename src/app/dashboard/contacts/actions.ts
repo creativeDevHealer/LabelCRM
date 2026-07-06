@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import {
   createContact,
+  createContacts,
   updateContact,
   deleteContacts,
   setContactsStatus,
@@ -10,6 +11,7 @@ import {
   type ContactInput,
   type ContactStatus,
 } from "@/lib/db/contacts";
+import { importedRowToContactInput } from "@/lib/db/contact-types";
 
 // Each action verifies auth/ownership inside the data layer (RLS + the
 // getUserId guard), then revalidates the contacts route so a hard navigation
@@ -21,6 +23,31 @@ export async function createContactAction(
   const res = await createContact(input);
   if (!res.error) revalidatePath("/dashboard/contacts");
   return res;
+}
+
+/**
+ * Bulk-import contacts from parsed spreadsheet rows. `rows` are keyed by
+ * contact column key (as produced by the import dialog's column mapping).
+ * Rows with no identifying value are skipped. Returns how many were created
+ * and how many were skipped so the dialog can report a summary.
+ */
+export async function importContactsAction(
+  rows: Record<string, string>[],
+  customFields: { id: string }[] = [],
+): Promise<{ created: number; skipped: number; error?: string }> {
+  const inputs = rows
+    .map((r) => importedRowToContactInput(r, customFields))
+    .filter((c): c is NonNullable<typeof c> => c !== null);
+  const skipped = rows.length - inputs.length;
+
+  if (inputs.length === 0) {
+    return { created: 0, skipped, error: "לא נמצאו שורות תקינות לייבוא" };
+  }
+
+  const res = await createContacts(inputs);
+  if (res.error) return { created: 0, skipped, error: res.error };
+  revalidatePath("/dashboard/contacts");
+  return { created: res.created, skipped };
 }
 
 export async function updateContactAction(

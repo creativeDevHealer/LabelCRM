@@ -30,6 +30,16 @@ export function SettingsView({
 }) {
   const [activeTab, setActiveTab] = React.useState<SettingsTabId>("general");
 
+  // Deep-link support: /dashboard/settings?tab=billing (used by the
+  // Tranzila return redirect and the onboarding upgrade CTA).
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const tab = new URLSearchParams(window.location.search).get("tab");
+    if (tab && SETTINGS_TABS.some((t) => t.id === tab)) {
+      setActiveTab(tab as SettingsTabId);
+    }
+  }, []);
+
   return (
     <div className="flex h-full flex-col bg-white" dir="rtl">
       <div className="px-8 pb-4 pt-8">

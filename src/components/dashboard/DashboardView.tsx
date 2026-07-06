@@ -15,6 +15,7 @@ import type {
   MonthlyRevenuePoint,
 } from "@/lib/db/dashboard";
 import {
+  generateDashboardInsightsAction,
   getDashboardLayoutAction,
   refreshDashboardAction,
   saveDashboardLayoutAction,
@@ -314,7 +315,12 @@ function WidgetRenderer({
     case "active_pipeline":
       return <ActivePipelineWidget items={snapshot.activePipelineItems} />;
     case "ai_insights":
-      return <AiInsightsWidget insights={snapshot.aiInsights} />;
+      return (
+        <AiInsightsWidget
+          insights={snapshot.aiInsights}
+          range={snapshot.range}
+        />
+      );
     default:
       return null;
   }
@@ -717,19 +723,71 @@ function ActivePipelineWidget({
  * Widget — AI Insights
  * ========================================================================= */
 
-function AiInsightsWidget({ insights }: { insights: DashboardAiInsight[] }) {
+function AiInsightsWidget({
+  insights: initialInsights,
+  range,
+}: {
+  insights: DashboardAiInsight[];
+  range: DashboardRange;
+}) {
+  const [insights, setInsights] =
+    React.useState<DashboardAiInsight[]>(initialInsights);
+  const [loading, setLoading] = React.useState(false);
+
+  // Whether the currently-displayed set is AI-generated. The initial
+  // server snapshot ships heuristic insights; we upgrade to AI ones on
+  // mount + whenever the range changes.
+  const isAi = insights.some((i) => i.source === "ai");
+
+  const rangeKey = `${range.start}_${range.end}`;
+  const generate = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const fresh = await generateDashboardInsightsAction(range);
+      if (fresh.length > 0) setInsights(fresh);
+    } finally {
+      setLoading(false);
+    }
+    // range is captured via rangeKey below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeKey]);
+
+  // Upgrade to AI insights on mount and on range change. Reset to the
+  // server-provided heuristic set first so a stale AI list from the
+  // previous range doesn't linger while the new one loads.
+  React.useEffect(() => {
+    setInsights(initialInsights);
+    void generate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rangeKey]);
+
   return (
     <WidgetShell
       title="תובנות Label AI"
-      subtitle="המלצות חכמות מהמערכת"
+      subtitle={isAi ? "נותח על ידי Label.AI" : "המלצות חכמות מהמערכת"}
       icon={
-        <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-[#8B9BFF] to-[#F472B6] text-white">
-          <SparkleGlyph />
+        <span className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void generate()}
+            disabled={loading}
+            aria-label="רענון תובנות"
+            title="רענון תובנות"
+            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-40"
+          >
+            <RefreshGlyph spinning={loading} />
+          </button>
+          <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-[#8B9BFF] to-[#F472B6] text-white">
+            <SparkleGlyph />
+          </span>
         </span>
       }
     >
-      <ul className="space-y-3">
-        {insights.map((ins) => {
+      {loading && insights.length === 0 ? (
+        <InsightsSkeleton />
+      ) : (
+        <ul className="space-y-3">
+          {insights.map((ins) => {
           const tone =
             ins.tone === "warning"
               ? { bg: "#FEF3C7", fg: "#92400E", icon: <AlertGlyph /> }
@@ -758,9 +816,49 @@ function AiInsightsWidget({ insights }: { insights: DashboardAiInsight[] }) {
               </div>
             </li>
           );
-        })}
-      </ul>
+          })}
+        </ul>
+      )}
     </WidgetShell>
+  );
+}
+
+function InsightsSkeleton() {
+  return (
+    <ul className="space-y-3" aria-hidden="true">
+      {[0, 1, 2].map((i) => (
+        <li
+          key={i}
+          className="flex items-start gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-white p-3"
+        >
+          <span className="h-8 w-8 shrink-0 animate-pulse rounded-full bg-[var(--color-bg-soft)]" />
+          <div className="min-w-0 flex-1 space-y-2">
+            <span className="block h-3 w-2/3 animate-pulse rounded bg-[var(--color-bg-soft)]" />
+            <span className="block h-3 w-full animate-pulse rounded bg-[var(--color-bg-soft)]" />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RefreshGlyph({ spinning }: { spinning?: boolean }) {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={spinning ? "animate-spin" : ""}
+    >
+      <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+      <path d="M21 3v6h-6" />
+    </svg>
   );
 }
 

@@ -490,9 +490,24 @@ function OAuthPane({
  * but inert — so this section is the actual "make it work" surface.
  * -------------------------------------------------------------- */
 
+/** Human phrasing for how soon the FB token expires ("בעוד 3 ימים" / "מחר" /
+ *  "היום"). Falls back to a generic "בקרוב" when the date can't be parsed. */
+function expiryPhrase(expiresAt?: string): string {
+  if (!expiresAt) return "בקרוב";
+  const ms = Date.parse(expiresAt);
+  if (Number.isNaN(ms)) return "בקרוב";
+  const days = Math.ceil((ms - Date.now()) / (24 * 60 * 60 * 1000));
+  if (days <= 0) return "היום";
+  if (days === 1) return "מחר";
+  return `בעוד ${days} ימים`;
+}
+
 function FacebookPagesSection() {
   const [status, setStatus] = React.useState<{
     userName?: string;
+    expiresAt?: string;
+    expired: boolean;
+    expiresSoon: boolean;
     pages: Array<{
       pageId: string;
       pageName: string;
@@ -502,14 +517,58 @@ function FacebookPagesSection() {
   } | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState<string | null>(null);
+  const [webhook, setWebhook] = React.useState<{
+    leadgenActive: boolean;
+    configured: boolean;
+    envReady: boolean;
+    callbackUrl: string | null;
+  } | null>(null);
+  const [configuringWebhook, setConfiguringWebhook] = React.useState(false);
+  const [webhookMsg, setWebhookMsg] = React.useState<string | null>(null);
 
   const refresh = React.useCallback(async () => {
     setLoading(true);
     const mod = await import("@/app/dashboard/integrations/facebook-actions");
-    const s = await mod.getFacebookStatusAction();
-    setStatus({ userName: s.userName, pages: s.pages });
+    const [s, w] = await Promise.all([
+      mod.getFacebookStatusAction(),
+      mod.getFacebookWebhookStatusAction().catch(() => null),
+    ]);
+    setStatus({
+      userName: s.userName,
+      expiresAt: s.expiresAt,
+      expired: s.expired,
+      expiresSoon: s.expiresSoon,
+      pages: s.pages,
+    });
+    if (w) {
+      setWebhook({
+        leadgenActive: w.status.leadgenActive,
+        configured: w.status.configured,
+        envReady: w.status.envReady,
+        callbackUrl: w.callbackUrl,
+      });
+    }
     setLoading(false);
   }, []);
+
+  const configureWebhook = async () => {
+    setConfiguringWebhook(true);
+    setWebhookMsg(null);
+    const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    const res = await mod.configureFacebookWebhookAction();
+    if (res.error) {
+      setWebhookMsg(res.error);
+    } else {
+      setWebhookMsg("ה-Webhook הוגדר בהצלחה — לידים חדשים ייקלטו אוטומטית.");
+      await refresh();
+    }
+    setConfiguringWebhook(false);
+  };
+
+  const reconnect = () =>
+    window.location.assign(
+      "/api/integrations/facebook/connect?from=/dashboard/integrations",
+    );
 
   React.useEffect(() => {
     void refresh();
@@ -548,6 +607,111 @@ function FacebookPagesSection() {
         הפעל מעקב על העמודים שלך כדי שטפסי הלידים יקלטו אוטומטית כפניות חדשות
         ב-CRM. עמוד שלא מסומן — לא ייקלט.
       </p>
+
+      {/* App-level webhook — the Meta-side plumbing that must exist for
+          Facebook to actually deliver leads to us. We surface its status
+          and offer one-click registration so the admin doesn't have to
+          configure it manually in the Meta App Dashboard. */}
+      {!loading && webhook && (
+        <div className="mt-3 rounded-xl bg-white p-3 ring-1 ring-[var(--color-border-soft)]">
+          <div className="flex items-center justify-between gap-3">
+            <span
+              className={[
+                "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                webhook.leadgenActive
+                  ? "bg-[#DCFCE7] text-[#166534]"
+                  : "bg-[#FEE2E5] text-[#8A1030]",
+              ].join(" ")}
+            >
+              <span
+                className={[
+                  "h-1.5 w-1.5 rounded-full",
+                  webhook.leadgenActive ? "bg-[#16A34A]" : "bg-[#FF2056]",
+                ].join(" ")}
+              />
+              {webhook.leadgenActive ? "Webhook פעיל" : "Webhook לא מוגדר"}
+            </span>
+            <p className="text-[12.5px] font-bold text-[var(--color-fg)]">
+              קליטת לידים אוטומטית (Webhook)
+            </p>
+          </div>
+
+          {!webhook.envReady ? (
+            <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+              חסרים משתני סביבה (FB_APP_ID / FB_APP_SECRET /
+              FB_WEBHOOK_VERIFY_TOKEN / NEXT_PUBLIC_SITE_URL). יש להגדיר אותם
+              לפני שניתן לרשום את ה-Webhook.
+            </p>
+          ) : (
+            <>
+              {webhook.callbackUrl && (
+                <p
+                  dir="ltr"
+                  className="mt-2 truncate rounded-md bg-[var(--color-bg-soft)] px-2 py-1 text-[11px] text-[var(--color-fg-muted)]"
+                  title={webhook.callbackUrl}
+                >
+                  {webhook.callbackUrl}
+                </p>
+              )}
+              {!webhook.leadgenActive && (
+                <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+                  לחיצה על הכפתור תרשום את כתובת ה-Webhook אצל Meta עם ה-Verify
+                  Token שלך ותירשם לאירועי leadgen — אין צורך להגדיר ידנית ב-Meta
+                  App Dashboard.
+                </p>
+              )}
+              {webhookMsg && (
+                <p className="mt-2 text-[12px] leading-relaxed text-[var(--color-primary-strong)]">
+                  {webhookMsg}
+                </p>
+              )}
+              <div className="mt-2.5 flex justify-start">
+                <button
+                  type="button"
+                  onClick={() => void configureWebhook()}
+                  disabled={configuringWebhook}
+                  className="rounded-lg bg-[var(--color-fg)] px-3 py-1.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {configuringWebhook
+                    ? "מגדיר..."
+                    : webhook.leadgenActive
+                      ? "רשום מחדש את ה-Webhook"
+                      : "הגדר Webhook אוטומטית"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {!loading && status && (status.expired || status.expiresSoon) && (
+        <div
+          className={[
+            "mt-3 flex items-start justify-between gap-3 rounded-xl p-3 ring-1",
+            status.expired
+              ? "bg-[#FEE2E5] ring-[#FF2056]/30"
+              : "bg-[#FEF3C7] ring-[#F59E0B]/40",
+          ].join(" ")}
+        >
+          <button
+            type="button"
+            onClick={reconnect}
+            className="shrink-0 rounded-lg bg-[var(--color-fg)] px-3 py-1.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            התחבר מחדש
+          </button>
+          <p
+            className={[
+              "text-right text-[12px] leading-relaxed",
+              status.expired ? "text-[#8A1030]" : "text-[#92400E]",
+            ].join(" ")}
+          >
+            {status.expired
+              ? "החיבור לפייסבוק פג — לידים חדשים לא נקלטים. חבר מחדש כדי לחדש את הקליטה."
+              : `החיבור לפייסבוק יפוג ${expiryPhrase(status.expiresAt)}. מומלץ להתחבר מחדש כדי למנוע הפסקה בקליטת הלידים.`}
+          </p>
+        </div>
+      )}
 
       {loading && (
         /* Skeleton page-list — three rows of toggle + label so the

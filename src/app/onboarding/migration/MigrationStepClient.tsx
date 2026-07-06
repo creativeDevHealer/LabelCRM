@@ -12,18 +12,79 @@ import {
 } from "@/components/icons";
 import { OnboardingStepper } from "@/components/onboarding/OnboardingStepper";
 import {
-  clearOnboardingDraft,
   readOnboardingDraft,
+  takeOnboardingError,
+  writePendingOnboarding,
 } from "@/lib/onboarding/draft";
-import { createClient } from "@/lib/supabase/client";
-import { completeOnboarding } from "./actions";
+import type { OnboardingPayload } from "./actions";
+import {
+  autoMapColumns,
+  parseSpreadsheetFile,
+} from "@/lib/import/parse-table";
+import {
+  CONTACT_BIRTHDAY_COLUMN,
+  CONTACT_CORE_COLUMNS,
+  CONTACT_EXTENDED_COLUMNS,
+  CONTACT_UTM_COLUMNS,
+  importedRowToContactInput,
+  type ContactInput,
+} from "@/lib/db/contact-types";
+
+/** Columns the migration importer tries to recognize in the uploaded file. */
+const CONTACT_IMPORT_COLUMNS = [
+  ...CONTACT_CORE_COLUMNS.filter((c) => c.key !== "createdAt").map((c) => ({
+    key: c.key,
+    label: c.label,
+  })),
+  ...CONTACT_EXTENDED_COLUMNS.map((c) => ({ key: c.key, label: c.label })),
+  ...CONTACT_UTM_COLUMNS.map((c) => ({ key: c.key, label: c.label })),
+  { key: CONTACT_BIRTHDAY_COLUMN.key, label: CONTACT_BIRTHDAY_COLUMN.label },
+];
 
 export function MigrationStepClient({ userId }: { userId: string }) {
   const router = useRouter();
   const [error, setError] = React.useState<string | null>(null);
-  const [pending, startTransition] = React.useTransition();
+  // Set while we hand off to /processing so the buttons disable and the
+  // spinner shows. The real work runs on the processing screen.
+  const [pending, setPending] = React.useState(false);
   const [hasFile, setHasFile] = React.useState(false);
+  const [parsing, setParsing] = React.useState(false);
+  const [parsedContacts, setParsedContacts] = React.useState<ContactInput[]>([]);
   const [showSkipModal, setShowSkipModal] = React.useState(false);
+
+  const handleFile = async (file: File) => {
+    setError(null);
+    setParsing(true);
+    try {
+      const table = await parseSpreadsheetFile(file);
+      const mapping = autoMapColumns(table.headers, CONTACT_IMPORT_COLUMNS);
+      const contacts = table.rows
+        .map((r) => {
+          const keyed: Record<string, string> = {};
+          for (const col of CONTACT_IMPORT_COLUMNS) {
+            const header = mapping[col.key];
+            if (header) keyed[col.key] = r[header] ?? "";
+          }
+          return importedRowToContactInput(keyed);
+        })
+        .filter((c): c is NonNullable<typeof c> => c !== null);
+      setParsedContacts(contacts);
+      setHasFile(true);
+    } catch {
+      setError("קריאת הקובץ נכשלה. נסה קובץ CSV או Excel תקין.");
+      setHasFile(false);
+      setParsedContacts([]);
+    } finally {
+      setParsing(false);
+    }
+  };
+
+  // If the processing screen bounced back with an error (the import /
+  // profile write failed), surface it here so the user can retry.
+  React.useEffect(() => {
+    const bounced = takeOnboardingError();
+    if (bounced) setError(bounced);
+  }, []);
 
   const proceed = () => {
     setError(null);
@@ -54,37 +115,24 @@ export function MigrationStepClient({ userId }: { userId: string }) {
       s === "other" ? [customLeadSource] : [s],
     );
 
-    startTransition(async () => {
-      const result = await completeOnboarding({
-        fullName: draft.fullName!,
-        company: draft.company!,
-        occupation: draft.occupation!,
-        occupationOther: draft.occupationOther ?? "",
-        clientVolume: draft.clientVolume!,
-        mainGoal: draft.mainGoal!,
-        leadSources,
-      });
-      if (result?.error) {
-        setError(result.error);
-        return;
-      }
+    const payload: OnboardingPayload = {
+      fullName: draft.fullName!,
+      company: draft.company!,
+      occupation: draft.occupation!,
+      occupationOther: draft.occupationOther ?? "",
+      clientVolume: draft.clientVolume!,
+      mainGoal: draft.mainGoal!,
+      leadSources,
+      contacts: parsedContacts,
+    };
 
-      // The action wrote `onboarding_completed: true` to user_metadata, but
-      // the JWT in the browser cookie is still the pre-update one. Force the
-      // browser-side Supabase client to refresh now (it writes new cookies
-      // synchronously in this context). Without this, the next request's
-      // middleware reads the stale JWT and bounces /dashboard back to
-      // /onboarding in a loop.
-      const supabase = createClient();
-      await supabase.auth.refreshSession();
-
-      clearOnboardingDraft(userId);
-      // router.refresh() forces the next navigation to re-fetch from the
-      // server with the new cookies, so middleware decisions reflect the
-      // refreshed JWT.
-      router.refresh();
-      router.push("/onboarding/processing");
-    });
+    // Hand the resolved payload to the /processing screen. That screen
+    // runs `completeOnboarding` and shows the spinner for as long as the
+    // real work takes — no fake timer, and the draft is only cleared once
+    // the write actually succeeds.
+    setPending(true);
+    writePendingOnboarding({ payload, userId });
+    router.push("/onboarding/processing");
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -121,7 +169,20 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           </div>
 
           <div className="flex flex-col gap-4 lg:me-16">
-            <FileUploadZone onFile={() => setHasFile(true)} />
+            <FileUploadZone onFile={(file) => void handleFile(file)} />
+
+            {parsing && (
+              <p className="text-[13px] text-[var(--color-fg-muted)]">
+                קורא את הקובץ...
+              </p>
+            )}
+            {hasFile && !parsing && (
+              <p className="text-[13px] font-medium text-[var(--color-primary-strong)]">
+                {parsedContacts.length > 0
+                  ? `זוהו ${parsedContacts.length} אנשי קשר לייבוא`
+                  : "לא זוהו אנשי קשר בקובץ — אפשר להמשיך בכל זאת"}
+              </p>
+            )}
 
             {/* AI info card */}
             <div className="flex items-start gap-3 rounded-xl bg-[var(--color-bg-soft)] p-4">
@@ -177,7 +238,7 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           <button
             form="migration-form"
             type="submit"
-            disabled={pending || !hasFile}
+            disabled={pending || parsing || !hasFile}
             className="inline-flex h-[52px] items-center gap-3 rounded-xl bg-[var(--color-fg)] px-7 text-[15px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <span>בואו נתחיל</span>

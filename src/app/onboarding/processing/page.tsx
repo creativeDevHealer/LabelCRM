@@ -3,17 +3,71 @@
 /* eslint-disable @next/next/no-img-element */
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import {
+  clearOnboardingDraft,
+  setOnboardingError,
+  takePendingOnboarding,
+} from "@/lib/onboarding/draft";
+import { createClient } from "@/lib/supabase/client";
+import {
+  completeOnboarding,
+  type OnboardingPayload,
+} from "../migration/actions";
 
-const PROCESSING_MS = 3000;
+// Minimum time the "magic is happening" screen stays up even when the
+// import finishes instantly — a sub-second flash of the spinner feels
+// broken. The screen stays LONGER than this whenever the real work
+// takes longer; it never navigates before the work is actually done.
+const MIN_VISIBLE_MS = 1200;
 
 export default function ProcessingPage() {
   const router = useRouter();
+  const [subtitle, setSubtitle] = React.useState("מנתח את הנתונים שלך...");
 
   React.useEffect(() => {
-    const id = setTimeout(() => {
-      router.push("/onboarding/plan");
-    }, PROCESSING_MS);
-    return () => clearTimeout(id);
+    // Consume the handoff atomically so a StrictMode double-mount can't
+    // run the import twice.
+    const pending = takePendingOnboarding<OnboardingPayload>();
+    if (!pending) {
+      // Direct hit / refresh after completion — nothing to do, move on.
+      router.replace("/onboarding/plan");
+      return;
+    }
+
+    const startedAt = Date.now();
+    const run = async () => {
+      const result = await completeOnboarding(pending.payload);
+
+      if (result && "error" in result && result.error) {
+        // Hand the error back to the migration step so the user can fix
+        // their input and retry. The draft is left intact.
+        setOnboardingError(result.error);
+        router.replace("/onboarding/migration");
+        return;
+      }
+
+      const imported =
+        result && "importedContacts" in result
+          ? (result.importedContacts ?? 0)
+          : 0;
+      if (imported > 0) {
+        setSubtitle(`ייבאנו ${imported} אנשי קשר...`);
+      }
+
+      // The server action already refreshed the session cookies, but the
+      // browser client still holds the pre-update JWT in memory. Refresh
+      // it so the next navigation's middleware sees onboarding_completed.
+      const supabase = createClient();
+      await supabase.auth.refreshSession();
+      clearOnboardingDraft(pending.userId);
+      router.refresh();
+
+      const elapsed = Date.now() - startedAt;
+      const wait = Math.max(0, MIN_VISIBLE_MS - elapsed);
+      window.setTimeout(() => router.replace("/onboarding/plan"), wait);
+    };
+
+    void run();
   }, [router]);
 
   return (
@@ -45,7 +99,7 @@ export default function ProcessingPage() {
               הקסם קורה...
             </h1>
             <p className="text-[15px] text-[var(--color-fg-muted)]">
-              מנתח את הנתונים שלך...
+              {subtitle}
             </p>
           </div>
         </div>

@@ -4,6 +4,12 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { CircleCheckIcon, SpinnerIcon } from "@/components/icons";
+import {
+  createTranzilaCheckoutAction,
+  reconcileTranzilaCheckoutAction,
+  type CheckoutActionResult,
+} from "@/app/dashboard/settings/billing-actions";
+import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
 
 const PLAN_FEATURES = [
   "ניהול לקוחות, לידים ומשימות ללא הגבלה",
@@ -15,12 +21,37 @@ const PLAN_FEATURES = [
 
 export default function PlanPage() {
   const router = useRouter();
-  const [pending, startTransition] = React.useTransition();
+  const [pending, setPending] = React.useState(false);
+  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
+    null,
+  );
 
-  const handleStart = () => {
-    startTransition(() => {
-      router.push("/dashboard");
+  const handleStart = async () => {
+    setPending(true);
+    const res = await createTranzilaCheckoutAction({
+      plan: "growth",
+      cadence: "monthly",
+      redirectPath: "/dashboard",
     });
+    setPending(false);
+    // If payments aren't configured (or checkout couldn't be created), don't
+    // block onboarding — let the user into the dashboard.
+    if (!res.ok) {
+      router.push("/dashboard");
+      return;
+    }
+    setCheckout(res);
+  };
+
+  const handleReturn = async (
+    status: "success" | "fail",
+    sessionId: string,
+  ) => {
+    setCheckout(null);
+    if (status === "success") {
+      await reconcileTranzilaCheckoutAction(sessionId);
+    }
+    router.push("/dashboard");
   };
 
   return (
@@ -100,6 +131,19 @@ export default function PlanPage() {
           </div>
         </div>
       </main>
+
+      {checkout && checkout.ok && (
+        <TranzilaCheckoutModal
+          iframeUrl={checkout.iframeUrl}
+          formFields={checkout.formFields}
+          useIframeSrc={checkout.useIframeSrc}
+          isTrial={checkout.mode === "trial"}
+          onClose={() => setCheckout(null)}
+          onReturn={(status, sessionId) =>
+            void handleReturn(status, sessionId)
+          }
+        />
+      )}
 
       {/* Preview panel — RTL end (left) */}
       <aside

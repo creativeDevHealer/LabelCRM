@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import {
   createTask,
+  createTasks,
   updateTask,
   deleteTasks,
   listTasks,
@@ -16,6 +17,7 @@ import {
   type TaskStatus,
   type TaskActivity,
 } from "@/lib/db/tasks";
+import { importedRowToTaskInput } from "@/lib/db/task-types";
 import { createClient } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/db/notifications";
 
@@ -52,6 +54,29 @@ export async function createTaskAction(
     touch();
   }
   return res;
+}
+
+/**
+ * Bulk-import tasks from parsed spreadsheet rows (keyed by task column key).
+ * Rows without a title are skipped. Returns created + skipped counts.
+ */
+export async function importTasksAction(
+  rows: Record<string, string>[],
+  customFields: { id: string }[] = [],
+): Promise<{ created: number; skipped: number; error?: string }> {
+  const inputs = rows
+    .map((r) => importedRowToTaskInput(r, customFields))
+    .filter((t): t is NonNullable<typeof t> => t !== null);
+  const skipped = rows.length - inputs.length;
+
+  if (inputs.length === 0) {
+    return { created: 0, skipped, error: "לא נמצאו שורות עם כותרת משימה" };
+  }
+
+  const res = await createTasks(inputs);
+  if (res.error) return { created: 0, skipped, error: res.error };
+  touch();
+  return { created: res.created, skipped };
 }
 
 export async function updateTaskAction(

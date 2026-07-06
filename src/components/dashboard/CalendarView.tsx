@@ -24,6 +24,7 @@ import {
   createCalendarEventAction,
   deleteCalendarAction,
   deleteCalendarEventAction,
+  generateEventInsightAction,
   undeleteCalendarEventAction,
   listCalendarEventsAction,
   listCalendarsAction,
@@ -38,6 +39,7 @@ import {
 import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { ButtonSpinner } from "@/components/ui/Spinner";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import type { Contact } from "@/lib/db/contact-types";
 import {
@@ -500,11 +502,16 @@ export function CalendarView({
     location: string;
     recurrence: RecurrencePreset;
     availability: EventAvailability;
+    addMeet: boolean;
+    participants: string[];
   }): Promise<{ error?: string } | void> => {
+    const { addMeet, ...eventInput } = input;
     // Spec 6.3 — same dialog handles edit too. When `editingEvent` is
     // set, route the save through update instead of create.
     if (editingEvent) {
-      const res = await updateCalendarEventAction(editingEvent.id, input);
+      const res = await updateCalendarEventAction(editingEvent.id, eventInput, {
+        addMeet,
+      });
       if (res.error || !res.data) {
         return { error: res.error ?? "עדכון הפגישה נכשל" };
       }
@@ -517,7 +524,7 @@ export function CalendarView({
       setOpenEvent(res.data!);
       return;
     }
-    const res = await createCalendarEventAction(input);
+    const res = await createCalendarEventAction(eventInput, { addMeet });
     if (res.error || !res.data) {
       return { error: res.error ?? "יצירת האירוע נכשלה" };
     }
@@ -1100,6 +1107,7 @@ export function CalendarView({
           // Spec 6.3 — edit-mode props. Both fall back to undefined in
           // create mode so the dialog behaves identically to before.
           editingEventId={editingEvent?.id}
+          googleConnected={gcalStatus.connected}
           initialValues={
             editingEvent
               ? {
@@ -1114,6 +1122,8 @@ export function CalendarView({
                   reminderMinutes: editingEvent.reminderMinutes,
                   recurrence: editingEvent.recurrence,
                   availability: editingEvent.availability,
+                  meetLink: editingEvent.meetLink,
+                  participants: editingEvent.participants,
                 }
               : undefined
           }
@@ -1994,9 +2004,59 @@ function EventQuickView({
   // model carries the linked-contact name there). When we add a
   // dedicated `participants` column at the DB layer this row picks up
   // the new field automatically.
-  const participantsList = event.linkedEntity
-    ? event.linkedEntity.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
-    : [];
+  const participantsList =
+    event.participants && event.participants.length > 0
+      ? event.participants
+      : event.linkedEntity
+        ? event.linkedEntity.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
+        : [];
+
+  // Spec 6.4 — real AI meeting-prep insight. Fetched per event when the
+  // panel opens; falls back to a heuristic tip on the server side so this
+  // is never empty.
+  const [aiInsight, setAiInsight] = React.useState<string | null>(null);
+  const [aiLoading, setAiLoading] = React.useState(true);
+  React.useEffect(() => {
+    let cancelled = false;
+    setAiLoading(true);
+    setAiInsight(null);
+    void generateEventInsightAction({
+      title: event.title,
+      startsAt: event.startsAt,
+      endsAt: event.endsAt,
+      allDay: event.allDay,
+      location: event.location,
+      description: event.description,
+      participants: participantsList,
+      linkedEntity: event.linkedEntity,
+      meetLink: event.meetLink,
+    })
+      .then((res) => {
+        if (!cancelled) setAiInsight(res.text);
+      })
+      .catch(() => {
+        if (!cancelled) setAiInsight(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAiLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [event.id]);
+
+  const talkToAiAboutMeeting = () => {
+    const whenLabel = new Date(event.startsAt).toLocaleDateString("he-IL", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+    });
+    const who =
+      participantsList.length > 0 ? ` עם ${participantsList.join(", ")}` : "";
+    const q = `עזור לי להתכונן לפגישה "${event.title || "ללא כותרת"}" בתאריך ${whenLabel}${who}. מה כדאי שאדע ואילו צעדי המשך כדאי לקבוע?`;
+    window.location.assign(`/dashboard/assistant?q=${encodeURIComponent(q)}`);
+  };
 
   return (
     // Direct flex child of the grid+panel row. Default `align-items: stretch`
@@ -2165,33 +2225,56 @@ function EventQuickView({
           />
         )}
 
+        {/* Google Meet — real conference link provisioned by Google when
+            the event was created/updated with a Meet room, or synced from
+            an event that already had one. */}
+        {event.meetLink && (
+          <InfoRow
+            icon={<VideoGlyph size={18} />}
+            label="Google Meet"
+            value={
+              <a
+                href={event.meetLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--color-primary)] hover:underline"
+              >
+                הצטרף לפגישה
+              </a>
+            }
+          />
+        )}
+
         {/* The legacy "לקוח משויך" (Associated customer) row was removed —
             it duplicated the new Participants row above (both read from
             `linkedEntity`). */}
 
-        {/* AI insights — static placeholder until the AI integration ships;
-            the design treats it as part of the resting state of the panel.
-            border-s in RTL paints the stripe on the right edge. */}
+        {/* Spec 6.4 — real AI meeting-prep insight (generated per event,
+            server-side, with a heuristic fallback). border-s in RTL paints
+            the stripe on the right edge. */}
         <div className="mt-7 rounded-2xl border-s-2 border-s-[var(--color-primary)] bg-[var(--color-bg-soft)]/60 p-4">
           <div className="mb-2 flex items-center justify-start gap-2 text-[14px] font-semibold text-[var(--color-fg)]">
             <span>תובנות Label Ai</span>
             <SparkleGlyph />
           </div>
-          <p className="text-right text-[13px] leading-6 text-[var(--color-fg-muted)]">
-            פגישה זו מקושרת ללקוח שיש לו הצעת מחיר פתוחה. כדאי להתכונן לדיון על
-            התמחור.
-          </p>
+          {aiLoading ? (
+            <div className="space-y-2">
+              <Skeleton width="90%" height={12} />
+              <Skeleton width="70%" height={12} />
+            </div>
+          ) : (
+            <p className="text-right text-[13px] leading-6 text-[var(--color-fg-muted)]">
+              {aiInsight ?? "אין תובנה זמינה לפגישה זו כרגע."}
+            </p>
+          )}
         </div>
 
-        {/* Spec 6.4 — AI button stays as a visible placeholder pending
-            Whisper integration. `disabled` so the no-op click doesn't
-            confuse the user; tooltip explains it'll light up later. */}
+        {/* Spec 6.4 — opens the AI assistant seeded with a prep question
+            about this meeting. */}
         <button
           type="button"
-          disabled
-          title="זמינות עתידית — אינטגרציית Whisper לסיכומי פגישה"
-          aria-label="זמינות עתידית — אינטגרציית Whisper"
-          className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--color-fg)] text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          onClick={talkToAiAboutMeeting}
+          className="mt-6 inline-flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-[var(--color-fg)] text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
         >
           <span>דבר עם AI על הפגישה</span>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

@@ -55,6 +55,15 @@ export type ContactStatus =
   | "ללא הצלחה"
   | "חוסר רלוונטיות";
 
+export const CONTACT_STATUSES: ContactStatus[] = [
+  "חדש",
+  "בטיפול",
+  "אבוד",
+  "פעיל",
+  "ללא הצלחה",
+  "חוסר רלוונטיות",
+];
+
 export type CustomFieldValue = string | number | null;
 
 export type ContactUtm = {
@@ -195,6 +204,74 @@ export function contactMatchesTextSearch(
     if (v != null && String(v).toLowerCase().includes(q)) return true;
   }
   return false;
+}
+
+/**
+ * Map a spreadsheet row (keyed by contact column `key`, as produced by the
+ * import dialog's column mapping) into a `ContactInput`. Returns null for
+ * rows that carry no identifying value (empty name + phone + email + company)
+ * so importers can silently skip blank lines.
+ *
+ * Client-safe (pure) — reused by both the Excel import dialog and the
+ * onboarding migration step.
+ */
+export function importedRowToContactInput(
+  row: Record<string, string>,
+  customFields: { id: string }[] = [],
+): ContactInput | null {
+  const get = (k: string) => (row[k] ?? "").trim();
+
+  const fullName = get("fullName");
+  const company = get("company");
+  const phone = get("phone");
+  const email = get("email");
+  if (!fullName && !phone && !email && !company) return null;
+
+  const rawType = get("type");
+  const typeMatch = CONTACT_TYPES.find(
+    (t) =>
+      t.value === rawType ||
+      t.label === rawType ||
+      t.english.toLowerCase() === rawType.toLowerCase(),
+  );
+  const type: ContactType = typeMatch?.value ?? "ליד";
+
+  const rawStatus = get("status");
+  const status = CONTACT_STATUSES.includes(rawStatus as ContactStatus)
+    ? (rawStatus as ContactStatus)
+    : undefined;
+
+  const extendedInfo: ContactExtendedInfo = { ...EMPTY_EXTENDED };
+  for (const col of CONTACT_EXTENDED_COLUMNS) {
+    const v = get(col.key);
+    if (v) extendedInfo[col.field] = v;
+  }
+
+  const utm: ContactUtm = { ...EMPTY_UTM };
+  for (const col of CONTACT_UTM_COLUMNS) {
+    const v = get(col.key);
+    if (v) utm[col.field] = v;
+  }
+
+  const customFieldValues: Record<string, CustomFieldValue> = {};
+  for (const cf of customFields) {
+    const v = get(cf.id);
+    if (v) customFieldValues[cf.id] = v;
+  }
+
+  return {
+    fullName,
+    company,
+    type,
+    email,
+    phone,
+    status,
+    linkedProcesses: get("linkedProcesses") || undefined,
+    birthday: get("birthday") || null,
+    extendedInfo,
+    utm,
+    customFields: customFieldValues,
+  };
 }
 
 export function contactColumnValue(

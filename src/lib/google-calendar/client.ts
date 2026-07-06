@@ -265,6 +265,33 @@ export type GoogleEvent = {
    *  UI sometimes surfaces them too. We pass the value through so
    *  the CRM grid can show a distinct chip style per type. */
   eventType?: string;
+  /** Google Meet URL Google provisions when the event is created /
+   *  patched with a `conferenceData.createRequest`. Read-only from our
+   *  side — Google fills it in on the response. */
+  hangoutLink?: string;
+  /** Conference metadata. On WRITE we send `{ createRequest: {...} }` to
+   *  ask Google to provision a Meet room; on READ Google returns the
+   *  provisioned entry points (the Meet URL also mirrors to
+   *  `hangoutLink`). Typed loosely — we only ever set createRequest and
+   *  read `hangoutLink`. */
+  conferenceData?: {
+    createRequest?: {
+      requestId: string;
+      conferenceSolutionKey: { type: "hangoutsMeet" };
+    };
+    entryPoints?: { entryPointType?: string; uri?: string }[];
+  };
+  /** Event attendees. On WRITE we send `[{ email }]` so Google emails
+   *  calendar invites; on READ Google returns each invitee's email plus
+   *  their display name and RSVP status. We only read `email`/`displayName`
+   *  back into the CRM's participant chips. */
+  attendees?: {
+    email?: string;
+    displayName?: string;
+    responseStatus?: string;
+    organizer?: boolean;
+    self?: boolean;
+  }[];
 };
 
 export type GoogleCalendarListEntry = {
@@ -460,12 +487,31 @@ export async function listGoogleTasks(
 export async function insertGoogleCalendarEvent(opts: {
   calendarId: string;
   body: Omit<GoogleEvent, "id">;
+  /** Pass 1 when the body carries a `conferenceData.createRequest` so
+   *  Google actually provisions the Meet room. Omitting it makes Google
+   *  silently ignore the conference request. */
+  conferenceDataVersion?: number;
+  /** "all" makes Google email calendar invites to attendees; "none"
+   *  (default) suppresses invite emails. */
+  sendUpdates?: "all" | "externalOnly" | "none";
 }): Promise<GoogleEvent> {
   const token = await getValidAccessToken();
-  const resp = await fetch(
+  const url = new URL(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
       opts.calendarId,
     )}/events`,
+  );
+  if (opts.conferenceDataVersion !== undefined) {
+    url.searchParams.set(
+      "conferenceDataVersion",
+      String(opts.conferenceDataVersion),
+    );
+  }
+  if (opts.sendUpdates) {
+    url.searchParams.set("sendUpdates", opts.sendUpdates);
+  }
+  const resp = await fetch(
+    url.toString(),
     {
       method: "POST",
       headers: {
@@ -487,12 +533,29 @@ export async function patchGoogleCalendarEvent(opts: {
   calendarId: string;
   eventId: string;
   body: Partial<GoogleEvent>;
+  /** Pass 1 when adding a Meet room to an existing event via a
+   *  `conferenceData.createRequest` in the patch body. */
+  conferenceDataVersion?: number;
+  /** "all" makes Google email updated invites to attendees. */
+  sendUpdates?: "all" | "externalOnly" | "none";
 }): Promise<GoogleEvent> {
   const token = await getValidAccessToken();
-  const resp = await fetch(
+  const url = new URL(
     `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
       opts.calendarId,
     )}/events/${encodeURIComponent(opts.eventId)}`,
+  );
+  if (opts.conferenceDataVersion !== undefined) {
+    url.searchParams.set(
+      "conferenceDataVersion",
+      String(opts.conferenceDataVersion),
+    );
+  }
+  if (opts.sendUpdates) {
+    url.searchParams.set("sendUpdates", opts.sendUpdates);
+  }
+  const resp = await fetch(
+    url.toString(),
     {
       method: "PATCH",
       headers: {

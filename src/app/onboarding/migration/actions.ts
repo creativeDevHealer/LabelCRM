@@ -2,6 +2,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { updateCurrentProfile } from "@/lib/db/profile";
+import { createContacts, type ContactInput } from "@/lib/db/contacts";
 
 export type OnboardingPayload = {
   fullName: string;
@@ -11,9 +12,15 @@ export type OnboardingPayload = {
   clientVolume: string;
   mainGoal: string;
   leadSources: string[];
+  /** Contacts parsed from the migration spreadsheet (optional — the user
+   *  can skip the upload). Bulk-created after the profile is written. */
+  contacts?: ContactInput[];
 };
 
-export type MigrationResult = { error: string } | undefined;
+export type MigrationResult =
+  | { error: string }
+  | { importedContacts?: number }
+  | undefined;
 
 /**
  * Final onboarding step. Writes the entire draft (collected in localStorage
@@ -76,4 +83,15 @@ export async function completeOnboarding(
   // cookies are written via the server client's setAll callback.
   const { error: refreshErr } = await supabase.auth.refreshSession();
   if (refreshErr) return { error: refreshErr.message };
+
+  // 3) Optional: bulk-import the contacts parsed from the migration
+  //    spreadsheet. Best-effort — a failed import must NOT block the
+  //    user from finishing onboarding (their profile is already saved),
+  //    so we swallow the error and just report zero imported.
+  const contacts = payload.contacts ?? [];
+  if (contacts.length > 0) {
+    const res = await createContacts(contacts);
+    return { importedContacts: res.error ? 0 : res.created };
+  }
+  return { importedContacts: 0 };
 }

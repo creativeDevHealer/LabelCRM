@@ -1,0 +1,111 @@
+/**
+ * Tranzila plan + environment resolution.
+ *
+ * Server-only helpers that translate LabelCRM's plan model
+ * (growth / advanced × monthly / yearly) into the amounts, product
+ * identifiers, and period lengths the Tranzila flow needs. Amounts come
+ * from the shared BILLING_PLANS catalogue, with env overrides for testing.
+ */
+
+import { BILLING_PLANS, type BillingPlanId } from "@/lib/db/settings-types";
+
+/** Only paid plans are purchasable via Tranzila. */
+export type PaidPlanId = Extract<BillingPlanId, "growth" | "advanced">;
+export type Cadence = "monthly" | "yearly";
+export type CheckoutMode = "immediate" | "trial";
+
+export function isPaidPlan(value: unknown): value is PaidPlanId {
+  return value === "growth" || value === "advanced";
+}
+
+export function isCadence(value: unknown): value is Cadence {
+  return value === "monthly" || value === "yearly";
+}
+
+function envNumber(name: string): number | null {
+  const raw = process.env[name]?.trim();
+  if (!raw) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+/** List price for the plan/cadence, from the catalogue (₪, 2 decimals). */
+export function resolvePlanAmount(plan: PaidPlanId, cadence: Cadence): number {
+  const found = BILLING_PLANS.find((p) => p.id === plan);
+  const raw = found
+    ? cadence === "monthly"
+      ? found.priceMonthly
+      : found.priceYearly
+    : 0;
+  return Math.round(raw * 100) / 100;
+}
+
+/**
+ * Amount actually charged to the card. Defaults to the list price, but
+ * `TRANZILA_CHARGE_AMOUNT_OVERRIDE` (e.g. `1`) lets you run a real ₪1
+ * end-to-end payment test without charging full price.
+ */
+export function resolveChargeAmount(plan: PaidPlanId, cadence: Cadence): number {
+  const override = envNumber("TRANZILA_CHARGE_AMOUNT_OVERRIDE");
+  if (override != null) return override;
+  return resolvePlanAmount(plan, cadence);
+}
+
+export function resolveProductIdentifier(
+  plan: PaidPlanId,
+  cadence: Cadence,
+): string {
+  return `label.${plan}.${cadence}`;
+}
+
+export function periodTypeFor(cadence: Cadence): "month" | "year" {
+  return cadence === "monthly" ? "month" : "year";
+}
+
+export function expiresAtFor(cadence: Cadence): string {
+  const now = Date.now();
+  const ms =
+    cadence === "monthly"
+      ? 30 * 24 * 60 * 60 * 1000
+      : 365 * 24 * 60 * 60 * 1000;
+  return new Date(now + ms).toISOString();
+}
+
+/** Trial is opt-in via env (marketing "30 days free"). Off by default so a
+ *  misconfigured deploy charges immediately rather than giving away access. */
+export function isTrialEnabled(): boolean {
+  return process.env.TRANZILA_TRIAL_ENABLED === "true";
+}
+
+export function resolveTrialDays(): number {
+  const n = envNumber("TRANZILA_TRIAL_DAYS");
+  return n && n > 0 ? Math.floor(n) : 30;
+}
+
+export function trialEndsAtFromNow(): string {
+  const ms = resolveTrialDays() * 24 * 60 * 60 * 1000;
+  return new Date(Date.now() + ms).toISOString();
+}
+
+/**
+ * Decide the checkout mode. Callers may force a mode (e.g. settings-page
+ * upgrades always charge immediately); otherwise it follows the env trial
+ * flag. Trial captures the card token (tranmode=K, sum=0) and defers the
+ * charge to the renewal cron at trial end.
+ */
+export function resolveCheckoutMode(force?: CheckoutMode): CheckoutMode {
+  if (force) return force;
+  return isTrialEnabled() ? "trial" : "immediate";
+}
+
+export function resolveSiteUrl(): string {
+  const configured =
+    process.env.NEXT_PUBLIC_SITE_URL?.trim() ||
+    process.env.SITE_URL?.trim();
+  if (configured) return configured.replace(/\/$/, "");
+  return "http://localhost:3000";
+}
+
+export function planDisplayName(plan: PaidPlanId): string {
+  return BILLING_PLANS.find((p) => p.id === plan)?.name ?? plan;
+}

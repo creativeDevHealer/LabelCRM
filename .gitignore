@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# editor / tooling atomic-write temp files (e.g. Foo.tsx.tmp.12345.abcdef)
+*.tmp.*

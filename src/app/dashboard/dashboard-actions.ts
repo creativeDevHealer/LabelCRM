@@ -1,7 +1,9 @@
 "use server";
 
 import {
+  getDashboardInsightsData,
   getDashboardSnapshot,
+  type DashboardAiInsight,
   type DashboardRange,
   type DashboardSnapshot,
 } from "@/lib/db/dashboard";
@@ -10,6 +12,7 @@ import {
   saveDashboardLayout,
   type DashboardLayout,
 } from "@/lib/db/dashboard-layout";
+import { generateAiInsights } from "@/lib/ai/insights";
 
 /**
  * Spec 15 — refetch the dashboard snapshot when the user picks a new
@@ -40,4 +43,26 @@ export async function saveDashboardLayoutAction(
   layout: DashboardLayout,
 ): Promise<{ error?: string }> {
   return saveDashboardLayout(layout);
+}
+
+/**
+ * Spec 15/16 — generate real AI insights for the given range.
+ *
+ * Runs on-demand from the client (after the initial server render) so
+ * the page paint isn't blocked on an LLM call and we don't spend
+ * tokens on every dashboard load — only when the widget is visible.
+ *
+ * Always resolves to a usable list: on any failure (no OPENAI_API_KEY,
+ * network error, bad JSON) it returns the deterministic heuristic
+ * insights so the widget is never empty.
+ */
+export async function generateDashboardInsightsAction(
+  range: DashboardRange,
+): Promise<DashboardAiInsight[]> {
+  try {
+    const { metrics, heuristic } = await getDashboardInsightsData(range);
+    return await generateAiInsights(metrics, heuristic);
+  } catch {
+    return [];
+  }
 }

@@ -227,12 +227,56 @@ export function parseGoogleEventTimes(ge: GoogleEvent): ParsedGoogleEventTimes |
   return null;
 }
 
-/** CRM event → Google Calendar API insert/patch body (no id). */
+/** Extract the Google Meet URL from an event Google returned. Google
+ *  mirrors it into `hangoutLink`; older responses only carry it as a
+ *  "video" entry point under `conferenceData`. Returns null when the
+ *  event has no Meet room. */
+export function extractMeetLink(ge: GoogleEvent): string | null {
+  if (ge.hangoutLink) return ge.hangoutLink;
+  const video = ge.conferenceData?.entryPoints?.find(
+    (e) => e.entryPointType === "video" && e.uri,
+  );
+  return video?.uri ?? null;
+}
+
+/** CRM event → Google Calendar API insert/patch body (no id).
+ *
+ *  When `opts.requestMeet` is set, attaches a `conferenceData.create
+ *  Request` so Google provisions a Meet room on write. The caller MUST
+ *  also pass `conferenceDataVersion=1` on the request or Google ignores
+ *  it silently. */
+/** A naive but effective email test — Google only accepts attendees that
+ *  are valid email addresses, so participant chips that are plain names
+ *  (no "@") are dropped from the attendee list. */
+export function isEmailLike(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+/** Google attendees → CRM participant chips (email or display name). */
+export function extractParticipants(ge: GoogleEvent): string[] {
+  if (!ge.attendees?.length) return [];
+  const out: string[] = [];
+  for (const a of ge.attendees) {
+    // Skip the calendar owner ("self") — they're the organizer, not a guest.
+    if (a.self) continue;
+    const label = a.email?.trim() || a.displayName?.trim();
+    if (label) out.push(label);
+  }
+  return out;
+}
+
 export function crmEventToGoogleBody(
   event: Pick<
     CalendarEvent,
-    "title" | "description" | "location" | "startsAt" | "endsAt" | "allDay"
+    | "title"
+    | "description"
+    | "location"
+    | "startsAt"
+    | "endsAt"
+    | "allDay"
+    | "participants"
   >,
+  opts?: { requestMeet?: boolean },
 ): Omit<GoogleEvent, "id"> {
   const body: Omit<GoogleEvent, "id"> = {
     summary: event.title || "(ללא כותרת)",
@@ -241,6 +285,22 @@ export function crmEventToGoogleBody(
     start: {},
     end: {},
   };
+  const emails = (event.participants ?? [])
+    .map((p) => p.trim())
+    .filter((p) => isEmailLike(p));
+  if (emails.length > 0) {
+    body.attendees = emails.map((email) => ({ email }));
+  }
+  if (opts?.requestMeet) {
+    body.conferenceData = {
+      createRequest: {
+        // Unique per request — Google dedupes retries by this id. A
+        // random uuid-ish string is sufficient.
+        requestId: `meet-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        conferenceSolutionKey: { type: "hangoutsMeet" },
+      },
+    };
+  }
   if (event.allDay) {
     const startDate = event.startsAt.slice(0, 10);
     const endInclusive = event.endsAt.slice(0, 10);
