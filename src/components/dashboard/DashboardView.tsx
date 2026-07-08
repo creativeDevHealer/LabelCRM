@@ -156,7 +156,7 @@ export function DashboardView({
       cancelled = true;
     };
     // We only ever hydrate once on mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+     
   }, []);
 
   const applyLayoutString = (rawOrder: string[], rawHidden: string[]) => {

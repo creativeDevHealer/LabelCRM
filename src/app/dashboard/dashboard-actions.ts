@@ -13,6 +13,7 @@ import {
   type DashboardLayout,
 } from "@/lib/db/dashboard-layout";
 import { generateAiInsights } from "@/lib/ai/insights";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 /**
  * Spec 15 — refetch the dashboard snapshot when the user picks a new
@@ -23,6 +24,19 @@ import { generateAiInsights } from "@/lib/ai/insights";
 export async function refreshDashboardAction(
   range: DashboardRange,
 ): Promise<DashboardSnapshot> {
+  const gate = await billingReadGateError();
+  if (gate) {
+    return {
+      kpis: [],
+      leadSources: [],
+      monthlyRevenue: [],
+      urgentTasks: [],
+      upcomingMeetings: [],
+      activePipelineItems: [],
+      aiInsights: [],
+      range,
+    };
+  }
   return getDashboardSnapshot(range);
 }
 
@@ -30,6 +44,8 @@ export async function refreshDashboardAction(
  *  (widget order + hidden set). Returns null when nothing is saved
  *  yet so the client falls back to defaults. */
 export async function getDashboardLayoutAction(): Promise<DashboardLayout | null> {
+  const gate = await billingReadGateError();
+  if (gate) return null;
   try {
     return await getDashboardLayout();
   } catch {
@@ -42,6 +58,8 @@ export async function getDashboardLayoutAction(): Promise<DashboardLayout | null
 export async function saveDashboardLayoutAction(
   layout: DashboardLayout,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   return saveDashboardLayout(layout);
 }
 
@@ -59,6 +77,8 @@ export async function saveDashboardLayoutAction(
 export async function generateDashboardInsightsAction(
   range: DashboardRange,
 ): Promise<DashboardAiInsight[]> {
+  const gate = await billingGateError();
+  if (gate) return [];
   try {
     const { metrics, heuristic } = await getDashboardInsightsData(range);
     return await generateAiInsights(metrics, heuristic);

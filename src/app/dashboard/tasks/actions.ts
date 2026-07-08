@@ -20,6 +20,7 @@ import {
 import { importedRowToTaskInput } from "@/lib/db/task-types";
 import { createClient } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/db/notifications";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/tasks");
 
@@ -28,6 +29,8 @@ const touch = () => revalidatePath("/dashboard/tasks");
  *  quick actions) appear in the section list and the related-entity
  *  overlay without forcing the parent page to refetch. */
 export async function listTasksAction(): Promise<Task[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   try {
     return await listTasks();
   } catch {
@@ -38,6 +41,8 @@ export async function listTasksAction(): Promise<Task[]> {
 export async function createTaskAction(
   input: TaskInput,
 ): Promise<{ data?: Task; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createTask(input);
   if (!res.error) {
     // Spec 14 — fan a notification to the assignee if they're a
@@ -64,6 +69,8 @@ export async function importTasksAction(
   rows: Record<string, string>[],
   customFields: { id: string }[] = [],
 ): Promise<{ created: number; skipped: number; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { created: 0, skipped: 0, error: gate };
   const inputs = rows
     .map((r) => importedRowToTaskInput(r, customFields))
     .filter((t): t is NonNullable<typeof t> => t !== null);
@@ -83,6 +90,8 @@ export async function updateTaskAction(
   id: string,
   patch: Partial<TaskInput>,
 ): Promise<{ data?: Task; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateTask(id, patch);
   if (!res.error) {
     // Spec 14 — when the assignee CHANGES, notify the new one. We
@@ -149,6 +158,8 @@ async function notifyAssignee(opts: {
 export async function deleteTasksAction(
   ids: string[],
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteTasks(ids);
   if (!res.error) touch();
   return res;
@@ -158,6 +169,8 @@ export async function setTasksStatusAction(
   ids: string[],
   status: TaskStatus,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await setTasksStatus(ids, status);
   if (!res.error) touch();
   return res;
@@ -166,6 +179,8 @@ export async function setTasksStatusAction(
 export async function getTaskActivitiesAction(
   taskId: string,
 ): Promise<TaskActivity[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   return listTaskActivities(taskId);
 }
 
@@ -176,6 +191,8 @@ export async function createTaskActivityAction(
   role = "",
   occurredAt?: string,
 ): Promise<{ data?: TaskActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createTaskActivity(taskId, body, author, role, occurredAt);
   if (!res.error) touch();
   return res;
@@ -185,6 +202,8 @@ export async function updateTaskActivityAction(
   id: string,
   patch: { body?: string; occurredAt?: string },
 ): Promise<{ data?: TaskActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateTaskActivity(id, patch);
   if (!res.error) touch();
   return res;
@@ -193,6 +212,8 @@ export async function updateTaskActivityAction(
 export async function deleteTaskActivityAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteTaskActivity(id);
   if (!res.error) touch();
   return res;

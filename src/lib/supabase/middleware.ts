@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { bypassesSessionAuth } from "@/lib/auth/session-bypass-routes";
 
 const PUBLIC_ROUTES = [
   "/login",
@@ -9,12 +10,12 @@ const PUBLIC_ROUTES = [
   "/reset-password",
   "/auth", // /auth/callback, /auth/signout, ...
   "/sign", // /sign/<token> — recipient-facing signing page
-  "/api/webhooks", // Facebook leadgen etc. — HMAC/signature auth, no session
-  "/api/auth/hooks", // Supabase Send Email Hook — standardwebhooks signature, no session
+  "/invite", // /invite/<token> — team invitation accept / signup
 ];
 
 const isPublic = (pathname: string) =>
-  PUBLIC_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  PUBLIC_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ||
+  bypassesSessionAuth(pathname);
 
 const isOnboardingRoute = (pathname: string) =>
   pathname === "/onboarding" || pathname.startsWith("/onboarding/");
@@ -29,9 +30,9 @@ const isOnboardingRoute = (pathname: string) =>
 export async function updateSession(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Webhooks authenticate via HMAC / verify token — skip Supabase session
-  // work so Meta's verification GET gets a fast plain-text response.
-  if (pathname.startsWith("/api/webhooks")) {
+  // Server-to-server routes authenticate via API keys, cron secrets,
+  // webhook HMAC, or OAuth state — skip session refresh entirely.
+  if (bypassesSessionAuth(pathname)) {
     return NextResponse.next({ request });
   }
 

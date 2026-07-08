@@ -20,6 +20,7 @@ import {
   clearAssistantChatHistory,
 } from "@/lib/db/assistant-chat";
 import { getCurrentProfile } from "@/lib/db/profile";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 export type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
 
@@ -41,6 +42,8 @@ export async function assistantChatAction(
   history: ChatTurn[],
   userMessage: string,
 ): Promise<AssistantChatResult> {
+  const gate = await billingGateError();
+  if (gate) return { newTurns: [], error: gate };
   try {
     const openai = getOpenAI();
     const model = getChatModel();
@@ -198,6 +201,8 @@ const MAX_AUDIO_BYTES = 25 * 1024 * 1024; // OpenAI hard limit is 25 MB.
 export async function transcribeAudioAction(
   formData: FormData,
 ): Promise<TranscribeResult> {
+  const gate = await billingGateError();
+  if (gate) return { ok: false, error: gate };
   if (!isOpenAiConfigured()) {
     return { ok: false, error: "שירות התמלול אינו מוגדר (חסר OPENAI_API_KEY)." };
   }
@@ -225,16 +230,22 @@ export async function transcribeAudioAction(
 }
 
 export async function loadAssistantHistoryAction(): Promise<ChatTurn[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   return loadAssistantChatHistory();
 }
 
 export async function saveAssistantHistoryAction(
   history: ChatTurn[],
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   return saveAssistantChatHistory(history);
 }
 
 export async function clearAssistantHistoryAction(): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   return clearAssistantChatHistory();
 }
 

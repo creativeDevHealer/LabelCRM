@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { buildInvoicePdfBytes } from "@/lib/billing/invoice-pdf";
+import { issueTaxInvoiceForSession, itaAllocationNumber } from "@/lib/billing/tax-invoice";
 import { BILLING_PLANS } from "@/lib/db/settings-types";
 
 export const dynamic = "force-dynamic";
@@ -42,7 +43,7 @@ export async function GET(
   const { data, error } = await supabase
     .from("tranzila_checkout_sessions")
     .select(
-      "id, plan_id, cadence, amount_total, currency, status, tranzila_transaction_index, completed_at, created_at",
+      "id, plan_id, cadence, amount_total, currency, status, tranzila_transaction_index, completed_at, created_at, tax_invoice_number",
     )
     .eq("id", id)
     .maybeSingle();
@@ -50,7 +51,7 @@ export async function GET(
   if (error || !data) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
-  const row = data as SessionRow;
+  const row = data as SessionRow & { tax_invoice_number?: string | null };
   if (row.status !== "complete") {
     return NextResponse.json(
       { error: "אין חשבונית זמינה לחיוב שלא הושלם" },
@@ -58,8 +59,16 @@ export async function GET(
     );
   }
 
+  let taxNumber = row.tax_invoice_number ?? null;
+  if (!taxNumber) {
+    const issued = await issueTaxInvoiceForSession(row.id);
+    taxNumber = issued?.number ?? null;
+  }
+
   const bytes = await buildInvoicePdfBytes({
     invoiceId: row.id,
+    taxInvoiceNumber: taxNumber,
+    itaAllocationNumber: itaAllocationNumber(),
     planLabel: planLabel(row.plan_id),
     cadence: row.cadence,
     amount: row.amount_total == null ? 0 : Number(row.amount_total),

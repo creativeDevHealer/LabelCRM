@@ -5,8 +5,7 @@ import { BillingGuard } from "@/components/dashboard/BillingGuard";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getCurrentTeam } from "@/lib/db/teams";
-import { getCurrentSubscription } from "@/lib/db/billing";
-import { isTranzilaConfigured } from "@/lib/tranzila/client";
+import { resolveBillingGate } from "@/lib/billing/access";
 
 export default async function DashboardLayout({
   children,
@@ -26,9 +25,8 @@ export default async function DashboardLayout({
   // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
   // when Tranzila is configured — otherwise there's no way to pay, so we
   // never gate. This prevents a config-less deploy from locking everyone out.
-  const enforceBilling =
-    process.env.BILLING_ENFORCE === "true" && isTranzilaConfigured();
-  const subscription = enforceBilling ? await getCurrentSubscription() : null;
+  const { enforced: enforceBilling, hasAccess, subscription } =
+    await resolveBillingGate();
 
   // Name fallback chain: profiles.full_name (set during onboarding) →
   // OAuth metadata (Google etc. store the display name here) → email.
@@ -72,8 +70,11 @@ export default async function DashboardLayout({
           currentTeamName={currentTeam?.name ?? ""}
         />
         <BillingGuard subscription={subscription} enforced={enforceBilling} />
+        {/* When enforcement is on and access has lapsed we deliberately do NOT
+            render protected pages — BillingGuard's paywall overlays the empty
+            area, and no page data is fetched/streamed server-side. */}
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
-          {children}
+          {!enforceBilling || hasAccess ? children : null}
         </main>
       </div>
     </div>

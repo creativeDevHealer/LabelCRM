@@ -261,16 +261,17 @@ function buildIframeQueryParams(
   input: TranzilaCheckoutBuildInput,
 ): Record<string, string> {
   const productId = resolveProductIdentifier(input.plan, input.cadence);
-  const isTrial = input.mode === "trial";
+  // Trial and update-card both only capture a token (no charge today).
+  const captureOnly = input.mode === "trial" || input.mode === "update_card";
 
   const params: Record<string, string> = {
-    // Trial: sum=0, tranmode K saves the card token only (no charge today).
+    // Capture-only: sum=0, tranmode K saves the card token (no charge today).
     // Immediate: tranmode AK = charge + return TranzilaTK so the renewal
     // cron can re-charge at end-of-period.
-    sum: isTrial ? "0" : String(input.amount),
+    sum: captureOnly ? "0" : String(input.amount),
     cred_type: "1",
     currency: "1",
-    tranmode: isTrial ? "K" : "AK",
+    tranmode: captureOnly ? "K" : "AK",
     lang: "il",
     success_url_address: buildReturnUrl(
       input.returnUrlBase,
@@ -289,8 +290,10 @@ function buildIframeQueryParams(
     nologo: "1",
   };
 
-  if (isTrial) {
+  if (input.mode === "trial") {
     params.buttonLabel = "התחל ניסיון חינם";
+  } else if (input.mode === "update_card") {
+    params.buttonLabel = "שמירת כרטיס";
   } else {
     appendWalletPaymentOptions(params);
   }

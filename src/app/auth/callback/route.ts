@@ -54,7 +54,10 @@ export async function GET(request: NextRequest) {
     next && next.startsWith("/") && !next.startsWith("//") ? next : null;
 
   const destination =
-    safeNext && user?.user_metadata?.onboarding_completed === true
+    safeNext &&
+    (safeNext.startsWith("/invite/") ||
+      safeNext.startsWith("/sign/") ||
+      user?.user_metadata?.onboarding_completed === true)
       ? safeNext
       : postAuthDestination(user);
 

@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import {
   type IntegrationState,
   type UserIntegration,
@@ -27,6 +28,7 @@ function rowTo(r: Row): UserIntegration {
 }
 
 export async function listUserIntegrations(): Promise<UserIntegration[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("user_integrations")

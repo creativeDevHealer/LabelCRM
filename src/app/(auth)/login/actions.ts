@@ -47,11 +47,13 @@ export async function signInWithPassword(
       "",
   });
 
-  // Honor an explicit `next` only when the user has finished onboarding.
+  // Honor explicit next for invite/sign flows even before onboarding completes.
   const destination =
-    next && data.user.user_metadata?.onboarding_completed === true
+    next && (next.startsWith("/invite/") || next.startsWith("/sign/"))
       ? next
-      : postAuthDestination(data.user);
+      : next && data.user.user_metadata?.onboarding_completed === true
+        ? next
+        : postAuthDestination(data.user);
 
   redirect(destination);
 }

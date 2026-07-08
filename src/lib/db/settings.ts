@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import {
   ACTIVITY_STATUS_LABEL,
   DEFAULT_NOTIFICATION_PREFS,
@@ -66,6 +67,7 @@ function rowToSettings(r: SettingsRow): SystemSettings {
 }
 
 export async function getSystemSettings(): Promise<SystemSettings> {
+  if (!(await crmReadAllowed())) return EMPTY_SYSTEM_SETTINGS;
   const supabase = await createClient();
   const { data } = await supabase
     .from("system_settings")
@@ -165,6 +167,7 @@ function rowToNotif(r: NotifRow): NotificationPreferences {
 }
 
 export async function getNotificationPreferences(): Promise<NotificationPreferences> {
+  if (!(await crmReadAllowed())) return DEFAULT_NOTIFICATION_PREFS;
   const supabase = await createClient();
   const { data } = await supabase
     .from("notification_preferences")
@@ -234,6 +237,7 @@ function rowToApiKey(r: ApiKeyRow): ApiKey {
 }
 
 export async function listApiKeys(): Promise<ApiKey[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("api_keys")
@@ -321,6 +325,7 @@ function rowToActivity(r: ActivityRow): ActivityLogEntry {
 }
 
 export async function listActivityLog(limit = 50): Promise<ActivityLogEntry[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("activity_log")

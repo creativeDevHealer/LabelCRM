@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import type {
   CustomFieldValue,
   LinkedEntityType,
@@ -63,6 +64,7 @@ async function getUserId(): Promise<string | null> {
 }
 
 export async function listTasks(): Promise<Task[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("tasks")
@@ -201,6 +203,7 @@ export async function setTasksStatus(
 export async function listTaskActivities(
   taskId: string,
 ): Promise<TaskActivity[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("task_activities")

@@ -166,48 +166,6 @@ export const BILLING_PLANS: BillingPlan[] = [
   },
 ];
 
-export type Subscription = {
-  planId: BillingPlanId;
-  active: boolean;
-  nextBillingDate: string;
-  maxUsers: number;
-};
-
-export const MOCK_SUBSCRIPTION: Subscription = {
-  planId: "growth",
-  active: true,
-  nextBillingDate: "2026-05-01",
-  maxUsers: 10,
-};
-
-export type PaymentMethod = {
-  brand: "mastercard" | "visa";
-  last4: string;
-  expMonth: number;
-  expYear: number;
-};
-
-export const MOCK_PAYMENT_METHOD: PaymentMethod = {
-  brand: "mastercard",
-  last4: "4592",
-  expMonth: 12,
-  expYear: 28,
-};
-
-export type Invoice = {
-  id: string;
-  number: string;
-  amount: number;
-  date: string;
-  status: "paid" | "pending" | "failed";
-};
-
-export const MOCK_INVOICES: Invoice[] = [
-  { id: "1", number: "2026-041", amount: 49.9, date: "2026-04-01", status: "paid" },
-  { id: "2", number: "2026-038", amount: 49.9, date: "2026-03-01", status: "paid" },
-  { id: "3", number: "2026-022", amount: 49.9, date: "2026-02-01", status: "paid" },
-];
-
 /** Tabs in the right-rail. Order matches the design. Notifications are
  *  configured per-user on /dashboard/profile, not in system settings,
  *  so the tab doesn't appear here. */

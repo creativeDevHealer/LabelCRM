@@ -1,6 +1,8 @@
 import { ProfileView } from "@/components/dashboard/ProfileView";
+import { billingReadAllowed } from "@/lib/billing/access";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getNotificationPreferences } from "@/lib/db/settings";
+import { DEFAULT_NOTIFICATION_PREFS } from "@/lib/db/settings-types";
 import { createClient } from "@/lib/supabase/server";
 
 /**
@@ -21,9 +23,10 @@ async function hasPasswordIdentity(): Promise<boolean> {
 }
 
 export default async function ProfilePage() {
+  const canRead = await billingReadAllowed();
   const [profile, notifications, supabase, hasPassword] = await Promise.all([
     getCurrentProfile(),
-    getNotificationPreferences(),
+    canRead ? getNotificationPreferences() : Promise.resolve(DEFAULT_NOTIFICATION_PREFS),
     createClient(),
     hasPasswordIdentity(),
   ]);

@@ -17,6 +17,7 @@ export default function VerifyPage() {
 function VerifyForm() {
   const searchParams = useSearchParams();
   const email = searchParams.get("email") ?? "";
+  const invite = searchParams.get("invite") ?? "";
 
   const [code, setCode] = React.useState<string[]>(["", "", "", "", "", ""]);
   const [error, setError] = React.useState<string | null>(null);
@@ -34,6 +35,7 @@ function VerifyForm() {
     const formData = new FormData();
     formData.set("email", email);
     formData.set("token", token);
+    if (invite) formData.set("invite", invite);
 
     startTransition(async () => {
       const result = await verifySignupOtp(formData);

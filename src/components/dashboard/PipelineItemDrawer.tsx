@@ -264,7 +264,7 @@ export function PipelineItemDrawer({
   const reminderBtnRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setTitleDraft(item.title);
     setDescriptionDraft(item.description);
     // eslint-disable-next-line react-hooks/exhaustive-deps

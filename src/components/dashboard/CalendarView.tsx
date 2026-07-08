@@ -6,6 +6,7 @@ import {
   type Calendar,
   type CalendarEvent,
   type CalendarView as ViewMode,
+  type CustomRecurrenceRule,
   type EventAvailability,
   type RecurrencePreset,
   MONTHS_HE,
@@ -343,11 +344,11 @@ export function CalendarView({
     const params = new URLSearchParams(window.location.search);
     if (params.get("new") !== "1") return;
     const linkedName = params.get("linkedContactName") ?? "";
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setNewEventLinkedName(linkedName);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setNewEventSeed({ start: new Date() });
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setNewEventOpen(true);
     const url = new URL(window.location.href);
     url.searchParams.delete("new");
@@ -402,7 +403,7 @@ export function CalendarView({
     try {
       const v = localStorage.getItem(VIEW_STORAGE_KEY);
       if (v === "month" || v === "week" || v === "day") {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setView(v);
       }
     } catch {
@@ -501,6 +502,7 @@ export function CalendarView({
     linkedEntity: string;
     location: string;
     recurrence: RecurrencePreset;
+    recurrenceRule: CustomRecurrenceRule | null;
     availability: EventAvailability;
     addMeet: boolean;
     participants: string[];
@@ -609,6 +611,7 @@ export function CalendarView({
                   allDay: snapshot.allDay,
                   reminderMinutes: snapshot.reminderMinutes,
                   recurrence: snapshot.recurrence,
+                  recurrenceRule: snapshot.recurrenceRule,
                   availability: snapshot.availability,
                   linkedEntity: snapshot.linkedEntity,
                   externalId: snapshot.externalId ?? null,
@@ -1121,6 +1124,7 @@ export function CalendarView({
                   allDay: editingEvent.allDay,
                   reminderMinutes: editingEvent.reminderMinutes,
                   recurrence: editingEvent.recurrence,
+                  recurrenceRule: editingEvent.recurrenceRule,
                   availability: editingEvent.availability,
                   meetLink: editingEvent.meetLink,
                   participants: editingEvent.participants,
@@ -1691,7 +1695,7 @@ function MiniCalendar({
   );
   React.useEffect(() => {
     // Re-anchor when the main view jumps to a different month.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setView(new Date(cursor.getFullYear(), cursor.getMonth(), 1));
   }, [cursor]);
 

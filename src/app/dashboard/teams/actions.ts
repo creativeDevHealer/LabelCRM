@@ -22,6 +22,7 @@ import {
   buildInvitationUrl,
   sendInvitationEmail,
 } from "@/lib/teams/send-invitation-email";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 /* ===========================================================================
  * Server actions exposed to client components for the team-management UX.
@@ -44,6 +45,8 @@ export async function listMyTeamsAction(): Promise<{
   teams: TeamWithRole[];
   currentTeamId: string | null;
 }> {
+  const gate = await billingReadGateError();
+  if (gate) return { teams: [], currentTeamId: null };
   const teams = await listMyTeams();
   const current = await getCurrentTeam();
   return { teams, currentTeamId: current?.id ?? null };
@@ -90,6 +93,8 @@ export async function createInvitationAction(input: {
   email: string;
   roleId: string | null;
 }): Promise<{ invitation?: TeamInvitation; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const email = input.email.trim().toLowerCase();
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
     return { error: "כתובת מייל לא תקינה" };
@@ -154,6 +159,8 @@ export async function createInvitationAction(input: {
  * ------------------------------------------------------------------------- */
 
 export async function revokeInvitationAction(id: string): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await revokeInvitation(id);
   revalidatePath("/dashboard/users");
   return res;
@@ -201,6 +208,8 @@ export async function listTeamRosterAction(teamId: string): Promise<{
   invitations: TeamInvitation[];
   error?: string;
 }> {
+  const gate = await billingReadGateError();
+  if (gate) return { members: [], invitations: [], error: gate };
   const supabase = await createClient();
   // Resolve owner so we can flag who's the admin in the UI.
   const { data: team } = await supabase
@@ -232,6 +241,8 @@ export async function removeTeamMemberAction(input: {
   teamId: string;
   userId: string;
 }): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await removeMembership(input);
   revalidatePath("/dashboard/users");
   return res;

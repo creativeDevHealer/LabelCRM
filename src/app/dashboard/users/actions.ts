@@ -22,6 +22,7 @@ import {
   buildInvitationUrl,
   sendInvitationEmail,
 } from "@/lib/teams/send-invitation-email";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/users");
 
@@ -32,6 +33,8 @@ const touch = () => revalidatePath("/dashboard/users");
  * actually be assigned work.
  */
 export async function listActiveTeamMembersAction(): Promise<TeamMember[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   try {
     const all = await listTeamMembers();
     return all.filter((m) => m.status === "active");
@@ -45,6 +48,8 @@ export async function listActiveTeamMembersAction(): Promise<TeamMember[]> {
 export async function createRoleAction(
   input: TeamRoleInput,
 ): Promise<{ data?: TeamRole; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createTeamRole(input);
   if (!res.error) touch();
   return res;
@@ -54,6 +59,8 @@ export async function updateRoleAction(
   id: string,
   patch: TeamRoleInput,
 ): Promise<{ data?: TeamRole; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateTeamRole(id, patch);
   if (!res.error) touch();
   return res;
@@ -62,6 +69,8 @@ export async function updateRoleAction(
 export async function deleteRoleAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteTeamRole(id);
   if (!res.error) touch();
   return res;
@@ -91,6 +100,8 @@ export async function deleteRoleAction(
 export async function createMemberAction(
   input: TeamMemberInput,
 ): Promise<{ data?: TeamMember; error?: string; inviteError?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createTeamMember(input);
   if (res.error || !res.data) {
     return res;
@@ -144,6 +155,8 @@ export async function updateMemberAction(
   id: string,
   patch: TeamMemberInput,
 ): Promise<{ data?: TeamMember; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateTeamMember(id, patch);
   if (res.error) return res;
   touch();
@@ -190,6 +203,8 @@ export async function updateMemberAction(
 export async function deleteMembersAction(
   ids: string[],
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteTeamMembers(ids);
   if (!res.error) touch();
   return res;
@@ -222,6 +237,8 @@ export async function deleteMembersAction(
 export async function resendVerificationEmailAction(
   id: string,
 ): Promise<{ sentAt?: string; mode?: "resend" | "invite"; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const supabase = await createClient();
 
   // 1. Look up the member's email + role — never trust client-supplied
@@ -342,6 +359,8 @@ export async function resendVerificationEmailAction(
 export async function uploadAvatarAction(
   formData: FormData,
 ): Promise<{ url?: string; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "קובץ חסר" };
   if (file.size === 0) return { error: "קובץ ריק" };

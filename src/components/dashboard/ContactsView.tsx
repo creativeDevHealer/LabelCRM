@@ -521,7 +521,7 @@ export function ContactsView({
     if (!targetId) return;
     const match = contacts.find((c) => c.id === targetId);
     if (match) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setOpenContact(match);
     }
     // Strip the param so a refresh doesn't keep re-opening the drawer.

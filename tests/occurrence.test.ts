@@ -21,7 +21,22 @@ describe("nextOccurrenceAtOrAfter", () => {
     ).toBeNull();
   });
 
-  it("treats custom recurrence as non-recurring", () => {
+  it("advances custom daily rules by interval", () => {
+    const first = "2026-01-10T09:00:00.000Z";
+    const rule = {
+      interval: 2,
+      unit: "day" as const,
+      days: [],
+      endType: "forever" as const,
+      endDate: null,
+      endCount: null,
+    };
+    const from = iso("2026-01-13T10:00:00Z");
+    const next = nextOccurrenceAtOrAfter(first, "custom", from, rule)!;
+    expect(new Date(next).toISOString()).toBe("2026-01-14T09:00:00.000Z");
+  });
+
+  it("returns null for custom without a rule payload", () => {
     const first = "2026-01-10T09:00:00.000Z";
     expect(
       nextOccurrenceAtOrAfter(first, "custom", iso("2026-02-01T00:00:00Z")),

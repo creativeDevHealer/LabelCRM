@@ -1,10 +1,12 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import type {
   Calendar,
   CalendarEvent,
   CalendarEventInput,
   CalendarInput,
 } from "@/lib/db/calendar-types";
+import { parseCustomRecurrenceRule } from "@/lib/reminders/occurrence";
 
 export type {
   Calendar,
@@ -50,6 +52,7 @@ type EventRow = {
   // Added by the 20260703130000 migration. jsonb string[]; older DBs
   // return undefined and rowToEvent defaults to [].
   participants?: string[] | null;
+  recurrence_rule?: Record<string, unknown> | null;
   created_at: string;
 };
 
@@ -87,16 +90,23 @@ const EVENT_SELECT_FULL = `${EVENT_SELECT_WITH_91}, source_calendar_id, is_task`
 // keeps every other spec-9.1 column intact.
 const EVENT_SELECT_WITH_MEET = `${EVENT_SELECT_FULL}, meet_link`; // 20260703120000
 const EVENT_SELECT_WITH_PARTICIPANTS = `${EVENT_SELECT_WITH_MEET}, participants`; // 20260703130000
+const EVENT_SELECT_WITH_RECURRENCE = `${EVENT_SELECT_WITH_PARTICIPANTS}, recurrence_rule`; // 20260708120000
 let eventSelectHasSpec91 = true;
 let eventSelectHasSourceCalendar = true;
 let eventSelectHasMeetLink = true;
 let eventSelectHasParticipants = true;
+let eventSelectHasRecurrenceRule = true;
 const EVENT_SELECT = () => {
   if (eventSelectHasSourceCalendar) {
     if (!eventSelectHasMeetLink) return EVENT_SELECT_FULL;
-    return eventSelectHasParticipants
-      ? EVENT_SELECT_WITH_PARTICIPANTS
-      : EVENT_SELECT_WITH_MEET;
+    if (!eventSelectHasParticipants) {
+      return eventSelectHasRecurrenceRule
+        ? EVENT_SELECT_WITH_RECURRENCE.replace(", participants", "")
+        : EVENT_SELECT_WITH_MEET;
+    }
+    return eventSelectHasRecurrenceRule
+      ? EVENT_SELECT_WITH_RECURRENCE
+      : EVENT_SELECT_WITH_PARTICIPANTS;
   }
   if (eventSelectHasSpec91) return EVENT_SELECT_WITH_91;
   return EVENT_SELECT_BASE;
@@ -112,6 +122,12 @@ function isMissingParticipantsError(
 ): boolean {
   if (!err?.message) return false;
   return /column\s+"?participants"?\s+does not exist/i.test(err.message);
+}
+function isMissingRecurrenceRuleError(
+  err: { message?: string } | null,
+): boolean {
+  if (!err?.message) return false;
+  return /column\s+"?recurrence_rule"?\s+does not exist/i.test(err.message);
 }
 function isMissingSourceCalendarError(
   err: { message?: string } | null,
@@ -182,6 +198,7 @@ function rowToEvent(r: EventRow): CalendarEvent {
     participants: Array.isArray(r.participants)
       ? r.participants.filter((p): p is string => typeof p === "string")
       : [],
+    recurrenceRule: parseCustomRecurrenceRule(r.recurrence_rule),
     createdAt: r.created_at,
   };
 }
@@ -197,6 +214,7 @@ async function getUserId(): Promise<string | null> {
 // ---------------------------------------------------------------------------
 
 export async function listCalendars(): Promise<Calendar[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   let res = await supabase
     .from("calendars")
@@ -317,6 +335,7 @@ export async function deleteCalendar(
 // ---------------------------------------------------------------------------
 
 export async function listCalendarEvents(): Promise<CalendarEvent[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   // Try FULL select first. Two-tier fallback: missing source_calendar_id
   // drops only that column (keeps external_id/source intact — they're
@@ -439,11 +458,29 @@ export async function createCalendarEvent(
   if (eventSelectHasParticipants) {
     insertRow.participants = input.participants ?? [];
   }
+  if (eventSelectHasRecurrenceRule) {
+    insertRow.recurrence_rule =
+      input.recurrence === "custom" ? (input.recurrenceRule ?? null) : null;
+  }
   let res = await supabase
     .from("calendar_events")
     .insert(insertRow)
     .select(EVENT_SELECT())
     .single();
+  // Tier -2 fallback — recurrence_rule column missing.
+  if (
+    res.error &&
+    eventSelectHasRecurrenceRule &&
+    isMissingRecurrenceRuleError(res.error)
+  ) {
+    eventSelectHasRecurrenceRule = false;
+    delete insertRow.recurrence_rule;
+    res = (await supabase
+      .from("calendar_events")
+      .insert(insertRow)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
   // Tier -1 fallback — participants column missing (newest migration).
   if (
     res.error &&
@@ -570,6 +607,16 @@ export async function updateCalendarEvent(
   if (patch.participants !== undefined && eventSelectHasParticipants) {
     row.participants = patch.participants;
   }
+  if (patch.recurrenceRule !== undefined && eventSelectHasRecurrenceRule) {
+    row.recurrence_rule = patch.recurrenceRule;
+  }
+  if (
+    patch.recurrence !== undefined &&
+    patch.recurrence !== "custom" &&
+    eventSelectHasRecurrenceRule
+  ) {
+    row.recurrence_rule = null;
+  }
   const supabase = await createClient();
   let res = await supabase
     .from("calendar_events")
@@ -577,6 +624,20 @@ export async function updateCalendarEvent(
     .eq("id", id)
     .select(EVENT_SELECT())
     .single();
+  if (
+    res.error &&
+    eventSelectHasRecurrenceRule &&
+    isMissingRecurrenceRuleError(res.error)
+  ) {
+    eventSelectHasRecurrenceRule = false;
+    delete row.recurrence_rule;
+    res = (await supabase
+      .from("calendar_events")
+      .update(row)
+      .eq("id", id)
+      .select(EVENT_SELECT())
+      .single()) as unknown as typeof res;
+  }
   if (
     res.error &&
     eventSelectHasParticipants &&

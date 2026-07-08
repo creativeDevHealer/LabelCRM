@@ -1,4 +1,5 @@
 import { PipelinesView } from "@/components/dashboard/PipelinesView";
+import { billingReadAllowed } from "@/lib/billing/access";
 import {
   ensureDefaultPipeline,
   listPipelineItems,
@@ -9,17 +10,20 @@ import { listTasks } from "@/lib/db/tasks";
 import { getCurrentProfile } from "@/lib/db/profile";
 
 export default async function PipelinePage() {
-  // Make sure a default pipeline exists so the first visit has something to
-  // render. Subsequent loads short-circuit since the helper checks first.
-  await ensureDefaultPipeline();
+  const canRead = await billingReadAllowed();
+  if (canRead) {
+    await ensureDefaultPipeline();
+  }
 
-  const [pipelines, items, contacts, tasks, profile] = await Promise.all([
-    listPipelines(),
-    listPipelineItems(),
-    listContacts(),
-    listTasks(),
-    getCurrentProfile(),
-  ]);
+  const [pipelines, items, contacts, tasks, profile] = canRead
+    ? await Promise.all([
+        listPipelines(),
+        listPipelineItems(),
+        listContacts(),
+        listTasks(),
+        getCurrentProfile(),
+      ])
+    : [[], [], [], [], await getCurrentProfile()];
 
   return (
     <PipelinesView

@@ -1,7 +1,8 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { billingReadAllowed } from "@/lib/billing/access";
 import { getCurrentProfile } from "@/lib/db/profile";
-import { getDashboardSnapshot } from "@/lib/db/dashboard";
+import { getDashboardSnapshot, defaultDashboardRange } from "@/lib/db/dashboard";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 
 /**
@@ -34,7 +35,19 @@ export default async function DashboardPage() {
 
   const userEmail = (claims.email as string | undefined) ?? "";
   const profile = await getCurrentProfile();
-  const snapshot = await getDashboardSnapshot();
+  const canRead = await billingReadAllowed();
+  const snapshot = canRead
+    ? await getDashboardSnapshot()
+    : {
+        kpis: [],
+        leadSources: [],
+        monthlyRevenue: [],
+        urgentTasks: [],
+        upcomingMeetings: [],
+        activePipelineItems: [],
+        aiInsights: [],
+        range: defaultDashboardRange(),
+      };
 
   // Greeting uses the profile's first name when set, otherwise falls
   // back to the email's local part. Avoids "Hello, undefined!" on

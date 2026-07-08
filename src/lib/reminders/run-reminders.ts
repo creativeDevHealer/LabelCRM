@@ -19,9 +19,9 @@ import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { notificationDomain } from "@/lib/db/notification-types";
 import { isResendConfigured, sendResendEmail } from "@/lib/email/resend-client";
 import { renderBrandedEmail } from "@/lib/email/templates";
-import { dueRecurringOccurrence } from "@/lib/reminders/occurrence";
+import { dueRecurringOccurrence, parseCustomRecurrenceRule } from "@/lib/reminders/occurrence";
 
-const RECURRING_KINDS = ["daily", "weekly", "monthly", "yearly"];
+const RECURRING_KINDS = ["daily", "weekly", "monthly", "yearly", "custom"];
 
 export type ReminderRunResult = {
   ok: boolean;
@@ -114,7 +114,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
   const { data: recurringRows } = await admin
     .from("calendar_events")
     .select(
-      "id, user_id, title, starts_at, reminder_minutes, meet_link, location, recurrence, reminder_last_occurrence",
+      "id, user_id, title, starts_at, reminder_minutes, meet_link, location, recurrence, reminder_last_occurrence, recurrence_rule",
     )
     .in("recurrence", RECURRING_KINDS)
     .gt("reminder_minutes", 0)
@@ -127,6 +127,10 @@ export async function runReminders(): Promise<ReminderRunResult> {
       reminderMinutes: (r.reminder_minutes as number) ?? 0,
       nowMs: now,
       lastRemindedIso: (r.reminder_last_occurrence as string | null) ?? null,
+      customRule:
+        r.recurrence === "custom"
+          ? parseCustomRecurrenceRule(r.recurrence_rule)
+          : null,
     });
     if (!occurrenceIso) continue;
     recurringToRemind.push({

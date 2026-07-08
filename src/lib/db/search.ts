@@ -3,6 +3,7 @@ import { listTasks } from "@/lib/db/tasks";
 import { listPipelineItems } from "@/lib/db/pipelines";
 import { listDocuments } from "@/lib/db/documents";
 import { contactTypeLabel } from "@/lib/db/contact-types";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 
 export type SearchResultType = "contact" | "task" | "pipeline" | "document";
 
@@ -45,6 +46,7 @@ function match(haystack: (string | null | undefined)[], q: string): boolean {
 export async function globalSearch(query: string): Promise<SearchResults> {
   const q = query.trim().toLowerCase();
   if (q.length < 2) return EMPTY;
+  if (!(await crmReadAllowed())) return EMPTY;
 
   const [contacts, tasks, items, documents] = await Promise.all([
     listContacts().catch(() => []),

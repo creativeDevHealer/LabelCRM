@@ -441,7 +441,7 @@ export function PipelinesView({
     if (!targetId) return;
     const match = items.find((i) => i.id === targetId);
     if (match) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setOpenItem(match);
     }
     const url = new URL(window.location.href);
@@ -463,9 +463,9 @@ export function PipelinesView({
     const params = new URLSearchParams(window.location.search);
     if (params.get("new") !== "1") return;
     const cid = params.get("contactId") ?? undefined;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     if (cid) setNewItemContactId(cid);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setNewItemOpen(true);
     const url = new URL(window.location.href);
     url.searchParams.delete("new");
@@ -599,7 +599,7 @@ export function PipelinesView({
   React.useEffect(() => {
     try {
       const v = localStorage.getItem(VIEW_STORAGE_KEY);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       if (v === "list" || v === "kanban") setView(v);
       setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
@@ -2388,7 +2388,7 @@ function HideColumnsButton({
 
   React.useEffect(() => {
     if (!open) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setCoords(null);
       return;
     }
@@ -3194,7 +3194,7 @@ function StageVisibilityButton({
 
   React.useEffect(() => {
     if (!open) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setCoords(null);
       return;
     }
@@ -3614,7 +3614,7 @@ function FilterButton({
 
   React.useEffect(() => {
     if (!open) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setCoords(null);
       return;
     }
@@ -3752,7 +3752,7 @@ function PipelinePicker({
 
   React.useEffect(() => {
     if (!open) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setCoords(null);
       return;
     }

@@ -8,6 +8,7 @@ import {
   type UserIntegration,
 } from "@/lib/db/integrations";
 import { INTEGRATIONS_CATALOG } from "@/lib/db/integrations-catalog";
+import { billingGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/integrations");
 
@@ -22,6 +23,8 @@ export async function connectIntegrationAction(
   config: Record<string, unknown>,
   state: IntegrationState = "connected",
 ): Promise<{ data?: UserIntegration; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const entry = INTEGRATIONS_CATALOG.find((c) => c.id === integrationId);
   if (!entry) return { error: "אינטגרציה לא קיימת" };
   if (entry.comingSoon) return { error: "אינטגרציה זו עדיין לא זמינה" };
@@ -38,6 +41,8 @@ export async function connectIntegrationAction(
 export async function disconnectIntegrationAction(
   integrationId: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await disconnectUserIntegration(integrationId);
   if (!res.error) touch();
   return res;

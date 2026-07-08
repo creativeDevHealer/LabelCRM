@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { hashPassword, verifyPassword } from "@/lib/db/password-hash";
 import { sanitizeDocumentForRecipient } from "@/lib/db/document-types";
 import type {
@@ -182,6 +183,7 @@ function randomToken(): string {
 }
 
 export async function listDocuments(): Promise<CrmDocument[]> {
+  if (!(await crmReadAllowed())) return [];
   const userId = await getUserId();
   if (!userId) return [];
   const supabase = await createClient();
@@ -733,6 +735,7 @@ export async function submitSignature(
 export async function listDocumentActivities(
   documentId: string,
 ): Promise<DocumentActivity[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("document_activities")

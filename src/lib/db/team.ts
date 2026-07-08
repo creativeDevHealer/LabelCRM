@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import {
   DEFAULT_SYSTEM_PERMISSIONS,
   emptyModulePermissions,
@@ -158,6 +159,7 @@ async function getUserId(): Promise<string | null> {
  * ========================================================================= */
 
 export async function listTeamRoles(): Promise<TeamRole[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("team_roles")
@@ -303,6 +305,7 @@ async function applyInvitationStatuses(
 }
 
 export async function listTeamMembers(): Promise<TeamMember[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   // Spec 11 migration may not be applied yet — fall back to base
   // columns if the SELECT errors on a spec-11 column. The verdict is

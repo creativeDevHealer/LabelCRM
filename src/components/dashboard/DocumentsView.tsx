@@ -208,9 +208,9 @@ export function DocumentsView({
     const params = new URLSearchParams(window.location.search);
     if (params.get("new") !== "1") return;
     const cid = params.get("contactId") ?? undefined;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     if (cid) setNewDocInitialRecipientId(cid);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setNewDocOpen(true);
     const url = new URL(window.location.href);
     url.searchParams.delete("new");
@@ -226,7 +226,7 @@ export function DocumentsView({
     const targetId = params.get("openDoc");
     if (!targetId) return;
     const found = documents.find((d) => d.id === targetId);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     if (found) setOpenDoc(found);
     const url = new URL(window.location.href);
     url.searchParams.delete("openDoc");
@@ -435,7 +435,7 @@ export function DocumentsView({
   React.useEffect(() => {
     try {
       const w = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       if (w) setColWidths(JSON.parse(w));
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
       setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");

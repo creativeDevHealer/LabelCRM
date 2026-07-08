@@ -341,21 +341,7 @@ export function NewUserDialog({
             </Field>
           </div>
 
-          {/* Spec 11.3 — email verification status + resend control.
-              Only shown when editing an EXISTING user (a brand-new
-              user has no id yet to verify).
-
-              ⚠️ TODO(client-confirmation) — the meaning of the
-              verified chip + the behavior of the resend button are
-              both pending product sign-off. The admin doesn't have
-              access to the team member's inbox, so the UX semantics
-              depend on whether team members log in themselves or
-              are pure reference records. See the full discussion in
-              `app/dashboard/users/actions.ts` →
-              `resendVerificationEmailAction` header comment. If we
-              switch to the admin-manual-toggle interpretation, this
-              entire block becomes a single click-to-toggle pill and
-              the resend cooldown state above can be deleted. */}
+          {/* Invitation status + resend for existing team members. */}
           {isEdit && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--color-border-soft)] bg-white px-4 py-3">
               <div className="flex items-center gap-2.5">

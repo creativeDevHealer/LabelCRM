@@ -3,10 +3,10 @@
   "crons": [
     {
       "path": "/api/cron/reminders",
-      "schedule": "*/15 * * * *"
+      "schedule": "0 * * * *"
     },
     {
-      "path": "/api/cron/charge-tranzila",
+      "path": "/api/cron/daily-maintenance",
       "schedule": "0 3 * * *"
     }
   ]

@@ -12,6 +12,7 @@
  */
 
 import { listCalendarEvents } from "@/lib/db/calendars";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { listPipelineItems, listPipelines } from "@/lib/db/pipelines";
 import { listTasks } from "@/lib/db/tasks";
 import {
@@ -160,6 +161,18 @@ export async function getDashboardSnapshot(
   range?: DashboardRange,
 ): Promise<DashboardSnapshot> {
   const effectiveRange = range ?? defaultDashboardRange();
+  if (!(await crmReadAllowed())) {
+    return {
+      kpis: [],
+      leadSources: [],
+      monthlyRevenue: [],
+      urgentTasks: [],
+      upcomingMeetings: [],
+      activePipelineItems: [],
+      aiInsights: [],
+      range: effectiveRange,
+    };
+  }
 
   // Parallelise the underlying fetches — they're independent.
   const [pipelinesRes, itemsRes, tasksRes, eventsRes] = await Promise.allSettled([
@@ -843,6 +856,13 @@ export async function getDashboardInsightsData(
   metrics: DashboardInsightMetrics;
   heuristic: DashboardAiInsight[];
 }> {
+  if (!(await crmReadAllowed())) {
+    const effectiveRange = range ?? defaultDashboardRange();
+    return {
+      metrics: buildInsightMetrics([], [], [], [], effectiveRange),
+      heuristic: [],
+    };
+  }
   const effectiveRange = range ?? defaultDashboardRange();
   const [pipelinesRes, itemsRes, tasksRes, eventsRes] = await Promise.allSettled([
     safelyListPipelines(),

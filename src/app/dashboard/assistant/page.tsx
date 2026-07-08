@@ -1,4 +1,5 @@
 import { AssistantView } from "@/components/dashboard/AssistantView";
+import { billingReadAllowed } from "@/lib/billing/access";
 import { listCalendarEvents } from "@/lib/db/calendars";
 import { listTasks } from "@/lib/db/tasks";
 import { getCurrentProfile } from "@/lib/db/profile";
@@ -6,12 +7,15 @@ import { loadAssistantChatHistory } from "@/lib/db/assistant-chat";
 import { eventsOnDay } from "@/lib/db/calendar-types";
 
 export default async function AssistantPage() {
-  const [events, tasks, profile, chatHistory] = await Promise.all([
-    listCalendarEvents(),
-    listTasks(),
-    getCurrentProfile(),
-    loadAssistantChatHistory(),
-  ]);
+  const canRead = await billingReadAllowed();
+  const [events, tasks, profile, chatHistory] = canRead
+    ? await Promise.all([
+        listCalendarEvents(),
+        listTasks(),
+        getCurrentProfile(),
+        loadAssistantChatHistory(),
+      ])
+    : [[], [], await getCurrentProfile(), []];
   // Today's meetings — feed through the calendar's `eventsOnDay` so
   // recurring events expand naturally.
   const today = new Date();

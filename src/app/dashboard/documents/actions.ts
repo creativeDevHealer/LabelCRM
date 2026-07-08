@@ -24,12 +24,15 @@ import {
 } from "@/lib/db/documents";
 import { createClient } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/db/notifications";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/documents");
 
 /** Server-action wrapper around `listDocuments`. Used by the contact
  *  drawer's "Attach existing signature" picker. */
 export async function listDocumentsAction(): Promise<CrmDocument[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   try {
     return await listDocuments();
   } catch {
@@ -40,6 +43,8 @@ export async function listDocumentsAction(): Promise<CrmDocument[]> {
 export async function createDocumentAction(
   input: DocumentInput,
 ): Promise<{ data?: CrmDocument; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createDocument(input);
   if (!res.error) touch();
   return res;
@@ -49,6 +54,8 @@ export async function updateDocumentAction(
   id: string,
   patch: Partial<DocumentInput>,
 ): Promise<{ data?: CrmDocument; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateDocument(id, patch);
   if (!res.error) touch();
   return res;
@@ -57,6 +64,8 @@ export async function updateDocumentAction(
 export async function deleteDocumentsAction(
   ids: string[],
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteDocuments(ids);
   if (!res.error) touch();
   return res;
@@ -66,6 +75,8 @@ export async function setDocumentsStatusAction(
   ids: string[],
   status: DocumentStatus,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await setDocumentsStatus(ids, status);
   if (!res.error) touch();
   return res;
@@ -80,6 +91,8 @@ export async function uploadDocumentPdfAction(
   filename: string,
   base64: string,
 ): Promise<{ path?: string; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   // Decode base64 → bytes. Server-side: Buffer is available.
   const bytes = Buffer.from(base64, "base64");
   const res = await uploadDocumentPdf(
@@ -101,6 +114,8 @@ export async function attachPdfToDocumentAction(
   pdfName: string,
   signatureFields: DocumentInput["signatureFields"],
 ): Promise<{ data?: CrmDocument; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateDocument(id, {
     pdfPath,
     pdfName,
@@ -202,6 +217,8 @@ export async function unlockDocumentAction(
 export async function resetDocumentSignaturesAction(
   id: string,
 ): Promise<{ data?: CrmDocument; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await resetDocumentSignatures(id);
   if (!res.error) touch();
   return res;
@@ -210,6 +227,8 @@ export async function resetDocumentSignaturesAction(
 export async function getDocumentActivitiesAction(
   documentId: string,
 ): Promise<DocumentActivity[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   return listDocumentActivities(documentId);
 }
 
@@ -220,6 +239,8 @@ export async function createDocumentActivityAction(
   role = "",
   occurredAt?: string,
 ): Promise<{ data?: DocumentActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createDocumentActivity(
     documentId,
     body,
@@ -235,6 +256,8 @@ export async function updateDocumentActivityAction(
   id: string,
   patch: { body?: string; occurredAt?: string },
 ): Promise<{ data?: DocumentActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateDocumentActivity(id, patch);
   if (!res.error) touch();
   return res;
@@ -243,6 +266,8 @@ export async function updateDocumentActivityAction(
 export async function deleteDocumentActivityAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteDocumentActivity(id);
   if (!res.error) touch();
   return res;

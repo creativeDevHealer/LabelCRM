@@ -40,7 +40,7 @@ export async function processLeadgenChange(opts: {
 }): Promise<void> {
   const admin = tryCreateAdminClient();
   if (!admin) {
-    // eslint-disable-next-line no-console
+     
     console.error(
       "[fb-lead-processor] SUPABASE_SERVICE_ROLE_KEY not configured — cannot process leads",
     );

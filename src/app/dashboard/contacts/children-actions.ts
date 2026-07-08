@@ -23,11 +23,24 @@ import {
   type ContactDocument,
 } from "@/lib/db/contact-children";
 
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+
 const touch = () => revalidatePath("/dashboard/contacts");
+
+const EMPTY_CHILDREN: ContactChildren = {
+  tasks: [],
+  processes: [],
+  linkedProcesses: [],
+  meetings: [],
+  activities: [],
+  documents: [],
+};
 
 export async function getContactChildrenAction(
   contactId: string,
 ): Promise<ContactChildren> {
+  const gate = await billingReadGateError();
+  if (gate) return EMPTY_CHILDREN;
   return getContactChildren(contactId);
 }
 
@@ -36,6 +49,8 @@ export async function createContactTaskAction(
   title: string,
   subtitle = "",
 ): Promise<{ data?: ContactTask; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createContactTask(contactId, title, subtitle);
   if (!res.error) touch();
   return res;
@@ -46,6 +61,8 @@ export async function createContactProcessAction(
   title: string,
   subtitle = "",
 ): Promise<{ data?: ContactProcess; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createContactProcess(contactId, title, subtitle);
   if (!res.error) touch();
   return res;
@@ -56,6 +73,8 @@ export async function createContactMeetingAction(
   title: string,
   detail = "",
 ): Promise<{ data?: ContactMeeting; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createContactMeeting(contactId, title, detail);
   if (!res.error) touch();
   return res;
@@ -68,6 +87,8 @@ export async function createContactActivityAction(
   role = "",
   occurredAt?: string,
 ): Promise<{ data?: ContactActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createContactActivity(
     contactId,
     body,
@@ -83,6 +104,8 @@ export async function updateContactActivityAction(
   id: string,
   patch: { body?: string; occurredAt?: string },
 ): Promise<{ data?: ContactActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateContactActivity(id, patch);
   if (!res.error) touch();
   return res;
@@ -91,6 +114,8 @@ export async function updateContactActivityAction(
 export async function deleteContactActivityAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteContactActivity(id);
   if (!res.error) touch();
   return res;
@@ -100,6 +125,8 @@ export async function uploadContactDocumentAction(
   contactId: string,
   formData: FormData,
 ): Promise<{ data?: ContactDocument; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
     return { error: "לא נבחר קובץ" };
@@ -161,6 +188,8 @@ function serverValidateAttachment(file: File): string | null {
 export async function deleteContactProcessRowAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteContactProcessRow(id);
   if (!res.error) touch();
   return res;
@@ -169,6 +198,8 @@ export async function deleteContactProcessRowAction(
 export async function deleteContactMeetingRowAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteContactMeetingRow(id);
   if (!res.error) touch();
   return res;
@@ -177,6 +208,8 @@ export async function deleteContactMeetingRowAction(
 export async function deleteContactLinkedProcessRowAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteContactLinkedProcessRow(id);
   if (!res.error) touch();
   return res;
@@ -185,6 +218,8 @@ export async function deleteContactLinkedProcessRowAction(
 export async function deleteContactDocumentRowAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteContactDocumentRow(id);
   if (!res.error) touch();
   return res;
@@ -199,5 +234,7 @@ export async function deleteContactDocumentRowAction(
 export async function signContactDocumentUrlAction(
   id: string,
 ): Promise<{ url?: string; error?: string }> {
+  const gate = await billingReadGateError();
+  if (gate) return { error: gate };
   return signContactDocumentUrl(id);
 }

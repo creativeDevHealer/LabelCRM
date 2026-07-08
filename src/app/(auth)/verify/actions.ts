@@ -3,6 +3,8 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
+import { recordActivity } from "@/lib/activity-log";
+import { acceptInvitation } from "@/lib/db/teams";
 
 export type VerifyResult = { error: string } | undefined;
 
@@ -11,6 +13,7 @@ export async function verifySignupOtp(
 ): Promise<VerifyResult> {
   const email = String(formData.get("email") ?? "").trim();
   const token = String(formData.get("token") ?? "").trim();
+  const inviteToken = String(formData.get("invite") ?? "").trim();
 
   if (!email) return { error: "כתובת דוא׳ל חסרה" };
   if (token.length === 0) return { error: "יש להזין את הקוד שקיבלת בדוא׳ל" };
@@ -30,6 +33,29 @@ export async function verifySignupOtp(
       return { error: "קוד שגוי. בדוק את הקוד שקיבלת בדוא׳ל." };
     }
     return { error: error.message };
+  }
+
+  if (data.user) {
+    await recordActivity({
+      status: "success",
+      userId: data.user.id,
+      actorEmail: data.user.email ?? email,
+      actorName:
+        (data.user.user_metadata?.full_name as string | undefined) ??
+        (data.user.user_metadata?.name as string | undefined) ??
+        "",
+    });
+  }
+
+  const pendingInvite =
+    inviteToken ||
+    (data.user?.user_metadata?.invited_team_token as string | undefined)?.trim() ||
+    "";
+  if (pendingInvite) {
+    const accepted = await acceptInvitation(pendingInvite);
+    if (!accepted.error) {
+      redirect("/dashboard");
+    }
   }
 
   redirect(postAuthDestination(data.user));

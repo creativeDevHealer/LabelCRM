@@ -12,6 +12,7 @@ import {
   type ContactStatus,
 } from "@/lib/db/contacts";
 import { importedRowToContactInput } from "@/lib/db/contact-types";
+import { billingGateError } from "@/lib/billing/access";
 
 // Each action verifies auth/ownership inside the data layer (RLS + the
 // getUserId guard), then revalidates the contacts route so a hard navigation
@@ -20,6 +21,8 @@ import { importedRowToContactInput } from "@/lib/db/contact-types";
 export async function createContactAction(
   input: ContactInput,
 ): Promise<{ data?: Contact; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createContact(input);
   if (!res.error) revalidatePath("/dashboard/contacts");
   return res;
@@ -35,6 +38,8 @@ export async function importContactsAction(
   rows: Record<string, string>[],
   customFields: { id: string }[] = [],
 ): Promise<{ created: number; skipped: number; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { created: 0, skipped: 0, error: gate };
   const inputs = rows
     .map((r) => importedRowToContactInput(r, customFields))
     .filter((c): c is NonNullable<typeof c> => c !== null);
@@ -54,6 +59,8 @@ export async function updateContactAction(
   id: string,
   patch: Partial<ContactInput>,
 ): Promise<{ data?: Contact; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateContact(id, patch);
   if (!res.error) revalidatePath("/dashboard/contacts");
   return res;
@@ -62,6 +69,8 @@ export async function updateContactAction(
 export async function deleteContactsAction(
   ids: string[],
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteContacts(ids);
   if (!res.error) revalidatePath("/dashboard/contacts");
   return res;
@@ -71,6 +80,8 @@ export async function setContactsStatusAction(
   ids: string[],
   status: ContactStatus,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await setContactsStatus(ids, status);
   if (!res.error) revalidatePath("/dashboard/contacts");
   return res;

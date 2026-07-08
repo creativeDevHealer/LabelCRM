@@ -144,7 +144,7 @@ export function NewDocumentDialog({
   const [pdfPageCount, setPdfPageCount] = React.useState<number | null>(null);
   React.useEffect(() => {
     if (!pdfFile) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setPdfPageCount(null);
       return;
     }
@@ -810,7 +810,7 @@ function SignatureFieldsEditor({
   React.useEffect(() => {
     if (pageCount == null) return;
     if (currentPage > pageCount) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setCurrentPage(pageCount);
     }
     const overflow = fields.some((f) => f.page > pageCount);

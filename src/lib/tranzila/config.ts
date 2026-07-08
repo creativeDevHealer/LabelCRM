@@ -12,7 +12,14 @@ import { BILLING_PLANS, type BillingPlanId } from "@/lib/db/settings-types";
 /** Only paid plans are purchasable via Tranzila. */
 export type PaidPlanId = Extract<BillingPlanId, "growth" | "advanced">;
 export type Cadence = "monthly" | "yearly";
-export type CheckoutMode = "immediate" | "trial";
+// "update_card" captures a fresh card token (sum=0, like trial) but does NOT
+// change access/plan — it just replaces the saved payment method.
+export type CheckoutMode = "immediate" | "trial" | "update_card";
+
+/** Modes that only capture a card token (no charge today). */
+export function isCaptureOnlyMode(mode: CheckoutMode): boolean {
+  return mode === "trial" || mode === "update_card";
+}
 
 export function isPaidPlan(value: unknown): value is PaidPlanId {
   return value === "growth" || value === "advanced";

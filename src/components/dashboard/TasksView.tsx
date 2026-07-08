@@ -569,7 +569,7 @@ export function TasksView({
     if (!targetId) return;
     const match = contacts.find((t) => t.id === targetId);
     if (match) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setOpenContact(match);
     }
     const url = new URL(window.location.href);

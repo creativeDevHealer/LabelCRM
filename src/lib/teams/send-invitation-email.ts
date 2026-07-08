@@ -11,7 +11,7 @@ export function buildInvitationUrl(token: string): string {
     process.env.VERCEL_URL ??
     "http://localhost:3000";
   const normalised = base.startsWith("http") ? base : `https://${base}`;
-  return `${normalised}/dashboard/invitations/${token}`;
+  return `${normalised}/invite/${token}`;
 }
 
 export async function sendInvitationEmail(input: {

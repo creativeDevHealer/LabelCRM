@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import {
   EMPTY_EXTENDED,
   EMPTY_UTM,
@@ -99,6 +100,7 @@ async function getUserId(): Promise<string | null> {
  * when there is no session or on error (caller renders an empty grid).
  */
 export async function listContacts(): Promise<Contact[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("contacts")

@@ -114,7 +114,11 @@ function buildUserPrompt(m: DashboardInsightMetrics): string {
 הפק את התובנות.`;
 }
 
-/** Validate + normalise the model's JSON into our insight shape. */
+/** Validate + normalise the model's JSON into our insight shape. Exported for tests. */
+export function parseAiInsightsJson(parsed: unknown): DashboardAiInsight[] {
+  return coerceInsights(parsed);
+}
+
 function coerceInsights(parsed: unknown): DashboardAiInsight[] {
   if (!parsed || typeof parsed !== "object") return [];
   const arr = (parsed as { insights?: unknown }).insights;

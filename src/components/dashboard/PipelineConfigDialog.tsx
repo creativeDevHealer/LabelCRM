@@ -65,7 +65,7 @@ export function PipelineConfigDialog({
   } | null>(null);
 
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setName(pipeline.name);
     setDescription(pipeline.description);
     setStages(pipeline.stages);

@@ -234,10 +234,10 @@ export function UsersView({
       const raw = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, number>;
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         if (parsed && typeof parsed === "object") setColWidths(parsed);
       }
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
     } catch {
       /* ignore */
@@ -248,11 +248,11 @@ export function UsersView({
   React.useEffect(() => {
     const stored = loadSegments(SEGMENTS_STORAGE_KEY);
     if (stored) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setSegments(stored.segments?.length ? stored.segments : DEFAULT_SEGMENTS);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setActiveSegment(stored.activeSegment ?? 0);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
+       
       setSavedSegments(
         (stored.saved as Record<string, SavedSegment>) ?? {},
       );
@@ -263,7 +263,7 @@ export function UsersView({
         : undefined;
       if (seg) {
         if (seg.filters) {
-          // eslint-disable-next-line react-hooks/set-state-in-effect
+           
           setFilters(
             normalizeFiltersShared<UserColKey>(
               seg.filters,
@@ -272,19 +272,19 @@ export function UsersView({
             ),
           );
         }
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setHiddenCols(new Set(seg.hiddenCols ?? []));
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setGroupKey(seg.groupKey ?? null);
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setSortKey(seg.sortKey ?? null);
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setSortDir(seg.sortDir ?? "asc");
       }
     }
     try {
       if (localStorage.getItem(SEGMENTS_COLLAPSED_KEY) === "1") {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setSegmentsCollapsed(true);
       }
     } catch {

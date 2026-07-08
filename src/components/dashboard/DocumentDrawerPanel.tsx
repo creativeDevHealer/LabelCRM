@@ -305,11 +305,11 @@ export function DocumentDrawerPanel({
   const [internalNotesDraft, setInternalNotesDraft] = React.useState(doc.notes);
   const [emailNotesDraft, setEmailNotesDraft] = React.useState(doc.emailNotes);
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setInternalNotesDraft(doc.notes);
   }, [doc.id, doc.notes]);
   React.useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+     
     setEmailNotesDraft(doc.emailNotes);
   }, [doc.id, doc.emailNotes]);
   // PDF preview collapsed state. Persisted across mounts so the user's
@@ -328,7 +328,7 @@ export function DocumentDrawerPanel({
     try {
       const v = localStorage.getItem("doc-drawer-pdf-collapsed");
       if (v === "1") {
-        // eslint-disable-next-line react-hooks/set-state-in-effect
+         
         setPdfCollapsed(true);
       }
     } catch {

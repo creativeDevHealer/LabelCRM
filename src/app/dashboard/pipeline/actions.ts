@@ -28,6 +28,7 @@ import {
 } from "@/lib/db/pipelines";
 import { createClient } from "@/lib/supabase/server";
 import { createNotification } from "@/lib/db/notifications";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/pipeline");
 
@@ -85,6 +86,8 @@ function serverValidateAttachment(file: File): string | null {
  *  freshly-created records without needing the parent contacts page
  *  to refetch. */
 export async function listPipelineItemsAction(): Promise<PipelineItem[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   try {
     return await listPipelineItems();
   } catch {
@@ -97,6 +100,8 @@ export async function listPipelineItemsAction(): Promise<PipelineItem[]> {
 export async function createPipelineAction(
   input: PipelineInput,
 ): Promise<{ data?: Pipeline; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createPipeline(input);
   if (!res.error) touch();
   return res;
@@ -106,6 +111,8 @@ export async function updatePipelineAction(
   id: string,
   patch: Partial<PipelineInput>,
 ): Promise<{ data?: Pipeline; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updatePipeline(id, patch);
   if (!res.error) touch();
   return res;
@@ -114,6 +121,8 @@ export async function updatePipelineAction(
 export async function deletePipelineAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deletePipeline(id);
   if (!res.error) touch();
   return res;
@@ -122,6 +131,8 @@ export async function deletePipelineAction(
 export async function duplicatePipelineAction(
   id: string,
 ): Promise<{ data?: Pipeline; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await duplicatePipeline(id);
   if (!res.error) touch();
   return res;
@@ -132,6 +143,8 @@ export async function duplicatePipelineAction(
 export async function createPipelineItemAction(
   input: PipelineItemInput,
 ): Promise<{ data?: PipelineItem; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createPipelineItem(input);
   if (!res.error) {
     // Spec 14 — notify the assignee of a brand-new item if they're a
@@ -184,6 +197,8 @@ export async function updatePipelineItemAction(
   id: string,
   patch: Partial<PipelineItemInput>,
 ): Promise<{ data?: PipelineItem; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updatePipelineItem(id, patch);
   if (!res.error) {
     // Spec 14 follow-up — fan notifications on assignee change or
@@ -208,6 +223,8 @@ export async function updatePipelineItemAction(
 export async function deletePipelineItemAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deletePipelineItem(id);
   if (!res.error) touch();
   return res;
@@ -217,6 +234,8 @@ export async function moveItemsToStageAction(
   ids: string[],
   stageKey: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await moveItemsToStage(ids, stageKey);
   if (!res.error) touch();
   return res;
@@ -227,6 +246,8 @@ export async function moveItemsToStageAction(
 export async function getItemActivitiesAction(
   itemId: string,
 ): Promise<PipelineItemActivity[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   return listItemActivities(itemId);
 }
 
@@ -237,6 +258,8 @@ export async function createItemActivityAction(
   role = "",
   occurredAt?: string,
 ): Promise<{ data?: PipelineItemActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createItemActivity(itemId, body, author, role, occurredAt);
   if (!res.error) touch();
   return res;
@@ -246,6 +269,8 @@ export async function updateItemActivityAction(
   id: string,
   patch: { body?: string; occurredAt?: string },
 ): Promise<{ data?: PipelineItemActivity; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateItemActivity(id, patch);
   if (!res.error) touch();
   return res;
@@ -254,6 +279,8 @@ export async function updateItemActivityAction(
 export async function deleteItemActivityAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteItemActivity(id);
   if (!res.error) touch();
   return res;
@@ -264,6 +291,8 @@ export async function deleteItemActivityAction(
 export async function listItemAttachmentsAction(
   itemId: string,
 ): Promise<PipelineItemAttachment[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   return listItemAttachments(itemId);
 }
 
@@ -271,6 +300,8 @@ export async function uploadItemAttachmentAction(
   itemId: string,
   formData: FormData,
 ): Promise<{ data?: PipelineItemAttachment; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "קובץ לא תקין" };
   // Spec 8 — server-side enforcement of the allowed-file policy so
@@ -300,6 +331,8 @@ export async function uploadItemAttachmentAction(
 export async function deleteItemAttachmentAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteItemAttachment(id);
   if (!res.error) touch();
   return res;

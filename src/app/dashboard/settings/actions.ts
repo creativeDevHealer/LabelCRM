@@ -13,6 +13,7 @@ import {
   type SystemSettings,
   type SystemSettingsInput,
 } from "@/lib/db/settings";
+import { billingGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/settings");
 
@@ -21,6 +22,8 @@ const touch = () => revalidatePath("/dashboard/settings");
 export async function updateSystemSettingsAction(
   patch: SystemSettingsInput,
 ): Promise<{ data?: SystemSettings; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await upsertSystemSettings(patch);
   if (!res.error) touch();
   return res;
@@ -29,6 +32,8 @@ export async function updateSystemSettingsAction(
 export async function uploadLogoAction(
   formData: FormData,
 ): Promise<{ url?: string; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "קובץ חסר" };
   if (file.size === 0) return { error: "קובץ ריק" };
@@ -42,6 +47,8 @@ export async function uploadLogoAction(
 export async function updateNotificationsAction(
   patch: NotificationPreferencesInput,
 ): Promise<{ data?: NotificationPreferences; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await upsertNotificationPreferences(patch);
   if (!res.error) touch();
   return res;
@@ -52,6 +59,8 @@ export async function updateNotificationsAction(
 export async function createApiKeyAction(
   name?: string,
 ): Promise<{ data?: ApiKeyWithSecret; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createApiKey(name);
   if (!res.error) touch();
   return res;
@@ -60,6 +69,8 @@ export async function createApiKeyAction(
 export async function revokeApiKeyAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await revokeApiKey(id);
   if (!res.error) touch();
   return res;

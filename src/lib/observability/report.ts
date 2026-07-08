@@ -65,6 +65,18 @@ export async function reportError(
     ...ctx.extra,
   });
 
+  if (process.env.SENTRY_DSN?.trim()) {
+    try {
+      const Sentry = await import("@sentry/nextjs");
+      Sentry.captureException(err, {
+        tags: { where: ctx.where, ...ctx.tags },
+        extra: ctx.extra ?? {},
+      });
+    } catch {
+      /* SDK unavailable — fall through to HTTP reporter. */
+    }
+  }
+
   const dsn = parseDsn();
   if (!dsn) return;
 

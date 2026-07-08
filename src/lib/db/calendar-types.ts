@@ -1,4 +1,7 @@
-/** Client-safe calendar + event types (no server imports). */
+import type { CustomRecurrenceRule } from "@/lib/reminders/occurrence";
+import { nextOccurrenceAtOrAfter } from "@/lib/reminders/occurrence";
+
+export type { CustomRecurrenceRule } from "@/lib/reminders/occurrence";
 
 export type Calendar = {
   id: string;
@@ -55,6 +58,8 @@ export type CalendarEvent = {
   linkedEntity: string;
   /** Repeat pattern. "none" = no recurrence (default). */
   recurrence: RecurrencePreset;
+  /** When recurrence is "custom", the rule payload from the editor. */
+  recurrenceRule: CustomRecurrenceRule | null;
   /** Busy / Free indicator. Defaults to "busy" on legacy rows. */
   availability: EventAvailability;
   /** Spec 9.1 — provider event id (Google's eventId) when this row
@@ -96,6 +101,7 @@ export type CalendarEventInput = {
   reminderMinutes?: number;
   linkedEntity?: string;
   recurrence?: RecurrencePreset;
+  recurrenceRule?: CustomRecurrenceRule | null;
   availability?: EventAvailability;
   externalId?: string | null;
   source?: "local" | "google";
@@ -263,7 +269,17 @@ export function eventsOnDay(
           day.getDate() === first.getDate() &&
           day.getMonth() === first.getMonth()
         );
-      case "custom":
+      case "custom": {
+        const rule = e.recurrenceRule;
+        if (!rule) return false;
+        const occ = nextOccurrenceAtOrAfter(
+          e.startsAt,
+          "custom",
+          dayStartMs,
+          rule,
+        );
+        return occ != null && occ < dayEndMs;
+      }
       case "none":
       default: {
         if (e.allDay) {

@@ -30,6 +30,7 @@ import {
   getOpenAI,
   isOpenAiConfigured,
 } from "@/lib/ai/openai-client";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 const touch = () => revalidatePath("/dashboard/calendar");
 
@@ -90,6 +91,8 @@ function heuristicInsight(input: EventInsightInput): string {
 export async function generateEventInsightAction(
   input: EventInsightInput,
 ): Promise<{ text: string; source: "ai" | "heuristic" }> {
+  const gate = await billingGateError();
+  if (gate) return { text: gate, source: "heuristic" };
   const fallback = { text: heuristicInsight(input), source: "heuristic" as const };
   if (!isOpenAiConfigured()) return fallback;
   try {
@@ -139,6 +142,8 @@ async function getEventRow(id: string): Promise<CalendarEvent | null> {
 export async function createCalendarAction(
   input: CalendarInput,
 ): Promise<{ data?: Calendar; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createCalendar(input);
   if (!res.error) touch();
   return res;
@@ -152,6 +157,8 @@ export async function createCalendarAction(
  * array on error so the dialog can still render.
  */
 export async function listCalendarsAction(): Promise<Calendar[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   try {
     return await listCalendars();
   } catch {
@@ -162,6 +169,8 @@ export async function listCalendarsAction(): Promise<Calendar[]> {
 /** Server-action wrapper around `listCalendarEvents`. Used by the
  *  contact drawer's "Attach existing meeting" picker. */
 export async function listCalendarEventsAction(): Promise<CalendarEvent[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
   try {
     return await listCalendarEvents();
   } catch {
@@ -173,6 +182,8 @@ export async function updateCalendarAction(
   id: string,
   patch: Partial<CalendarInput>,
 ): Promise<{ data?: Calendar; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const before = (await listCalendars()).find((c) => c.id === id);
   const res = await updateCalendar(id, patch);
   if (!res.error && res.data && before?.externalCalendarId) {
@@ -192,6 +203,8 @@ export async function updateCalendarAction(
 export async function deleteCalendarAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await deleteCalendar(id);
   if (!res.error) touch();
   return res;
@@ -201,6 +214,8 @@ export async function createCalendarEventAction(
   input: CalendarEventInput,
   opts?: { addMeet?: boolean },
 ): Promise<{ data?: CalendarEvent; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await createCalendarEvent(input);
   if (res.error || !res.data) return res;
 
@@ -237,6 +252,8 @@ export async function updateCalendarEventAction(
   patch: Partial<CalendarEventInput>,
   opts?: { addMeet?: boolean },
 ): Promise<{ data?: CalendarEvent; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const res = await updateCalendarEvent(id, patch);
   if (res.error || !res.data) return res;
 
@@ -303,6 +320,8 @@ export async function updateCalendarEventAction(
 export async function undeleteCalendarEventAction(input: {
   event: CalendarEventInput;
 }): Promise<{ data?: CalendarEvent; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   // Pull the tombstone (if any) BEFORE the insert. If the insert
   // fails we don't want to clear the tombstone — we'd resurrect the
   // event on the next sync without it actually being back in the CRM.
@@ -352,6 +371,8 @@ export async function undeleteCalendarEventAction(input: {
 export async function deleteCalendarEventAction(
   id: string,
 ): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const snapshot = await getEventRow(id);
   const calendars = await listCalendars();
 

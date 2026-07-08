@@ -25,6 +25,7 @@ function LoginForm() {
   const next = searchParams.get("next") ?? "/dashboard";
   const queryError = searchParams.get("error");
   const resetFlag = searchParams.get("reset");
+  const emailFromQuery = searchParams.get("email")?.trim() ?? "";
 
   const [remember, setRemember] = React.useState(true);
   const [error, setError] = React.useState<string | null>(
@@ -86,6 +87,7 @@ function LoginForm() {
           dir="ltr"
           startIcon={<MailIcon size={18} />}
           autoComplete="email"
+          defaultValue={emailFromQuery}
           required
         />
 

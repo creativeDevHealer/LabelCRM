@@ -6,6 +6,7 @@ import type { BillingInvoice, BillingSubscription } from "@/lib/db/billing-types
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import {
   cancelSubscriptionAction,
+  createCardUpdateCheckoutAction,
   createTranzilaCheckoutAction,
   getBillingOverviewAction,
   reconcileTranzilaCheckoutAction,
@@ -73,7 +74,7 @@ export function BillingTab() {
 
   // Handle the Tranzila return redirect (?tranzila=success&session=...).
   const reconcileSession = React.useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, kind: "payment" | "card" = "payment") => {
       setBusy(true);
       let done = false;
       for (let i = 0; i < 8 && !done; i++) {
@@ -90,13 +91,18 @@ export function BillingTab() {
       }
       await refresh();
       setBusy(false);
+      const okText =
+        kind === "card"
+          ? "אמצעי התשלום עודכן בהצלחה."
+          : "התשלום התקבל והמנוי עודכן.";
+      const errText =
+        kind === "card"
+          ? "לא הצלחנו לאמת את עדכון הכרטיס עדיין. רענן בעוד רגע."
+          : "לא הצלחנו לאמת את התשלום עדיין. רענן בעוד רגע.";
       setMessage(
         done
-          ? { tone: "ok", text: "התשלום התקבל והמנוי עודכן." }
-          : {
-              tone: "error",
-              text: "לא הצלחנו לאמת את התשלום עדיין. רענן בעוד רגע.",
-            },
+          ? { tone: "ok", text: okText }
+          : { tone: "error", text: errText },
       );
     },
     [refresh],
@@ -107,16 +113,25 @@ export function BillingTab() {
     const params = new URLSearchParams(window.location.search);
     const tranzila = params.get("tranzila");
     const session = params.get("session");
+    const flow = params.get("flow");
     if (!tranzila) return;
+    const kind = flow === "card" ? "card" : "payment";
     // Clean the URL so a refresh doesn't re-trigger.
     const url = new URL(window.location.href);
     url.searchParams.delete("tranzila");
     url.searchParams.delete("session");
+    url.searchParams.delete("flow");
     window.history.replaceState({}, "", url.toString());
     if (tranzila === "success" && session) {
-      void reconcileSession(session);
+      void reconcileSession(session, kind);
     } else if (tranzila === "fail") {
-      setMessage({ tone: "error", text: "התשלום לא הושלם. נסה שוב." });
+      setMessage({
+        tone: "error",
+        text:
+          kind === "card"
+            ? "עדכון הכרטיס לא הושלם. נסה שוב."
+            : "התשלום לא הושלם. נסה שוב.",
+      });
     }
   }, [reconcileSession]);
 
@@ -137,15 +152,34 @@ export function BillingTab() {
     setCheckout(res);
   };
 
+  const startCardUpdate = async () => {
+    setBusy(true);
+    setMessage(null);
+    const res = await createCardUpdateCheckoutAction({
+      redirectPath: "/dashboard/settings?tab=billing&flow=card",
+    });
+    setBusy(false);
+    if (!res.ok) {
+      setMessage({ tone: "error", text: res.error });
+      return;
+    }
+    setCheckout(res);
+  };
+
   const onModalReturn = async (
     status: "success" | "fail",
     sessionId: string,
   ) => {
+    const kind = checkout?.ok && checkout.mode === "update_card" ? "card" : "payment";
     setCheckout(null);
     if (status === "success") {
-      await reconcileSession(sessionId);
+      await reconcileSession(sessionId, kind);
     } else {
-      setMessage({ tone: "error", text: "התשלום לא הושלם. נסה שוב." });
+      setMessage({
+        tone: "error",
+        text:
+          kind === "card" ? "עדכון הכרטיס לא הושלם. נסה שוב." : "התשלום לא הושלם. נסה שוב.",
+      });
     }
   };
 
@@ -312,9 +346,16 @@ export function BillingTab() {
                 </div>
               ) : null}
               <p className="text-[13px] text-[var(--color-fg-muted)]">
-                כרטיס האשראי שמור באופן מאובטח אצל Tranzila וישמש לחיוב
-                המנוי. לעדכון הכרטיס, בצע רכישה חדשה של המסלול הרצוי.
+                כרטיס האשראי שמור באופן מאובטח אצל Tranzila וישמש לחיוב המנוי.
               </p>
+              <button
+                type="button"
+                disabled={busy || !configured}
+                onClick={() => void startCardUpdate()}
+                className="mt-4 inline-flex h-9 items-center rounded-xl bg-white px-4 text-[13px] font-semibold text-[var(--color-primary-strong)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {subscription?.cardLast4 ? "עדכון כרטיס" : "הוספת כרטיס"}
+              </button>
             </div>
           )}
 
@@ -352,7 +393,10 @@ export function BillingTab() {
           iframeUrl={checkout.iframeUrl}
           formFields={checkout.formFields}
           useIframeSrc={checkout.useIframeSrc}
-          isTrial={checkout.mode === "trial"}
+          isTrial={checkout.mode === "trial" || checkout.mode === "update_card"}
+          heading={
+            checkout.mode === "update_card" ? "עדכון אמצעי תשלום" : undefined
+          }
           onClose={() => setCheckout(null)}
           onReturn={(status, sessionId) => void onModalReturn(status, sessionId)}
         />

@@ -1,4 +1,5 @@
 import { UsersView } from "@/components/dashboard/UsersView";
+import { billingReadAllowed } from "@/lib/billing/access";
 import { listTeamMembers, listTeamRoles } from "@/lib/db/team";
 import { createClient } from "@/lib/supabase/server";
 
@@ -23,10 +24,10 @@ export default async function UsersPage() {
   const currentUserEmail =
     (claims?.claims?.email as string | undefined) ?? "";
 
-  const [members, roles] = await Promise.all([
-    listTeamMembers(),
-    listTeamRoles(),
-  ]);
+  const canRead = await billingReadAllowed();
+  const [members, roles] = canRead
+    ? await Promise.all([listTeamMembers(), listTeamRoles()])
+    : [[], []];
   return (
     <UsersView
       initialMembers={members}

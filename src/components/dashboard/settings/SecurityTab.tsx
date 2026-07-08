@@ -140,6 +140,24 @@ export function SecurityTab({
           <p className="mt-2 text-right text-[12px] text-[var(--color-fg-muted)]">
             הערה: יש לשמור את קוד הסודי שמור ומאובטח
           </p>
+          <div className="mt-4 rounded-xl bg-white px-4 py-3 text-right ring-1 ring-[var(--color-border-soft)]">
+            <p className="text-[12.5px] font-semibold text-[var(--color-fg)]">
+              REST API
+            </p>
+            <p className="mt-1 text-[12px] text-[var(--color-fg-muted)]">
+              שלחו{" "}
+              <span dir="ltr" className="font-mono">
+                Authorization: Bearer &lt;מפתח&gt;
+              </span>{" "}
+              לנקודות הקצה הבאות (דורש מנוי פעיל כשהתשלום מופעל):
+            </p>
+            <ul dir="ltr" className="mt-2 space-y-1 font-mono text-[11.5px] text-[var(--color-fg)]">
+              <li>GET /api/v1/contacts</li>
+              <li>POST /api/v1/contacts</li>
+              <li>GET /api/v1/tasks</li>
+              <li>POST /api/v1/tasks</li>
+            </ul>
+          </div>
         </div>
 
         <p className="mt-3 rounded-xl bg-[#FFE0E2] px-4 py-2 text-right text-[12.5px] font-medium text-[#FF2056]">

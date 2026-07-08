@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 
 export type ContactTask = {
   id: string;
@@ -62,6 +63,16 @@ async function getUserId(): Promise<string | null> {
 export async function getContactChildren(
   contactId: string,
 ): Promise<ContactChildren> {
+  if (!(await crmReadAllowed())) {
+    return {
+      tasks: [],
+      processes: [],
+      linkedProcesses: [],
+      documents: [],
+      activities: [],
+      meetings: [],
+    };
+  }
   const supabase = await createClient();
   const empty: ContactChildren = {
     tasks: [],

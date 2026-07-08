@@ -28,6 +28,7 @@ import {
 import { isResendConfigured, sendResendEmail } from "@/lib/email/resend-client";
 import { renderBrandedEmail } from "@/lib/email/templates";
 import { reportError } from "@/lib/observability/report";
+import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
 
 export const dynamic = "force-dynamic";
 
@@ -213,7 +214,7 @@ async function chargeRow(
     .eq("user_id", row.user_id);
 
   // Record an invoice (completed checkout session) for history.
-  await admin.from("tranzila_checkout_sessions").insert({
+  const { data: invRow } = await admin.from("tranzila_checkout_sessions").insert({
     user_id: row.user_id,
     plan_id: plan,
     cadence,
@@ -226,7 +227,15 @@ async function chargeRow(
     tranzila_expdate: expdate,
     raw_payload: charge.payload,
     completed_at: nowIso,
-  });
+  }).select("id").single();
+
+  if (invRow?.id) {
+    try {
+      await issueTaxInvoiceForSession(invRow.id as string);
+    } catch (err) {
+      console.warn("charge-tranzila: tax invoice issue failed", invRow.id, err);
+    }
+  }
 
   return "charged";
 }

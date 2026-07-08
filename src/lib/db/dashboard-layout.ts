@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 
 /**
  * Spec 15 follow-up — per-user dashboard layout.
@@ -48,6 +49,7 @@ async function currentUserId(): Promise<string | null> {
 /** Read the current user's saved layout. Returns null when no row
  *  exists yet — caller falls back to defaults / localStorage. */
 export async function getDashboardLayout(): Promise<DashboardLayout | null> {
+  if (!(await crmReadAllowed())) return null;
   const userId = await currentUserId();
   if (!userId) return null;
   const supabase = await createClient();

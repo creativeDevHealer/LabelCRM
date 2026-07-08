@@ -11,6 +11,7 @@ import {
   unsubscribePageFromLeadgen,
   type LeadgenWebhookStatus,
 } from "@/lib/facebook/client";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 import { createClient } from "@/lib/supabase/server";
 
 /** The public URL Meta must POST leadgen notifications to. Derived from
@@ -43,6 +44,10 @@ export async function getFacebookStatusAction(): Promise<{
   expiresSoon: boolean;
   pages: FacebookPageStatus[];
 }> {
+  const gate = await billingReadGateError();
+  if (gate) {
+    return { connected: false, expired: false, expiresSoon: false, pages: [] };
+  }
   const refresh = await refreshFacebookTokenIfNeeded().catch(() => ({
     refreshed: false,
     expired: false,
@@ -88,6 +93,18 @@ export async function getFacebookWebhookStatusAction(): Promise<{
   status: LeadgenWebhookStatus;
   callbackUrl: string | null;
 }> {
+  const gate = await billingReadGateError();
+  if (gate) {
+    return {
+      status: {
+        configured: false,
+        fields: [],
+        leadgenActive: false,
+        envReady: false,
+      },
+      callbackUrl: leadgenCallbackUrl(),
+    };
+  }
   const status = await getLeadgenWebhookStatus().catch(() => ({
     configured: false,
     fields: [] as string[],
@@ -104,6 +121,8 @@ export async function configureFacebookWebhookAction(): Promise<{
   error?: string;
   status?: LeadgenWebhookStatus;
 }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const callbackUrl = leadgenCallbackUrl();
   if (!callbackUrl) {
     return {
@@ -125,6 +144,8 @@ export async function disconnectFacebookAction(): Promise<{
   ok?: true;
   error?: string;
 }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   try {
     // Best-effort: unsubscribe any pages we currently have subscribed.
     const supabase = await createClient();
@@ -157,6 +178,8 @@ export async function toggleFacebookPageSubscriptionAction(opts: {
   pageId: string;
   subscribe: boolean;
 }): Promise<{ ok?: true; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const supabase = await createClient();
   const { data: row } = await supabase
     .from("facebook_pages")

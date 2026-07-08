@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import type {
   DynamicFieldDef,
   DynamicFieldValue,
@@ -141,6 +142,7 @@ async function getUserId(): Promise<string | null> {
 // ---------------------------------------------------------------------------
 
 export async function listPipelines(): Promise<Pipeline[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipelines")
@@ -241,6 +243,7 @@ export async function duplicatePipeline(
 // ---------------------------------------------------------------------------
 
 export async function listPipelineItems(): Promise<PipelineItem[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipeline_items")
@@ -358,6 +361,7 @@ export async function moveItemsToStage(
 export async function listItemActivities(
   itemId: string,
 ): Promise<PipelineItemActivity[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipeline_item_activities")
@@ -458,6 +462,7 @@ export async function deleteItemActivity(
 export async function listItemAttachments(
   itemId: string,
 ): Promise<PipelineItemAttachment[]> {
+  if (!(await crmReadAllowed())) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipeline_item_attachments")

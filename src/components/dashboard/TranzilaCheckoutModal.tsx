@@ -15,6 +15,8 @@ export type TranzilaCheckoutModalProps = {
   formFields: Record<string, string>;
   useIframeSrc: boolean;
   isTrial?: boolean;
+  /** Overrides the header title (e.g. for the update-card flow). */
+  heading?: string;
   onClose: () => void;
   onReturn?: (status: "success" | "fail", sessionId: string) => void;
 };
@@ -24,6 +26,7 @@ export function TranzilaCheckoutModal({
   formFields,
   useIframeSrc,
   isTrial = false,
+  heading,
   onClose,
   onReturn,
 }: TranzilaCheckoutModalProps) {
@@ -80,7 +83,7 @@ export function TranzilaCheckoutModal({
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-5 py-4">
           <div className="flex flex-col text-right">
             <strong className="text-[15px] font-bold text-[var(--color-fg)]">
-              {isTrial ? "התחלת ניסיון חינם" : "תשלום מאובטח"}
+              {heading ?? (isTrial ? "התחלת ניסיון חינם" : "תשלום מאובטח")}
             </strong>
             <span className="text-[12px] text-[var(--color-fg-muted)]">
               מאובטח באמצעות Tranzila

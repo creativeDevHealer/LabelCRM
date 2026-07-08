@@ -109,7 +109,7 @@ export async function POST(req: Request) {
           ? new Date(v.created_time * 1000).toISOString()
           : new Date().toISOString(),
       }).catch((err) => {
-        // eslint-disable-next-line no-console
+         
         console.error("[fb-leadgen] processing failed:", err);
       });
     }

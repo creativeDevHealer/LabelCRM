@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import type { ChatTurn } from "@/lib/ai/assistant-types";
+import { crmReadAllowed } from "@/lib/billing/dal-gate";
 
 const MAX_TURNS = 80;
 
@@ -16,6 +17,7 @@ function trimHistory(turns: ChatTurn[]): ChatTurn[] {
 
 /** Load persisted Label.AI conversation for the signed-in user. */
 export async function loadAssistantChatHistory(): Promise<ChatTurn[]> {
+  if (!(await crmReadAllowed())) return [];
   const userId = await getUserId();
   if (!userId) return [];
 

@@ -535,7 +535,7 @@ function VoiceMicButton({
       typeof window !== "undefined" &&
       typeof window.MediaRecorder !== "undefined" &&
       !!navigator.mediaDevices?.getUserMedia;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+     
     const SR =
       typeof window !== "undefined"
         ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -613,7 +613,7 @@ function VoiceMicButton({
 
   /* --- Web Speech fallback --- */
   const startWebSpeech = () => {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+     
     const SR =
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (window as any).SpeechRecognition ||

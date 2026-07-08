@@ -398,8 +398,7 @@ function OAuthPane({
   const isConnected = integration.state === "connected";
 
   // OAuth flow per integration. Known providers redirect to a real
-  // OAuth endpoint; unknown ones fall through to the placeholder
-  // stub-connect (for integrations whose backend isn't wired yet).
+  // OAuth endpoint; unknown or coming-soon integrations show an error.
   const handleConnect = async () => {
     setError(null);
     setSubmitting(true);
@@ -418,20 +417,14 @@ function OAuthPane({
       );
       return;
     }
-    // Fallback — mark the integration as connected with stub config so
-    // the UI flow can be tested without a real backend. Drop this
-    // branch once every OAuth integration has a real provider route.
-    const res = await connectIntegrationAction(
-      integration.id,
-      { provider, oauthConnectedAt: new Date().toISOString() },
-      "connected",
-    );
-    setSubmitting(false);
-    if (res.error) {
-      setError(res.error);
+    // Fallback — only wired OAuth providers are supported.
+    if (integration.comingSoon) {
+      setSubmitting(false);
+      setError("אינטגרציה זו עדיין בפיתוח — בקרוב!");
       return;
     }
-    onConnected({ provider });
+    setSubmitting(false);
+    setError("חיבור לא זמין לאינטגרציה זו. פנה לתמיכה לקבלת עדכון.");
   };
 
   return (

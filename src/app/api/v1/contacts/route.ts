@@ -1,0 +1,66 @@
+import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import {
+  authenticateApiKey,
+  apiBadRequest,
+  apiUnauthorized,
+} from "@/lib/api/auth";
+
+export const dynamic = "force-dynamic";
+
+/** GET /api/v1/contacts — list contacts for the API key owner. */
+export async function GET(request: Request) {
+  const auth = await authenticateApiKey(request);
+  if (!auth) return apiUnauthorized();
+
+  const admin = tryCreateAdminClient();
+  if (!admin) {
+    return Response.json({ error: "service unavailable" }, { status: 503 });
+  }
+
+  const { data, error } = await admin
+    .from("contacts")
+    .select("id, full_name, email, phone, status, type, created_at")
+    .eq("user_id", auth.userId)
+    .order("created_at", { ascending: false })
+    .limit(200);
+
+  if (error) return Response.json({ error: error.message }, { status: 500 });
+  return Response.json({ contacts: data ?? [] });
+}
+
+/** POST /api/v1/contacts — create a contact. */
+export async function POST(request: Request) {
+  const auth = await authenticateApiKey(request);
+  if (!auth) return apiUnauthorized();
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return apiBadRequest("invalid JSON body");
+  }
+
+  const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
+  if (!fullName) return apiBadRequest("full_name is required");
+
+  const admin = tryCreateAdminClient();
+  if (!admin) {
+    return Response.json({ error: "service unavailable" }, { status: 503 });
+  }
+
+  const { data, error } = await admin
+    .from("contacts")
+    .insert({
+      user_id: auth.userId,
+      full_name: fullName,
+      email: typeof body.email === "string" ? body.email.trim() : "",
+      phone: typeof body.phone === "string" ? body.phone.trim() : "",
+      status: "פעיל",
+      type: typeof body.type === "string" ? body.type : "ליד",
+    })
+    .select("id, full_name, email, phone, status, type, created_at")
+    .single();
+
+  if (error) return Response.json({ error: error.message }, { status: 500 });
+  return Response.json({ contact: data }, { status: 201 });
+}

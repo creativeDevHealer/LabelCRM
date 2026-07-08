@@ -32,6 +32,7 @@ import {
   listCalendars,
   updateCalendarEvent,
 } from "@/lib/db/calendars";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 
 /* ===========================================================================
  * Spec 9.1 — server actions for the Google Calendar integration.
@@ -85,6 +86,8 @@ export async function getGoogleCalendarStatusAction(): Promise<{
   lastSyncedAt?: string;
   syncRequestedAt?: string;
 }> {
+  const gate = await billingReadGateError();
+  if (gate) return { connected: false };
   const cfg = await getGoogleCalendarConfig();
   if (!cfg) return { connected: false };
   return {
@@ -117,6 +120,8 @@ export async function disconnectGoogleCalendarAction(opts?: {
   deleted?: number;
   error?: string;
 }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   try {
     const cleanup = await deleteCalendarEventsBySource("google");
     let total = cleanup.deleted ?? 0;
@@ -184,6 +189,8 @@ export async function syncGoogleCalendarAction(): Promise<{
   deleted?: number;
   error?: string;
 }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const cfg = await getGoogleCalendarConfig();
   if (!cfg) return { error: "Google Calendar not connected" };
   try {
@@ -1087,6 +1094,8 @@ export async function resetGoogleCalendarSyncAction(): Promise<{
   deleted?: number;
   error?: string;
 }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
   const cfg = await getGoogleCalendarConfig();
   if (!cfg) return { error: "Google Calendar not connected" };
   try {

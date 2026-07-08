@@ -1,0 +1,33 @@
+/**
+ * Routes that authenticate outside the Supabase session cookie.
+ *
+ * Middleware must not redirect these to /login — they use API keys,
+ * cron secrets, webhook signatures, or OAuth state instead.
+ */
+
+const PREFIXES = [
+  "/api/webhooks",
+  "/api/auth/hooks",
+  "/api/v1",
+  "/api/cron",
+] as const;
+
+/** Exact paths or prefix matches for billing/integration server callbacks. */
+const EXACT_OR_SUFFIX: { path: string; suffix?: string }[] = [
+  { path: "/api/billing/tranzila/notify" },
+  { path: "/api/billing/tranzila/return" },
+  { path: "/api/integrations", suffix: "/callback" },
+  { path: "/api/integrations", suffix: "/webhook" },
+];
+
+export function bypassesSessionAuth(pathname: string): boolean {
+  if (PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`))) {
+    return true;
+  }
+  for (const rule of EXACT_OR_SUFFIX) {
+    if (!pathname.startsWith(rule.path)) continue;
+    if (!rule.suffix) return pathname === rule.path;
+    if (pathname.endsWith(rule.suffix)) return true;
+  }
+  return false;
+}

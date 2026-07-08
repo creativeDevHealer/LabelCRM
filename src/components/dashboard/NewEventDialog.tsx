@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   type Calendar,
+  type CustomRecurrenceRule,
   type EventAvailability,
   type RecurrencePreset,
   EVENT_AVAILABILITY_OPTIONS,
@@ -120,6 +121,7 @@ export function NewEventDialog({
     allDay?: boolean;
     reminderMinutes?: number;
     recurrence?: RecurrencePreset;
+    recurrenceRule?: CustomRecurrenceRule | null;
     availability?: EventAvailability;
     /** Existing Google Meet URL when editing an event that already has a
      *  conference room. Shown as a live "join" row. */
@@ -144,6 +146,7 @@ export function NewEventDialog({
     linkedEntity: string;
     location: string;
     recurrence: RecurrencePreset;
+    recurrenceRule: CustomRecurrenceRule | null;
     availability: EventAvailability;
     /** True when the user asked to add a Google Meet room. The parent
      *  provisions it via the Calendar API on save. */
@@ -196,18 +199,27 @@ export function NewEventDialog({
   // user selects "מותאם אישית" in the recurrence dropdown. Defaults
   // match a typical "every 1 week on the selected day forever" rule.
   const [customRecurrenceOpen, setCustomRecurrenceOpen] = React.useState(false);
-  const [customInterval, setCustomInterval] = React.useState(1);
+  const seedRule = initialValues?.recurrenceRule;
+  const [customInterval, setCustomInterval] = React.useState(
+    seedRule?.interval ?? 1,
+  );
   const [customUnit, setCustomUnit] = React.useState<CustomRecurrenceUnit>(
-    "week",
+    seedRule?.unit ?? "week",
   );
-  const [customDays, setCustomDays] = React.useState<number[]>(() => [
-    initial.start.getDay(),
-  ]);
+  const [customDays, setCustomDays] = React.useState<number[]>(() =>
+    seedRule?.days && seedRule.days.length > 0
+      ? seedRule.days
+      : [seedStart.getDay()],
+  );
   const [customEndType, setCustomEndType] = React.useState<CustomRecurrenceEnd>(
-    "forever",
+    seedRule?.endType ?? "forever",
   );
-  const [customEndDate, setCustomEndDate] = React.useState<string>("");
-  const [customEndCount, setCustomEndCount] = React.useState(13);
+  const [customEndDate, setCustomEndDate] = React.useState<string>(
+    seedRule?.endDate?.slice(0, 10) ?? "",
+  );
+  const [customEndCount, setCustomEndCount] = React.useState(
+    seedRule?.endCount ?? 13,
+  );
   // Busy / Free attribute per the spec. Defaults to "busy" — the historic
   // behavior. Only meaningful for events; tasks don't carry it.
   const [availability, setAvailability] = React.useState<EventAvailability>(
@@ -312,6 +324,19 @@ export function NewEventDialog({
       reminderMinutes,
       linkedEntity: linkedEntity.trim(),
       recurrence,
+      recurrenceRule:
+        recurrence === "custom"
+          ? {
+              interval: customInterval,
+              unit: customUnit,
+              days: customDays,
+              endType: customEndType,
+              endDate:
+                customEndType === "on_date" ? customEndDate || null : null,
+              endCount:
+                customEndType === "after_count" ? customEndCount : null,
+            }
+          : null,
       availability,
       addMeet,
       participants: participants

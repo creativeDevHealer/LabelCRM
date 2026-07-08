@@ -105,6 +105,8 @@ export async function listBillingInvoices(
     )
     .eq("user_id", userId)
     .neq("status", "pending")
+    // Card-update captures are ₪0 token swaps, not real invoices.
+    .neq("checkout_mode", "update_card")
     .order("created_at", { ascending: false })
     .limit(limit);
   if (error || !data) return [];

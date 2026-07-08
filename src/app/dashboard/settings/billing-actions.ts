@@ -166,6 +166,101 @@ export async function createTranzilaCheckoutAction(input: {
   }
 }
 
+/**
+ * Start a card-update checkout: captures a fresh Tranzila token (sum=0) and,
+ * on the notify webhook, replaces the saved token / card metadata WITHOUT
+ * touching plan, access level, or renewal date. Requires an existing
+ * subscription (there's nothing to update otherwise).
+ */
+export async function createCardUpdateCheckoutAction(input?: {
+  redirectPath?: string;
+}): Promise<CheckoutActionResult> {
+  if (!isTranzilaConfigured()) {
+    return {
+      ok: false,
+      error: "מערכת התשלומים אינה מוגדרת (חסר TRANZILA_TERMINAL_NAME).",
+    };
+  }
+  const user = await currentUser();
+  if (!user) return { ok: false, error: "יש להתחבר לפני עדכון כרטיס." };
+
+  const subscription = await getCurrentSubscription();
+  if (!subscription) {
+    return { ok: false, error: "אין מנוי פעיל לעדכון אמצעי תשלום." };
+  }
+  const plan = subscription.planId;
+  const cadence = subscription.cadence;
+  if (!isPaidPlan(plan) || !isCadence(cadence)) {
+    return { ok: false, error: "פרטי המנוי אינם תקינים לעדכון כרטיס." };
+  }
+
+  const admin = tryCreateAdminClient();
+  if (!admin) return { ok: false, error: "שירות התשלומים אינו זמין כרגע." };
+
+  const mode: CheckoutMode = "update_card";
+  // `flow=card` lets the settings page show the right success copy on the
+  // full-page redirect path (the iframe/postMessage path already knows the mode).
+  const redirectPath =
+    input?.redirectPath ?? "/dashboard/settings?tab=billing&flow=card";
+
+  const { data: session, error: insertErr } = await admin
+    .from("tranzila_checkout_sessions")
+    .insert({
+      user_id: user.id,
+      plan_id: plan,
+      cadence,
+      checkout_mode: mode,
+      status: "pending",
+      amount_total: 0,
+      currency: "ILS",
+    })
+    .select("id")
+    .single();
+
+  if (insertErr || !session) {
+    return { ok: false, error: insertErr?.message ?? "יצירת עדכון כרטיס נכשלה." };
+  }
+
+  const sessionId = session.id as string;
+  const site = resolveSiteUrl();
+  const returnUrlBase = `${site}/api/billing/tranzila/return`;
+  const notifyUrl = buildTranzilaNotifyUrl(
+    `${site}/api/billing/tranzila/notify`,
+    sessionId,
+  );
+
+  try {
+    const checkout = buildTranzilaCheckout({
+      plan,
+      cadence,
+      mode,
+      amount: 0,
+      sessionId,
+      userEmail: user.email,
+      returnUrlBase,
+      redirectPath,
+      notifyUrl,
+    });
+    return {
+      ok: true,
+      sessionId,
+      iframeUrl: checkout.iframeUrl,
+      formFields: checkout.formFields,
+      useIframeSrc: checkout.useIframeSrc,
+      checkoutTarget: checkout.checkoutTarget,
+      mode,
+      amount: 0,
+      plan,
+      cadence,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "בניית עדכון כרטיס נכשלה.",
+    };
+  }
+}
+
 export type ReconcileActionResult = {
   checkoutStatus: string;
   subscription: BillingSubscription | null;
