@@ -6,7 +6,8 @@
  *   2. A server-side executor that the action loop invokes when the
  *      model emits a `tool_call` for it
  *
- * Naming convention: `<domain>.<action>` (e.g. `tasks.create`).
+ * Naming convention: `<domain>_<action>` (e.g. `tasks_create`).
+ * (OpenAI requires names matching ^[a-zA-Z0-9_-]+$ — dots are not allowed.)
  *
  * READ tools are safe to run without confirmation — they only
  * surface data. WRITE tools (anything that mutates the DB) carry a
@@ -84,7 +85,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "tasks.list",
+      name: "tasks_list",
       description:
         "List tasks. Use for queries like 'what tasks do I have', 'show me overdue tasks', 'tasks due today'. Returns id, title, status, priority, due date, assignee, linked entity.",
       parameters: {
@@ -110,7 +111,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "tasks.create",
+      name: "tasks_create",
       description:
         "Create a new task. MUTATING. Always confirm with the user first by describing the title + due date + assignee.",
       parameters: {
@@ -140,7 +141,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "tasks.update",
+      name: "tasks_update",
       description:
         "Update an existing task (status change, reschedule, reassign, edit title/desc). MUTATING. Always confirm with the user first.",
       parameters: {
@@ -168,7 +169,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "tasks.delete",
+      name: "tasks_delete",
       description:
         "Delete one or more tasks by id. MUTATING. Always confirm with the user first.",
       parameters: {
@@ -188,7 +189,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "pipelines.list_items",
+      name: "pipelines_list_items",
       description:
         "List pipeline (process) items / opportunities. Use for 'show me opportunities', 'what's in my pipeline', 'open deals'. Returns id, title, status (stage label), pipeline, value, assignee, contact.",
       parameters: {
@@ -216,7 +217,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "pipelines.create_item",
+      name: "pipelines_create_item",
       description:
         "Create a new pipeline (process) item / opportunity. MUTATING.",
       parameters: {
@@ -252,9 +253,9 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "pipelines.update_item",
+      name: "pipelines_update_item",
       description:
-        "Update a pipeline item (move stage, reassign, change value, etc). MUTATING. For 'move to next stage', look up the pipeline's stages with pipelines.list_pipelines first.",
+        "Update a pipeline item (move stage, reassign, change value, etc). MUTATING. For 'move to next stage', look up the pipeline's stages with pipelines_list_pipelines first.",
       parameters: {
         type: "object",
         properties: {
@@ -280,7 +281,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "pipelines.delete_item",
+      name: "pipelines_delete_item",
       description:
         "Delete a pipeline item / opportunity by id. MUTATING. Always confirm first.",
       parameters: {
@@ -296,7 +297,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "pipelines.list_pipelines",
+      name: "pipelines_list_pipelines",
       description:
         "List configured pipelines + their stages. Use this when the user wants to move an item to a specific stage, so you can pick the right stageKey.",
       parameters: { type: "object", properties: {} },
@@ -305,7 +306,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "meetings.list",
+      name: "meetings_list",
       description:
         "List calendar events / meetings. Use for 'what meetings do I have today/tomorrow/this week'.",
       parameters: {
@@ -324,7 +325,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "meetings.create",
+      name: "meetings_create",
       description: "Create a calendar event / meeting. MUTATING.",
       parameters: {
         type: "object",
@@ -358,7 +359,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "meetings.delete",
+      name: "meetings_delete",
       description:
         "Delete a calendar event / meeting by id. MUTATING. Always confirm first.",
       parameters: {
@@ -374,7 +375,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "contacts.search",
+      name: "contacts_search",
       description:
         "Search contacts by free-text query against name, email, phone, company. Use when the user mentions a person and you need their id to link them to a task / opportunity / meeting.",
       parameters: {
@@ -390,7 +391,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "contacts.create",
+      name: "contacts_create",
       description:
         "Create a new contact. MUTATING. Always confirm name + key fields with the user first.",
       parameters: {
@@ -414,7 +415,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "contacts.create_note",
+      name: "contacts_create_note",
       description:
         "Add an activity note to a contact's history. Use this to autonomously document something that happened ('logged call', 'sent quote', etc). MUTATING.",
       parameters: {
@@ -431,7 +432,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "documents.list",
+      name: "documents_list",
       description:
         "List documents / digital signature records. Use for 'pending signatures', 'documents about to expire'.",
       parameters: {
@@ -451,7 +452,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "documents.create",
+      name: "documents_create",
       description:
         "Create a document record (draft). Does NOT upload a PDF — user must attach PDF in Documents module before sending for signature. MUTATING.",
       parameters: {
@@ -471,7 +472,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "documents.get_sign_link",
+      name: "documents_get_sign_link",
       description:
         "Get the public signing URL for a document (read-only). Requires the document to have a sign token.",
       parameters: {
@@ -486,7 +487,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "documents.send_for_signature",
+      name: "documents_send_for_signature",
       description:
         "Mark a document as awaiting signature and email the signing link to the recipient (or return mailto fallback). Document must already have a PDF attached. MUTATING.",
       parameters: {
@@ -506,7 +507,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "revenue.summary",
+      name: "revenue_summary",
       description:
         "Summarize won deal revenue for the last quarter (or custom months back). Use for 'revenue summary', 'how much did we close'. Returns monthly breakdown + chart data.",
       parameters: {
@@ -523,7 +524,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
-      name: "system.create_self_notification",
+      name: "system_create_self_notification",
       description:
         "Create a notification for the CURRENT user (reminder, follow-up). Use proactively when the user wants to be pinged later about something. MUTATING.",
       parameters: {
@@ -574,47 +575,47 @@ export async function executeToolCall(
   const cleanArgs = stripConfirmationArg(args);
   try {
     switch (name) {
-      case "tasks.list":
+      case "tasks_list":
         return await exec_tasks_list(cleanArgs);
-      case "tasks.create":
+      case "tasks_create":
         return await exec_tasks_create(cleanArgs);
-      case "tasks.update":
+      case "tasks_update":
         return await exec_tasks_update(cleanArgs);
-      case "tasks.delete":
+      case "tasks_delete":
         return await exec_tasks_delete(cleanArgs);
-      case "pipelines.list_items":
+      case "pipelines_list_items":
         return await exec_pipeline_list(cleanArgs);
-      case "pipelines.list_pipelines":
+      case "pipelines_list_pipelines":
         return await exec_pipeline_list_pipelines();
-      case "pipelines.create_item":
+      case "pipelines_create_item":
         return await exec_pipeline_create(cleanArgs);
-      case "pipelines.update_item":
+      case "pipelines_update_item":
         return await exec_pipeline_update(cleanArgs);
-      case "pipelines.delete_item":
+      case "pipelines_delete_item":
         return await exec_pipeline_delete_item(cleanArgs);
-      case "meetings.list":
+      case "meetings_list":
         return await exec_meetings_list(cleanArgs);
-      case "meetings.create":
+      case "meetings_create":
         return await exec_meetings_create(cleanArgs);
-      case "meetings.delete":
+      case "meetings_delete":
         return await exec_meetings_delete(cleanArgs);
-      case "contacts.search":
+      case "contacts_search":
         return await exec_contacts_search(cleanArgs);
-      case "contacts.create":
+      case "contacts_create":
         return await exec_contacts_create(cleanArgs);
-      case "contacts.create_note":
+      case "contacts_create_note":
         return await exec_contacts_create_note(cleanArgs);
-      case "documents.list":
+      case "documents_list":
         return await exec_documents_list(cleanArgs);
-      case "documents.create":
+      case "documents_create":
         return await exec_documents_create(cleanArgs);
-      case "documents.get_sign_link":
+      case "documents_get_sign_link":
         return await exec_documents_get_sign_link(cleanArgs);
-      case "documents.send_for_signature":
+      case "documents_send_for_signature":
         return await exec_documents_send_for_signature(cleanArgs);
-      case "revenue.summary":
+      case "revenue_summary":
         return await exec_revenue_summary(cleanArgs);
-      case "system.create_self_notification":
+      case "system_create_self_notification":
         return await exec_system_create_notification(cleanArgs);
       default:
         return {

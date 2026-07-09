@@ -7,12 +7,12 @@ This folder contains the OpenAI integration that powers `/dashboard/assistant`.
 | Spec | Implemented |
 |---|---|
 | 16.1 Architecture awareness | ✅ System prompt + tool descriptions cover the full entity graph (contacts, tasks, meetings, pipeline, documents, activity, notifications) |
-| 16.2 CRM Operator (perform actions) | ✅ Tool registry exposes `tasks.create/update`, `pipelines.create_item/update_item`, `meetings.create`, `contacts.create_note`, `system.create_self_notification` |
+| 16.2 CRM Operator (perform actions) | ✅ Tool registry exposes `tasks_create/update`, `pipelines_create_item/update_item`, `meetings_create`, `contacts_create_note`, `system_create_self_notification` |
 | 16.3 Confirmation before execution | ✅ Enforced via the system prompt: model is instructed to describe + confirm before any MUTATING tool call |
-| 16.4 Autonomous documentation | ✅ `contacts.create_note` lets the model add activity entries after actions |
+| 16.4 Autonomous documentation | ✅ `contacts_create_note` lets the model add activity entries after actions |
 | 16.5 Voice input | ✅ Two-tier in `AssistantChat.tsx` → `VoiceMicButton`: records via `MediaRecorder` and transcribes server-side through OpenAI Whisper (`transcribeAudioAction`), falling back to the browser Web Speech API (Hebrew `he-IL`) when recording is unavailable. Mic shows a red pulsing dot while recording and a spinner while Whisper runs. |
 | 16.6 Context awareness | ✅ Full conversation history (`ChatTurn[]`) round-trips with every action call, including tool-call/tool-result turns the model needs but the UI doesn't render |
-| 16.7 Ambiguity resolution | ✅ System prompt explicitly forbids guessing; model asks "which David?" when `contacts.search` returns multiple |
+| 16.7 Ambiguity resolution | ✅ System prompt explicitly forbids guessing; model asks "which David?" when `contacts_search` returns multiple |
 | 16.8 Action engine | ✅ Tool registry pattern — adding new actions is just registering a new tool definition + executor |
 | 16.9 Business logic awareness | ✅ System prompt encodes the workflow chains (meeting → activity → process update → follow-up) |
 | 16.10 Proactive assistance | ✅ System prompt directs the model to query overdue tasks / stuck deals / expiring docs when asked "what's up" |

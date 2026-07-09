@@ -6,7 +6,7 @@ export type RevenueChartPoint = { label: string; value: number };
 
 /**
  * Area chart for Label.AI revenue summaries.
- * Renders live data from `revenue.summary` tool results.
+ * Renders live data from `revenue_summary` tool results.
  */
 export function AssistantRevenueChart({
   data,

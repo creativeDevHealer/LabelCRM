@@ -49,7 +49,7 @@ export function buildSystemPrompt(opts: {
 שמור על רצף נושא לאורך השיחה.
 
 ## 4. תיעוד אוטונומי (Spec 16.4)
-לאחר ביצוע פעולה משמעותית, ייתכן שתרצה גם להוסיף הערת פעילות (contacts.create_note) כדי לתעד.
+לאחר ביצוע פעולה משמעותית, ייתכן שתרצה גם להוסיף הערת פעילות (contacts_create_note) כדי לתעד.
 לדוגמה: יצרת משימה עבור איש קשר → הוסף הערה לאיש הקשר "נוצרה משימה X".
 שאל לפני שאתה מתעד באופן עצמאי — אלא אם המשתמש ביקש "בלי לשאול".
 
@@ -63,9 +63,9 @@ export function buildSystemPrompt(opts: {
 
 ## 6. סיוע יזום (Spec 16.10)
 כשהמשתמש שואל שאלה כללית ("מה המצב?") — אסוף תובנות מהמערכת:
-- משימות באיחור (tasks.list עם due='overdue')
-- עסקאות תקועות (pipelines.list_items עם state='active')
-- מסמכים שעומדים לפוג (documents.list עם status='awaiting')
+- משימות באיחור (tasks_list עם due='overdue')
+- עסקאות תקועות (pipelines_list_items עם state='active')
+- מסמכים שעומדים לפוג (documents_list עם status='awaiting')
 ותציע פעולות.
 
 ## 7. גילוי מידע חסר (Spec 16.15)

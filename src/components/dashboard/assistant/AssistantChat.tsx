@@ -17,7 +17,7 @@ import {
  * Message shape. `kind` controls how the bubble renders:
  *   - text          → plain user / agent message
  *   - tool          → chip showing "ran X" (server-side tool execution)
- *   - revenue_chart → inline chart from revenue.summary tool
+ *   - revenue_chart → inline chart from revenue_summary tool
  *   - loading       → typing/loading shimmer with the sparkle ring
  */
 type Message =
@@ -65,7 +65,7 @@ function turnsToMessages(turns: ChatTurn[]): Message[] {
         summary: turn.summary,
         mutated: turn.mutated,
       });
-      if (turn.toolName === "revenue.summary") {
+      if (turn.toolName === "revenue_summary") {
         try {
           const parsed = JSON.parse(turn.content) as {
             chartData?: RevenueChartPoint[];
@@ -110,7 +110,7 @@ function turnsFromToolResults(turns: ChatTurn[]): Message[] {
         summary: turn.summary,
         mutated: turn.mutated,
       });
-      if (turn.toolName === "revenue.summary") {
+      if (turn.toolName === "revenue_summary") {
         try {
           const parsed = JSON.parse(turn.content) as {
             chartData?: RevenueChartPoint[];

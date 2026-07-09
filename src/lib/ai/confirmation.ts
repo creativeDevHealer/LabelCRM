@@ -4,19 +4,19 @@
  */
 
 export const MUTATING_TOOLS = new Set([
-  "tasks.create",
-  "tasks.update",
-  "tasks.delete",
-  "pipelines.create_item",
-  "pipelines.update_item",
-  "pipelines.delete_item",
-  "meetings.create",
-  "meetings.delete",
-  "contacts.create",
-  "contacts.create_note",
-  "documents.create",
-  "documents.send_for_signature",
-  "system.create_self_notification",
+  "tasks_create",
+  "tasks_update",
+  "tasks_delete",
+  "pipelines_create_item",
+  "pipelines_update_item",
+  "pipelines_delete_item",
+  "meetings_create",
+  "meetings_delete",
+  "contacts_create",
+  "contacts_create_note",
+  "documents_create",
+  "documents_send_for_signature",
+  "system_create_self_notification",
 ]);
 
 export function isMutatingTool(name: string): boolean {
