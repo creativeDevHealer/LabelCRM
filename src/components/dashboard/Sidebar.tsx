@@ -29,6 +29,8 @@ import {
   saveMenuPreferences,
   type MenuPreferences,
 } from "@/lib/sidebar/menu-prefs";
+import { usePermissions } from "@/lib/permissions/PermissionsProvider";
+import type { PermissionModule } from "@/lib/permissions/types";
 
 type NavItem = {
   label: string;
@@ -59,6 +61,17 @@ const SECONDARY_GROUP: NavItem[] = [
   // { label: "ווטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },
 ];
 
+// Nav hrefs backed by a permission module — links to modules the member's
+// role sets to 'none' are hidden entirely. Other links stay untouched.
+const HREF_MODULE: Record<string, PermissionModule> = {
+  "/dashboard": "dashboard",
+  "/dashboard/contacts": "contacts",
+  "/dashboard/tasks": "tasks",
+  "/dashboard/pipeline": "pipeline",
+  "/dashboard/documents": "documents",
+  "/dashboard/calendar": "calendar",
+};
+
 const FOOTER_GROUP: NavItem[] = [
   { label: "אינטגרציות", href: "/dashboard/integrations", icon: `${ICON_BASE}/plugin.svg` },
   { label: "הגדרות מערכת", href: "/dashboard/settings", icon: `${ICON_BASE}/setting.svg` },
@@ -66,6 +79,7 @@ const FOOTER_GROUP: NavItem[] = [
 
 export function Sidebar({ userId }: { userId: string }) {
   const pathname = usePathname();
+  const perms = usePermissions();
   const [collapsed, setCollapsed] = React.useState(false);
   const [editMode, setEditMode] = React.useState(false);
 
@@ -185,9 +199,15 @@ export function Sidebar({ userId }: { userId: string }) {
 
   // What actually renders in the nav: in edit mode show all items (so user
   // can toggle their visibility); otherwise filter out hidden ones.
-  const visibleItems = editMode
-    ? orderedItems
-    : orderedItems.filter((item) => !hiddenItems.has(item.href));
+  // Modules the member's role can't view at all are always filtered out.
+  const visibleItems = (
+    editMode
+      ? orderedItems
+      : orderedItems.filter((item) => !hiddenItems.has(item.href))
+  ).filter((item) => {
+    const mod = HREF_MODULE[item.href];
+    return !mod || perms.isOwner || perms.modules[mod] !== "none";
+  });
 
   return (
     // `translate="no"` opts the sidebar out of browser auto-translation.

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeamId } from "@/lib/db/teams";
 import {
   ACTIVITY_STATUS_LABEL,
   DEFAULT_NOTIFICATION_PREFS,
@@ -259,6 +260,9 @@ export async function createApiKey(
 ): Promise<{ data?: ApiKeyWithSecret; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  // The key targets the team selected at creation time — v1 API data
+  // flows into that team rather than always the personal one.
+  const teamId = await getCurrentTeamId();
   const supabase = await createClient();
 
   const secret = randomBytes(32).toString("hex");
@@ -269,6 +273,7 @@ export async function createApiKey(
     .from("api_keys")
     .insert({
       workspace_user_id: userId,
+      team_id: teamId,
       name: name?.trim() || "מפתח API אישי",
       key_hash: hash,
       preview,

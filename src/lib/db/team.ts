@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeam } from "@/lib/db/teams";
 import {
   DEFAULT_SYSTEM_PERMISSIONS,
   emptyModulePermissions,
@@ -160,10 +161,15 @@ async function getUserId(): Promise<string | null> {
 
 export async function listTeamRoles(): Promise<TeamRole[]> {
   if (!(await crmReadAllowed())) return [];
+  // Phase 2 — roles belong to the CURRENT team's owner workspace, so a
+  // member browsing a shared team sees that team's roles, not their own.
+  const team = await getCurrentTeam();
+  if (!team) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("team_roles")
     .select(ROLE_SELECT)
+    .eq("workspace_user_id", team.ownerUserId)
     .order("is_system", { ascending: false })
     .order("created_at", { ascending: true });
   if (error || !data) return [];
@@ -306,6 +312,10 @@ async function applyInvitationStatuses(
 
 export async function listTeamMembers(): Promise<TeamMember[]> {
   if (!(await crmReadAllowed())) return [];
+  // Phase 2 — the roster is the CURRENT team's owner workspace, so members
+  // of a shared team see the same directory the owner does.
+  const team = await getCurrentTeam();
+  if (!team) return [];
   const supabase = await createClient();
   // Spec 11 migration may not be applied yet — fall back to base
   // columns if the SELECT errors on a spec-11 column. The verdict is
@@ -315,6 +325,7 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
   let res = await supabase
     .from("team_members")
     .select(MEMBER_SELECT())
+    .eq("workspace_user_id", team.ownerUserId)
     .order("created_at", { ascending: false });
   if (
     res.error &&
@@ -325,6 +336,7 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
     res = (await supabase
       .from("team_members")
       .select(MEMBER_SELECT_BASE)
+      .eq("workspace_user_id", team.ownerUserId)
       .order("created_at", { ascending: false })) as unknown as typeof res;
   }
   if (res.error || !res.data) return [];

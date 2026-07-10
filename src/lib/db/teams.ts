@@ -2,6 +2,12 @@ import { cache } from "react";
 import { cookies } from "next/headers";
 import { randomBytes } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
+import {
+  PERMISSION_MODULES,
+  fullPermissions,
+  viewOnlyPermissions,
+  type TeamPermissions,
+} from "@/lib/permissions/types";
 
 /* ===========================================================================
  * Multi-team identity layer (Phase 1).
@@ -147,6 +153,57 @@ export const getCurrentTeamId = cache(async (): Promise<string | null> => {
   const team = await getCurrentTeam();
   return team?.id ?? null;
 });
+
+/** The signed-in user's permissions in the CURRENT team, resolved the same
+ *  way the RLS helpers do: owner → full access; member → their role's
+ *  module_permissions; member without a role → view-only. Memoized per
+ *  request. The UI uses this to hide/disable controls — RLS remains the
+ *  actual enforcement boundary. */
+export const getMyTeamPermissions = cache(
+  async (): Promise<TeamPermissions> => {
+    const supabase = await createClient();
+    const { data: claims } = await supabase.auth.getClaims();
+    const userId = claims?.claims?.sub;
+    const team = await getCurrentTeam();
+    if (!userId || !team) return viewOnlyPermissions(null);
+    if (team.ownerUserId === userId) return fullPermissions(team.id);
+
+    const { data: membership } = await supabase
+      .from("team_memberships")
+      .select("role_id")
+      .eq("team_id", team.id)
+      .eq("user_id", userId)
+      .maybeSingle<{ role_id: string | null }>();
+    const base = viewOnlyPermissions(team.id);
+    if (!membership?.role_id) return base;
+
+    // Readable by members via the member_select_team_roles policy.
+    const { data: role } = await supabase
+      .from("team_roles")
+      .select("module_permissions, system_permissions")
+      .eq("id", membership.role_id)
+      .maybeSingle<{
+        module_permissions: Record<string, string> | null;
+        system_permissions: Record<string, boolean> | null;
+      }>();
+    if (!role) return base;
+
+    const modules = { ...base.modules };
+    for (const mod of PERMISSION_MODULES) {
+      const p = role.module_permissions?.[mod];
+      if (p === "none" || p === "view" || p === "edit") modules[mod] = p;
+    }
+    return {
+      teamId: team.id,
+      isOwner: false,
+      modules,
+      system: {
+        exportImport: !!role.system_permissions?.export_import,
+        architectureChanges: !!role.system_permissions?.architecture_changes,
+      },
+    };
+  },
+);
 
 /* ---------------------------------------------------------------------------
  * Listing
@@ -390,6 +447,45 @@ export async function removeMembership(input: {
     .eq("team_id", input.teamId)
     .eq("user_id", input.userId);
   return { error: error?.message };
+}
+
+/** Rename a team. RLS restricts the update to the team owner. */
+export async function renameTeam(
+  teamId: string,
+  name: string,
+): Promise<{ error?: string }> {
+  const clean = name.trim();
+  if (!clean) return { error: "יש להזין שם צוות" };
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("teams")
+    .update({ name: clean })
+    .eq("id", teamId)
+    .select("id")
+    .maybeSingle();
+  if (error) return { error: error.message };
+  if (!data) return { error: "אין הרשאה לשנות את שם הצוות" };
+  return {};
+}
+
+/** Change a member's role. RLS restricts membership updates to the team
+ *  owner (`user_owns_team`). */
+export async function updateMembershipRole(input: {
+  teamId: string;
+  userId: string;
+  roleId: string | null;
+}): Promise<{ error?: string }> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("team_memberships")
+    .update({ role_id: input.roleId })
+    .eq("team_id", input.teamId)
+    .eq("user_id", input.userId)
+    .select("id")
+    .maybeSingle();
+  if (error) return { error: error.message };
+  if (!data) return { error: "אין הרשאה לעדכן תפקידים בצוות זה" };
+  return {};
 }
 
 /* ---------------------------------------------------------------------------

@@ -16,6 +16,10 @@ import { subscriptionGrantsAccess, type BillingSubscription } from "@/lib/db/bil
 export type ApiAuthContext = {
   userId: string;
   keyId: string;
+  /** Team the key targets (selected when the key was created). Null only
+   *  for keys minted before the team_id column existed — callers fall
+   *  back to user_id scoping, preserving old behaviour. */
+  teamId: string | null;
 };
 
 const BEARER_RE = /^Bearer\s+(.+)$/i;
@@ -40,7 +44,7 @@ export async function authenticateApiKey(
   const keyHash = hashKey(secret);
   const { data, error } = await admin
     .from("api_keys")
-    .select("id, workspace_user_id")
+    .select("id, workspace_user_id, team_id")
     .eq("key_hash", keyHash)
     .is("revoked_at", null)
     .maybeSingle();
@@ -49,6 +53,7 @@ export async function authenticateApiKey(
 
   const userId = data.workspace_user_id as string;
   const keyId = data.id as string;
+  const teamId = (data.team_id as string | null) ?? null;
 
   if (billingEnforced()) {
     const { data: subRow } = await admin
@@ -84,7 +89,7 @@ export async function authenticateApiKey(
     .update({ last_used_at: new Date().toISOString() })
     .eq("id", keyId);
 
-  return { userId, keyId };
+  return { userId, keyId, teamId };
 }
 
 export function apiUnauthorized(): Response {

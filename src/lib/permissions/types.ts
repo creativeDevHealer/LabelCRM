@@ -1,0 +1,59 @@
+/**
+ * Team permission model shared by server resolution (src/lib/db/teams.ts)
+ * and the client PermissionsProvider. Mirrors the DB model:
+ * `team_roles.module_permissions` ('none' | 'view' | 'edit' per module) and
+ * `team_roles.system_permissions` capability flags. RLS enforces the same
+ * rules server-side — the UI layer only decides what to SHOW.
+ */
+
+export type ModulePermission = "none" | "view" | "edit";
+
+export const PERMISSION_MODULES = [
+  "dashboard",
+  "contacts",
+  "tasks",
+  "pipeline",
+  "documents",
+  "calendar",
+] as const;
+
+export type PermissionModule = (typeof PERMISSION_MODULES)[number];
+
+export type TeamPermissions = {
+  teamId: string | null;
+  /** Owner of the currently selected team — full access everywhere. */
+  isOwner: boolean;
+  modules: Record<PermissionModule, ModulePermission>;
+  system: {
+    exportImport: boolean;
+    architectureChanges: boolean;
+  };
+};
+
+function allModules(level: ModulePermission): Record<PermissionModule, ModulePermission> {
+  return Object.fromEntries(
+    PERMISSION_MODULES.map((m) => [m, level]),
+  ) as Record<PermissionModule, ModulePermission>;
+}
+
+/** Owner / fallback-when-unresolved permissions — everything allowed.
+ *  Used as the provider default so an unwrapped tree fails open on the UI
+ *  layer only (RLS still blocks actual writes). */
+export function fullPermissions(teamId: string | null = null): TeamPermissions {
+  return {
+    teamId,
+    isOwner: true,
+    modules: allModules("edit"),
+    system: { exportImport: true, architectureChanges: true },
+  };
+}
+
+/** Role-less member: read-only everywhere — matches the RLS default. */
+export function viewOnlyPermissions(teamId: string | null): TeamPermissions {
+  return {
+    teamId,
+    isOwner: false,
+    modules: allModules("view"),
+    system: { exportImport: false, architectureChanges: false },
+  };
+}

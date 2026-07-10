@@ -55,6 +55,7 @@ import {
   deleteMembersAction,
   updateMemberAction,
 } from "@/app/dashboard/users/actions";
+import { usePermissions } from "@/lib/permissions/PermissionsProvider";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
 import { createPortal } from "react-dom";
 
@@ -144,6 +145,8 @@ export function UsersView({
    *  and lock the role selector + sync changes to the profile. */
   currentUserEmail?: string;
 }) {
+  // Roster is readable by team members, but only the owner manages it.
+  const { isOwner } = usePermissions();
   /* ---------------- core state ---------------- */
   const [members, setMembers] = React.useState<TeamMember[]>(initialMembers);
   const [roles, setRoles] = React.useState<TeamRole[]>(initialRoles);
@@ -668,6 +671,7 @@ export function UsersView({
   };
 
   const handleBulkDelete = async () => {
+    if (!isOwner) return;
     const ids = Array.from(selected);
     if (ids.length === 0) return;
     const res = await deleteMembersAction(ids);
@@ -694,6 +698,7 @@ export function UsersView({
     });
 
   const setStatus = async (id: string, status: TeamMemberStatus) => {
+    if (!isOwner) return;
     const res = await updateMemberAction(id, { status });
     if (res.data) setMembers((p) => p.map((m) => (m.id === id ? res.data! : m)));
   };
@@ -717,52 +722,56 @@ export function UsersView({
             ניהול אנשי צוות, הגדרת מנהלים, הרשאות וגישה למערכת
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setRolesDialogOpen(true)}
-            className="inline-flex h-10 items-center gap-2 rounded-2xl border border-[var(--color-border)] bg-white px-4 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-          >
-            <ShieldGlyph />
-            <span>ניהול תפקידים</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setNewUserOpen(true)}
-            className="inline-flex h-10 items-center gap-2 rounded-2xl bg-[#0F1115] px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
-          >
-            <span aria-hidden="true">+</span>
-            <span>משתמש חדש</span>
-          </button>
-        </div>
+        {isOwner && (
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setRolesDialogOpen(true)}
+              className="inline-flex h-10 items-center gap-2 rounded-2xl border border-[var(--color-border)] bg-white px-4 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <ShieldGlyph />
+              <span>ניהול תפקידים</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewUserOpen(true)}
+              className="inline-flex h-10 items-center gap-2 rounded-2xl bg-[#0F1115] px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+            >
+              <span aria-hidden="true">+</span>
+              <span>משתמש חדש</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Toolbar — popovers on the left, search + wrap toggle on the right. */}
       <div className="relative flex items-center justify-between gap-3 overflow-visible px-8 py-3">
         <div className="flex items-center gap-5">
           {/* Selection-mode toggle — matches Contacts/Tasks/Documents. */}
-          <button
-            type="button"
-            onClick={() => {
-              setSelectionMode((m) => {
-                // Leaving selection mode clears the pending selection +
-                // closes any open row drawers (consistent with the
-                // contacts module's pattern).
-                if (m) clearSelection();
-                return !m;
-              });
-            }}
-            aria-pressed={selectionMode}
-            className={[
-              "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
-              selectionMode
-                ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
-                : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
-            ].join(" ")}
-          >
-            <CheckCircleGlyph />
-            <span>מצב בחירה</span>
-          </button>
+          {isOwner && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode((m) => {
+                  // Leaving selection mode clears the pending selection +
+                  // closes any open row drawers (consistent with the
+                  // contacts module's pattern).
+                  if (m) clearSelection();
+                  return !m;
+                });
+              }}
+              aria-pressed={selectionMode}
+              className={[
+                "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
+                selectionMode
+                  ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                  : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+              ].join(" ")}
+            >
+              <CheckCircleGlyph />
+              <span>מצב בחירה</span>
+            </button>
+          )}
 
           <ToolbarPopover
             id="filter"
@@ -1070,7 +1079,8 @@ export function UsersView({
                       key={m.id}
                       onClick={() => {
                         if (selectionMode) toggleOne(m.id);
-                        else setEditingMember(m);
+                        // Row click opens the member editor — owner only.
+                        else if (isOwner) setEditingMember(m);
                       }}
                       className={[
                         "cursor-pointer text-[14px] transition-colors",
@@ -1109,23 +1119,25 @@ export function UsersView({
             {/* "+הוסף משתמש חדש..." prompt row — clicking anywhere in it
                 opens the new-user dialog. Mirrors the contacts module so
                 the empty grid is itself an entry point for new rows. */}
-            <tr
-              onClick={() => setNewUserOpen(true)}
-              className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
-            >
-              {selectionMode && <Td />}
-              <Td className="text-center text-[var(--color-fg-subtle)]">
-                {filtered.length + 1}
-              </Td>
-              {visibleColumns.map((col, ci) => (
-                <Td
-                  key={col.key}
-                  className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
-                >
-                  {ci === 0 ? "הוסף משתמש חדש..." : null}
+            {isOwner && (
+              <tr
+                onClick={() => setNewUserOpen(true)}
+                className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+              >
+                {selectionMode && <Td />}
+                <Td className="text-center text-[var(--color-fg-subtle)]">
+                  {filtered.length + 1}
                 </Td>
-              ))}
-            </tr>
+                {visibleColumns.map((col, ci) => (
+                  <Td
+                    key={col.key}
+                    className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
+                  >
+                    {ci === 0 ? "הוסף משתמש חדש..." : null}
+                  </Td>
+                ))}
+              </tr>
+            )}
 
             {/* Infinite-scroll empty rows — purely visual padding, not
                 clickable. Only the "+הוסף משתמש חדש..." row above acts

@@ -101,6 +101,7 @@ import {
   type FilterTree,
 } from "@/lib/dashboard-utils";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
+import { useCanEdit, usePermissions } from "@/lib/permissions/PermissionsProvider";
 import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -345,6 +346,9 @@ export function ContactsView({
   tasks?: Task[];
   userId?: string;
 }) {
+  const canEdit = useCanEdit("contacts");
+  const { isOwner, system } = usePermissions();
+  const canExport = isOwner || system.exportImport;
   const [activeTab, setActiveTab] = React.useState<Tab>("הכל");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
@@ -827,7 +831,11 @@ export function ContactsView({
 
   const cellEdit = {
     editingCell,
-    start: (c: Contact, col: string) => setEditingCell({ id: c.id, col }),
+    // View-only members never enter cell-edit mode (RLS rejects the write).
+    start: (c: Contact, col: string) => {
+      if (!canEdit) return;
+      setEditingCell({ id: c.id, col });
+    },
     commit: commitCellEdit,
     cancel: () => setEditingCell(null),
   };
@@ -1318,14 +1326,16 @@ export function ContactsView({
             מרכז מידע לקוחות, לידים ושותפים עסקיים
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setNewContactOpen(true)}
-          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
-        >
-          <span>שורה חדשה</span>
-          <PlusGlyph />
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => setNewContactOpen(true)}
+            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+          >
+            <span>שורה חדשה</span>
+            <PlusGlyph />
+          </button>
+        )}
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
@@ -1406,6 +1416,7 @@ export function ContactsView({
         }
       >
         <div className="flex items-center gap-5">
+          {canEdit && (
           <button
             type="button"
             onClick={() => {
@@ -1427,6 +1438,7 @@ export function ContactsView({
             <CheckCircleGlyph />
             <span>מצב בחירה</span>
           </button>
+          )}
           <div className="flex items-center gap-5">
           {/* Filter */}
           <ToolbarPopover
@@ -1673,15 +1685,17 @@ export function ContactsView({
             <path d="m13 15-2.5 3 2.5 3" />
           </svg>
         </button>
-        <button
-          type="button"
-          onClick={() => setExcelOpen(true)}
-          aria-label="ייבוא/ייצוא אקסל"
-          title="ייבוא/ייצוא אקסל"
-          className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-        >
-          <UploadGlyph />
-        </button>
+        {(canEdit || canExport) && (
+          <button
+            type="button"
+            onClick={() => setExcelOpen(true)}
+            aria-label="ייבוא/ייצוא אקסל"
+            title="ייבוא/ייצוא אקסל"
+            className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <UploadGlyph />
+          </button>
+        )}
         </div>
       </div>
 
@@ -1855,23 +1869,25 @@ export function ContactsView({
             })()}
 
             {/* "Add new contact" prompt row — opens the new-contact dialog. */}
-            <tr
-              onClick={() => setNewContactOpen(true)}
-              className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
-            >
-              {selectionMode && <Td />}
-              <Td className="text-center text-[var(--color-fg-subtle)]">
-                {filtered.length + 1}
-              </Td>
-              {visibleColumns.map((col, ci) => (
-                <Td
-                  key={col.key}
-                  className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
-                >
-                  {ci === 0 ? "הוסף איש קשר חדש..." : null}
+            {canEdit && (
+              <tr
+                onClick={() => setNewContactOpen(true)}
+                className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+              >
+                {selectionMode && <Td />}
+                <Td className="text-center text-[var(--color-fg-subtle)]">
+                  {filtered.length + 1}
                 </Td>
-              ))}
-            </tr>
+                {visibleColumns.map((col, ci) => (
+                  <Td
+                    key={col.key}
+                    className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
+                  >
+                    {ci === 0 ? "הוסף איש קשר חדש..." : null}
+                  </Td>
+                ))}
+              </tr>
+            )}
 
             {/* Empty spreadsheet rows */}
             {Array.from({ length: emptyRowCount }).map((_, i) => (
@@ -2056,18 +2072,23 @@ export function ContactsView({
           fileName="contacts.csv"
           subtitle="ייבוא או ייצוא של רשימת אנשי הקשר"
           importHelpText="גרור קובץ CSV / Excel של אנשי הקשר לכאן"
-          onImport={async (rows) => {
-            const res = await importContactsAction(
-              rows,
-              customFields.map((f) => ({ id: f.id })),
-            );
-            if (!res.error && res.created > 0) {
-              // Bulk insert bypasses the optimistic local state — reload so
-              // the grid reflects the freshly imported rows.
-              setTimeout(() => window.location.reload(), 900);
-            }
-            return res;
-          }}
+          // Omitting onImport hides the import tab (export-only dialog).
+          onImport={
+            canEdit
+              ? async (rows) => {
+                  const res = await importContactsAction(
+                    rows,
+                    customFields.map((f) => ({ id: f.id })),
+                  );
+                  if (!res.error && res.created > 0) {
+                    // Bulk insert bypasses the optimistic local state — reload so
+                    // the grid reflects the freshly imported rows.
+                    setTimeout(() => window.location.reload(), 900);
+                  }
+                  return res;
+                }
+              : undefined
+          }
           onClose={() => setExcelOpen(false)}
         />
       )}
@@ -3263,6 +3284,7 @@ export function ContactDrawer({
   childrenRefreshKey: number;
   onMentionContactClick?: (id: string) => boolean | void;
 }) {
+  const canEdit = useCanEdit("contacts");
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
   // Strip everything but digits/leading '+' so tel:/wa.me get clean values.
@@ -3338,7 +3360,7 @@ export function ContactDrawer({
 
             {/* Close / delete controls (RTL end → left). */}
             <div className="flex shrink-0 items-center gap-3">
-              {confirmDelete && (
+              {canEdit && confirmDelete && (
                 <div className="inline-flex h-9 shrink-0 items-center overflow-hidden whitespace-nowrap rounded-full border border-[var(--color-border)]">
                   <button
                     type="button"
@@ -3369,27 +3391,31 @@ export function ContactDrawer({
                   </button>
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                aria-label="מחק איש קשר"
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors hover:text-[#FF2056]"
-              >
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                </svg>
-              </button>
-              <span className="h-6 w-px bg-[var(--color-border)]" />
+              {canEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(true)}
+                    aria-label="מחק איש קשר"
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors hover:text-[#FF2056]"
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                    </svg>
+                  </button>
+                  <span className="h-6 w-px bg-[var(--color-border)]" />
+                </>
+              )}
               <button
                 type="button"
                 onClick={onClose}

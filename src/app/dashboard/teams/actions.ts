@@ -14,7 +14,9 @@ import {
   listTeamMembers,
   lookupInvitationByToken,
   removeMembership,
+  renameTeam,
   revokeInvitation,
+  updateMembershipRole,
   type TeamInvitation,
   type TeamWithRole,
 } from "@/lib/db/teams";
@@ -246,6 +248,82 @@ export async function removeTeamMemberAction(input: {
   const res = await removeMembership(input);
   revalidatePath("/dashboard/users");
   return res;
+}
+
+/** Rename a team (RLS: owner only). */
+export async function renameTeamAction(input: {
+  teamId: string;
+  name: string;
+}): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const res = await renameTeam(input.teamId, input.name);
+  if (!res.error) revalidatePath("/", "layout");
+  return res;
+}
+
+/** Change a member's role (RLS: owner only). */
+export async function setMemberRoleAction(input: {
+  teamId: string;
+  userId: string;
+  roleId: string | null;
+}): Promise<{ error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const res = await updateMembershipRole(input);
+  if (!res.error) revalidatePath("/", "layout");
+  return res;
+}
+
+/** Leave a team you're a member of. The owner can't leave their own
+ *  team (they'd orphan it) — they can only delete it. Clears the
+ *  current-team cookie when leaving the team you're scoped to, so the
+ *  next request falls back to your personal team. */
+export async function leaveTeamAction(teamId: string): Promise<{ error?: string }> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "לא מחובר" };
+
+  const { data: team } = await supabase
+    .from("teams")
+    .select("owner_user_id")
+    .eq("id", teamId)
+    .maybeSingle<{ owner_user_id: string }>();
+  if (team?.owner_user_id === userId) {
+    return { error: "בעל הצוות לא יכול לעזוב את הצוות שלו" };
+  }
+
+  const res = await removeMembership({ teamId, userId });
+  if (res.error) return res;
+
+  const jar = await cookies();
+  if (jar.get(CURRENT_TEAM_COOKIE)?.value === teamId) {
+    jar.delete(CURRENT_TEAM_COOKIE);
+  }
+  revalidatePath("/", "layout");
+  return {};
+}
+
+/** Roles available in a team (for the manage-members role selector).
+ *  Readable by members via the member_select_team_roles policy. */
+export async function listTeamRoleOptionsAction(teamId: string): Promise<{
+  roles: Array<{ id: string; name: string }>;
+}> {
+  const supabase = await createClient();
+  const { data: team } = await supabase
+    .from("teams")
+    .select("owner_user_id")
+    .eq("id", teamId)
+    .maybeSingle<{ owner_user_id: string }>();
+  if (!team) return { roles: [] };
+  const { data: roles } = await supabase
+    .from("team_roles")
+    .select("id, name")
+    .eq("workspace_user_id", team.owner_user_id)
+    .order("is_system", { ascending: false })
+    .order("created_at", { ascending: true });
+  return { roles: (roles ?? []).map((r) => ({ id: r.id as string, name: r.name as string })) };
 }
 
 // Email helpers (`buildInvitationUrl` + `sendInvitationEmail`) moved

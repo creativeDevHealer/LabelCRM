@@ -50,7 +50,7 @@ export async function processLeadgenChange(opts: {
   // 1. Find every workspace that owns this page.
   const { data: pageRows, error: pageErr } = await admin
     .from("facebook_pages")
-    .select("workspace_user_id, page_access_token, page_name")
+    .select("workspace_user_id, team_id, page_access_token, page_name")
     .eq("page_id", opts.pageId)
     .eq("is_subscribed", true);
   if (pageErr || !pageRows || pageRows.length === 0) {
@@ -58,8 +58,12 @@ export async function processLeadgenChange(opts: {
   }
 
   for (const page of pageRows) {
+    // Leads target the team selected when the page was connected. Pages
+    // connected before team targeting existed have team_id = null — the
+    // DB fill_team_id trigger falls back to the owner's personal team.
     await processForWorkspace(admin, {
       workspaceUserId: page.workspace_user_id as string,
+      teamId: (page.team_id as string | null) ?? null,
       pageAccessToken: page.page_access_token as string,
       pageId: opts.pageId,
       pageName: page.page_name as string,
@@ -74,6 +78,7 @@ async function processForWorkspace(
   admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
   opts: {
     workspaceUserId: string;
+    teamId: string | null;
     pageAccessToken: string;
     pageId: string;
     pageName: string;
@@ -107,6 +112,7 @@ async function processForWorkspace(
       .upsert(
         {
           workspace_user_id: opts.workspaceUserId,
+          team_id: opts.teamId,
           leadgen_id: opts.leadgenId,
           page_id: opts.pageId,
           form_id: opts.formId ?? null,
@@ -163,10 +169,13 @@ async function processForWorkspace(
     const orParts: string[] = [];
     if (phone) orParts.push(`phone.eq.${phone}`);
     if (email) orParts.push(`email.eq.${email}`);
-    const { data: existingContacts } = await admin
-      .from("contacts")
-      .select("id")
-      .eq("user_id", opts.workspaceUserId)
+    // Dedup within the target team (falls back to the owner's rows for
+    // legacy pages with no team).
+    let dedupQuery = admin.from("contacts").select("id");
+    dedupQuery = opts.teamId
+      ? dedupQuery.eq("team_id", opts.teamId)
+      : dedupQuery.eq("user_id", opts.workspaceUserId);
+    const { data: existingContacts } = await dedupQuery
       .or(orParts.join(","))
       .limit(1);
     if (existingContacts && existingContacts.length > 0) {
@@ -180,6 +189,7 @@ async function processForWorkspace(
       .from("contacts")
       .insert({
         user_id: opts.workspaceUserId,
+        team_id: opts.teamId,
         full_name: fullName,
         company: "",
         // Must be one of the values allowed by the contacts_type_check
@@ -201,11 +211,12 @@ async function processForWorkspace(
     contactId = newContact.id as string;
   }
 
-  // 2f. Find a pipeline + create the "new lead" item.
-  const { data: pipelines } = await admin
-    .from("pipelines")
-    .select("id, stages")
-    .eq("user_id", opts.workspaceUserId)
+  // 2f. Find a pipeline + create the "new lead" item — in the target team.
+  let pipelineQuery = admin.from("pipelines").select("id, stages");
+  pipelineQuery = opts.teamId
+    ? pipelineQuery.eq("team_id", opts.teamId)
+    : pipelineQuery.eq("user_id", opts.workspaceUserId);
+  const { data: pipelines } = await pipelineQuery
     .order("position", { ascending: true })
     .limit(1);
   const pipeline = pipelines?.[0];
@@ -237,6 +248,7 @@ async function processForWorkspace(
     .from("pipeline_items")
     .insert({
       user_id: opts.workspaceUserId,
+      team_id: opts.teamId,
       created_by: opts.workspaceUserId,
       pipeline_id: pipeline.id,
       title: fullName,
@@ -272,6 +284,7 @@ async function processForWorkspace(
     .upsert(
       {
         workspace_user_id: opts.workspaceUserId,
+        team_id: opts.teamId,
         leadgen_id: opts.leadgenId,
         page_id: opts.pageId,
         form_id: formId,
@@ -305,6 +318,7 @@ async function markLeadFailed(
   admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
   opts: {
     workspaceUserId: string;
+    teamId: string | null;
     leadgenId: string;
     pageId: string;
     formId?: string;
@@ -318,6 +332,7 @@ async function markLeadFailed(
     .upsert(
       {
         workspace_user_id: opts.workspaceUserId,
+        team_id: opts.teamId,
         leadgen_id: opts.leadgenId,
         page_id: opts.pageId,
         form_id: lead?.form_id ?? opts.formId ?? null,

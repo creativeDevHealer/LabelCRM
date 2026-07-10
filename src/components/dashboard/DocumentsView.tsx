@@ -24,6 +24,7 @@ import {
   type EditKind,
 } from "@/components/dashboard/InlineEditCell";
 import { ExcelImportExportDialog } from "@/components/dashboard/ExcelImportExportDialog";
+import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 import {
   type OpenTool as SharedOpenTool,
   ToolbarPopover,
@@ -185,6 +186,7 @@ export function DocumentsView({
   // produces. After mount, a single useEffect below replays the persisted
   // values from localStorage. This keeps the first client render identical
   // to the server-rendered HTML so React doesn't bail out on hydration.
+  const canEdit = useCanEdit("documents");
   const [documents, setDocuments] = React.useState<CrmDocument[]>(initialDocuments);
   const [activeTab, setActiveTab] = React.useState<"הכל" | DocumentStatus>(
     "הכל",
@@ -874,6 +876,7 @@ export function DocumentsView({
   // Open the styled confirm dialog. The actual deletion runs from
   // `executeDelete` only after the user confirms.
   const handleDelete = (ids: string[]) => {
+    if (!canEdit) return;
     if (ids.length === 0) return;
     setPendingDeleteIds(ids);
   };
@@ -980,14 +983,16 @@ export function DocumentsView({
             ניהול מעקב ובקרה על כל המסמכים המופקים במערכת
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setNewDocOpen(true)}
-          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
-        >
-          <span>מסמך חדש</span>
-          <span className="text-[16px] leading-none">+</span>
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => setNewDocOpen(true)}
+            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+          >
+            <span>מסמך חדש</span>
+            <span className="text-[16px] leading-none">+</span>
+          </button>
+        )}
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
@@ -1068,25 +1073,27 @@ export function DocumentsView({
         }
       >
         <div className="flex items-center gap-5">
-          <button
-            type="button"
-            onClick={() => {
-              setSelectionMode((m) => {
-                if (m) setSelected(new Set());
-                return !m;
-              });
-            }}
-            aria-pressed={selectionMode}
-            className={[
-              "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
-              selectionMode
-                ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
-                : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
-            ].join(" ")}
-          >
-            <CheckCircleGlyph />
-            <span>מצב בחירה</span>
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode((m) => {
+                  if (m) setSelected(new Set());
+                  return !m;
+                });
+              }}
+              aria-pressed={selectionMode}
+              className={[
+                "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
+                selectionMode
+                  ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                  : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+              ].join(" ")}
+            >
+              <CheckCircleGlyph />
+              <span>מצב בחירה</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-5">
             {/* Filter */}
@@ -1487,23 +1494,25 @@ export function DocumentsView({
             })()}
 
             {/* Add-new prompt row */}
-            <tr
-              onClick={() => setNewDocOpen(true)}
-              className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
-            >
-              {selectionMode && <Td />}
-              <Td className="text-center text-[var(--color-fg-subtle)]">
-                {filtered.length + 1}
-              </Td>
-              {visibleColumns.map((col, ci) => (
-                <Td
-                  key={col.key}
-                  className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
-                >
-                  {ci === 0 ? "הוסף מסמך חדש..." : null}
+            {canEdit && (
+              <tr
+                onClick={() => setNewDocOpen(true)}
+                className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+              >
+                {selectionMode && <Td />}
+                <Td className="text-center text-[var(--color-fg-subtle)]">
+                  {filtered.length + 1}
                 </Td>
-              ))}
-            </tr>
+                {visibleColumns.map((col, ci) => (
+                  <Td
+                    key={col.key}
+                    className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
+                  >
+                    {ci === 0 ? "הוסף מסמך חדש..." : null}
+                  </Td>
+                ))}
+              </tr>
+            )}
 
             {/* Empty spreadsheet rows */}
             {Array.from({ length: EMPTY_ROW_COUNT }).map((_, i) => (

@@ -16,12 +16,17 @@ export async function GET(request: Request) {
     return Response.json({ error: "service unavailable" }, { status: 503 });
   }
 
-  const { data, error } = await admin
+  // Scope by the key's target team; legacy keys (no team_id) keep the
+  // old per-user behaviour.
+  let query = admin
     .from("tasks")
     .select("id, title, status, priority, due_date, assignee, created_at")
-    .eq("user_id", auth.userId)
     .order("created_at", { ascending: false })
     .limit(200);
+  query = auth.teamId
+    ? query.eq("team_id", auth.teamId)
+    : query.eq("user_id", auth.userId);
+  const { data, error } = await query;
 
   if (error) return Response.json({ error: error.message }, { status: 500 });
   return Response.json({ tasks: data ?? [] });
@@ -50,6 +55,7 @@ export async function POST(request: Request) {
     .from("tasks")
     .insert({
       user_id: auth.userId,
+      team_id: auth.teamId,
       title,
       status: typeof body.status === "string" ? body.status : "חדש",
       priority: typeof body.priority === "string" ? body.priority : "רגיל",

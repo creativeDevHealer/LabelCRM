@@ -6,6 +6,7 @@ import {
   switchTeamAction,
 } from "@/app/dashboard/teams/actions";
 import { SpinnerIcon } from "@/components/icons";
+import { TeamManageDialog } from "@/components/dashboard/TeamManageDialog";
 
 type TeamRow = {
   id: string;
@@ -40,6 +41,7 @@ export function TeamSwitcher({
   const [teams, setTeams] = React.useState<TeamRow[]>([]);
   const [currentTeamId, setCurrentTeamId] = React.useState<string | null>(null);
   const [switching, setSwitching] = React.useState<string | null>(null);
+  const [managing, setManaging] = React.useState(false);
   const wrapperRef = React.useRef<HTMLDivElement>(null);
 
   // Close on outside-click and ESC. Standard dropdown chrome.
@@ -60,22 +62,21 @@ export function TeamSwitcher({
     }
   }, [open]);
 
+  // Fetch/refresh the team list. Also reused by the manage dialog's
+  // onChanged callback so a rename shows up on the chip immediately.
+  const loadTeams = React.useCallback(async () => {
+    const res = await listMyTeamsAction();
+    setTeams(res.teams);
+    setCurrentTeamId(res.currentTeamId);
+    setLoaded(true);
+  }, []);
+
   // Lazy-load: fetch only when the dropdown opens for the first time
   // so we don't pay a server round-trip on every page render.
   React.useEffect(() => {
     if (!open || loaded) return;
-    let cancelled = false;
-    void (async () => {
-      const res = await listMyTeamsAction();
-      if (cancelled) return;
-      setTeams(res.teams);
-      setCurrentTeamId(res.currentTeamId);
-      setLoaded(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [open, loaded]);
+    void loadTeams();
+  }, [open, loaded, loadTeams]);
 
   async function handleSwitch(teamId: string) {
     if (teamId === currentTeamId) {
@@ -96,8 +97,8 @@ export function TeamSwitcher({
 
   // Current name shown on the closed chip — prefer the freshly-loaded
   // list if we have one, else the SSR-rendered name from the layout.
-  const currentName =
-    teams.find((t) => t.id === currentTeamId)?.name ?? initialTeamName;
+  const currentTeam = teams.find((t) => t.id === currentTeamId) ?? null;
+  const currentName = currentTeam?.name ?? initialTeamName;
 
   return (
     <div className="relative" ref={wrapperRef}>
@@ -169,7 +170,34 @@ export function TeamSwitcher({
               })}
             </ul>
           )}
+          {/* Manage entry pinned at the bottom — opens the management
+              dialog for the CURRENT team. */}
+          {loaded && currentTeam && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setManaging(true);
+              }}
+              className="flex w-full items-center gap-2 border-t border-[var(--color-border-soft)] px-3 py-2.5 text-right text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]">
+                <GearGlyph />
+              </span>
+              ניהול צוות
+            </button>
+          )}
         </div>
+      )}
+
+      {managing && currentTeam && (
+        <TeamManageDialog
+          teamId={currentTeam.id}
+          teamName={currentTeam.name}
+          isOwner={currentTeam.isOwner}
+          onClose={() => setManaging(false)}
+          onChanged={() => void loadTeams()}
+        />
       )}
     </div>
   );
@@ -193,6 +221,25 @@ function TeamGlyph({ small = false }: { small?: boolean }) {
       <circle cx="10" cy="7" r="4" />
       <path d="M21 21v-2a4 4 0 0 0-3-3.87" />
       <path d="M17 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+
+function GearGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+      <circle cx="12" cy="12" r="3" />
     </svg>
   );
 }

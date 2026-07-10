@@ -22,6 +22,7 @@ import {
   saveFacebookConfig,
 } from "@/lib/facebook/client";
 import { createClient } from "@/lib/supabase/server";
+import { getCurrentTeamId } from "@/lib/db/teams";
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
@@ -85,9 +86,13 @@ export async function GET(req: Request) {
       const { data: claims } = await supabase.auth.getClaims();
       const userId = claims?.claims?.sub;
       if (userId) {
+        // Leads from these pages land in the team that was selected when
+        // the integration was connected.
+        const teamId = await getCurrentTeamId();
         await supabase.from("facebook_pages").upsert(
           pages.map((p) => ({
             workspace_user_id: userId,
+            team_id: teamId,
             page_id: p.id,
             page_name: p.name,
             page_access_token: p.access_token,

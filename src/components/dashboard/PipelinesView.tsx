@@ -137,6 +137,7 @@ import { PipelineItemDrawer } from "@/components/dashboard/PipelineItemDrawer";
 import { buildMentionOptions } from "@/lib/task-mentions";
 import { NewPipelineItemDialog } from "@/components/dashboard/NewPipelineItemDialog";
 import { PipelineConfigDialog } from "@/components/dashboard/PipelineConfigDialog";
+import { useCanEdit, usePermissions } from "@/lib/permissions/PermissionsProvider";
 
 type FastTab = "all" | "today" | "tomorrow" | "week" | "late";
 const FAST_TABS: { value: FastTab; label: string }[] = [
@@ -420,6 +421,12 @@ export function PipelinesView({
   tasks?: Task[];
   currentUser?: string;
 }) {
+  const canEdit = useCanEdit("pipeline");
+  const { isOwner, system } = usePermissions();
+  const canExport = isOwner || system.exportImport;
+  // Pipeline structure changes (stages, fields) also need the
+  // architecture-changes system permission.
+  const canConfigure = canEdit && (isOwner || system.architectureChanges);
   const [pipelines, setPipelines] =
     React.useState<Pipeline[]>(initialPipelines);
   const [items, setItems] = React.useState<PipelineItem[]>(initialItems);
@@ -1022,6 +1029,7 @@ export function PipelinesView({
     options: string[] | undefined,
     editingKey: string | null,
   ) => {
+    if (!canConfigure) return;
     if (!activePipeline) return;
     const trimmed = label.trim();
     if (!trimmed) return;
@@ -1088,6 +1096,7 @@ export function PipelinesView({
   };
 
   const deleteDynamicField = async (key: string) => {
+    if (!canConfigure) return;
     if (!activePipeline) return;
     const nextDefs = (activePipeline.fieldDefs ?? []).filter(
       (f) => f.key !== key,
@@ -1417,8 +1426,11 @@ export function PipelinesView({
   };
   const cellEdit = {
     editingCell,
-    start: (item: PipelineItem, col: PipelineColKey) =>
-      setEditingCell({ id: item.id, col }),
+    // View-only members never enter cell-edit mode (RLS rejects the write).
+    start: (item: PipelineItem, col: PipelineColKey) => {
+      if (!canEdit) return;
+      setEditingCell({ id: item.id, col });
+    },
     commit: commitCellEdit,
     cancel: () => setEditingCell(null),
   };
@@ -1463,6 +1475,7 @@ export function PipelinesView({
   };
 
   const handleDeleteItem = (id: string) => {
+    if (!canEdit) return;
     // Soft delete: 3-second undo window before the server delete
     // commits. The hook handles the optimistic remove + re-insert on
     // undo. Drawer closes immediately so the user can keep working.
@@ -1478,6 +1491,7 @@ export function PipelinesView({
 
   // Drag-and-drop (kanban): bulk-move via server, optimistic local update.
   const handleMoveItem = async (itemId: string, stageKey: string) => {
+    if (!canEdit) return;
     const before = items.find((i) => i.id === itemId);
     if (!before || before.stageKey === stageKey) return;
     setItems((prev) =>
@@ -1600,17 +1614,19 @@ export function PipelinesView({
             ניהול ומעקב אחר ההזדמנויות עסקיות בסטטוסים שונים
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setNewItemStage(undefined);
-            setNewItemOpen(true);
-          }}
-          className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
-        >
-          <span>הזדמנות חדשה</span>
-          <span className="text-[16px] leading-none">+</span>
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => {
+              setNewItemStage(undefined);
+              setNewItemOpen(true);
+            }}
+            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+          >
+            <span>הזדמנות חדשה</span>
+            <span className="text-[16px] leading-none">+</span>
+          </button>
+        )}
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
@@ -1856,29 +1872,32 @@ export function PipelinesView({
               <path d="m13 15-2.5 3 2.5 3" />
             </svg>
           </button>
-          <button
-            type="button"
-            onClick={() => setExcelOpen(true)}
-            aria-label="ייבוא/ייצוא אקסל"
-            title="ייבוא/ייצוא אקסל"
-            className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          {/* Export-only dialog — gated by the export/import system permission. */}
+          {canExport && (
+            <button
+              type="button"
+              onClick={() => setExcelOpen(true)}
+              aria-label="ייבוא/ייצוא אקסל"
+              title="ייבוא/ייצוא אקסל"
+              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
             >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <path d="M17 8l-5-5-5 5" />
-              <path d="M12 3v12" />
-            </svg>
-          </button>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <path d="M17 8l-5-5-5 5" />
+                <path d="M12 3v12" />
+              </svg>
+            </button>
+          )}
         </div>
       </div>
 
@@ -2379,6 +2398,10 @@ function HideColumnsButton({
   onDeleteField: (key: string) => void;
   onReorderFields: (keys: string[]) => void;
 }) {
+  // Adding/editing dynamic fields is an architecture change.
+  const fieldsCanEdit = useCanEdit("pipeline");
+  const { isOwner, system } = usePermissions();
+  const canConfigure = fieldsCanEdit && (isOwner || system.architectureChanges);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const [coords, setCoords] = React.useState<{
@@ -2502,25 +2525,27 @@ function HideColumnsButton({
               <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
                 שדות דינמיים
               </h4>
-              <button
-                type="button"
-                onClick={onAddField}
-                className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
-              >
-                <svg
-                  width="11"
-                  height="11"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  aria-hidden="true"
+              {canConfigure && (
+                <button
+                  type="button"
+                  onClick={onAddField}
+                  className="inline-flex items-center gap-1 text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
                 >
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-                הוסף עמודה חדשה
-              </button>
+                  <svg
+                    width="11"
+                    height="11"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.4"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                  הוסף עמודה חדשה
+                </button>
+              )}
             </div>
             <DndContext
               collisionDetection={closestCenter}
@@ -3743,6 +3768,10 @@ function PipelinePicker({
   onEdit: (p: Pipeline) => void;
   onAdd: () => void;
 }) {
+  // Creating / configuring pipelines is an architecture change.
+  const pickerCanEdit = useCanEdit("pipeline");
+  const { isOwner, system } = usePermissions();
+  const canConfigure = pickerCanEdit && (isOwner || system.architectureChanges);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const menuRef = React.useRef<HTMLDivElement>(null);
   const [coords, setCoords] = React.useState<{
@@ -3835,25 +3864,29 @@ function PipelinePicker({
                   >
                     {p.name}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onEdit(p)}
-                    aria-label="ערוך תהליך"
-                    className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-fg)]"
-                  >
-                    <PencilTinyGlyph />
-                  </button>
+                  {canConfigure && (
+                    <button
+                      type="button"
+                      onClick={() => onEdit(p)}
+                      aria-label="ערוך תהליך"
+                      className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-fg)]"
+                    >
+                      <PencilTinyGlyph />
+                    </button>
+                  )}
                 </div>
               );
             })}
-            <button
-              type="button"
-              onClick={onAdd}
-              className="mt-2 flex w-full items-center justify-center gap-1 rounded-full border border-dashed border-[var(--color-border)] py-2.5 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:border-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
-            >
-              <span className="text-[14px] leading-none">+</span>
-              <span>הוסף תהליך אחר</span>
-            </button>
+            {canConfigure && (
+              <button
+                type="button"
+                onClick={onAdd}
+                className="mt-2 flex w-full items-center justify-center gap-1 rounded-full border border-dashed border-[var(--color-border)] py-2.5 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:border-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
+              >
+                <span className="text-[14px] leading-none">+</span>
+                <span>הוסף תהליך אחר</span>
+              </button>
+            )}
           </div>,
           document.body,
         )}
@@ -3988,6 +4021,7 @@ function KanbanColumn({
     patch: Partial<PipelineItemInput>,
   ) => Promise<PipelineItem | null>;
 }) {
+  const canEdit = useCanEdit("pipeline");
   const [over, setOver] = React.useState(false);
   const [collapsed, setCollapsed] = React.useState(false);
   const total = items.reduce((sum, it) => sum + (it.valueAmount ?? 0), 0);
@@ -4118,32 +4152,34 @@ function KanbanColumn({
                 has cards, it appears as a compact pill below the last card
                 so the user can keep adding without scrolling back to the
                 header. */}
-            <button
-              type="button"
-              onClick={onAdd}
-              className={[
-                "group/empty flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-fg-subtle)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-bg)] hover:text-[var(--color-primary-strong)]",
-                items.length === 0 ? "flex-col py-6" : "py-2.5",
-              ].join(" ")}
-            >
-              <span
-                aria-hidden="true"
-                className="grid h-6 w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors group-hover/empty:bg-[var(--color-primary)] group-hover/empty:text-white"
+            {canEdit && (
+              <button
+                type="button"
+                onClick={onAdd}
+                className={[
+                  "group/empty flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-fg-subtle)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-bg)] hover:text-[var(--color-primary-strong)]",
+                  items.length === 0 ? "flex-col py-6" : "py-2.5",
+                ].join(" ")}
               >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
+                <span
+                  aria-hidden="true"
+                  className="grid h-6 w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors group-hover/empty:bg-[var(--color-primary)] group-hover/empty:text-white"
                 >
-                  <path d="M12 5v14M5 12h14" />
-                </svg>
-              </span>
-              <span className="font-medium">הוסף הזדמנות</span>
-            </button>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                  >
+                    <path d="M12 5v14M5 12h14" />
+                  </svg>
+                </span>
+                <span className="font-medium">הוסף הזדמנות</span>
+              </button>
+            )}
           </div>
         </>
       )}
@@ -4392,6 +4428,7 @@ function ListBoard({
     patch: Partial<PipelineItemInput>,
   ) => Promise<PipelineItem | null>;
 }) {
+  const canEdit = useCanEdit("pipeline");
   const EMPTY = 14;
 
   // Pull built-in cols (kept in order) AND append any dyn:* fields defined on
@@ -4526,22 +4563,24 @@ function ListBoard({
               ))}
             </React.Fragment>
           ))}
-          <tr
-            onClick={onAdd}
-            className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
-          >
-            <Td className="text-center text-[var(--color-fg-subtle)]">
-              {totalRows + 1}
-            </Td>
-            {visibleKeys.map((k, i) => (
-              <Td
-                key={k}
-                className={i === 0 ? "text-[var(--color-fg-subtle)]" : ""}
-              >
-                {i === 0 ? "הוסף הזדמנות חדשה…" : null}
+          {canEdit && (
+            <tr
+              onClick={onAdd}
+              className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
+            >
+              <Td className="text-center text-[var(--color-fg-subtle)]">
+                {totalRows + 1}
               </Td>
-            ))}
-          </tr>
+              {visibleKeys.map((k, i) => (
+                <Td
+                  key={k}
+                  className={i === 0 ? "text-[var(--color-fg-subtle)]" : ""}
+                >
+                  {i === 0 ? "הוסף הזדמנות חדשה…" : null}
+                </Td>
+              ))}
+            </tr>
+          )}
           {Array.from({ length: EMPTY }).map((_, i) => (
             <tr
               key={`empty-${i}`}

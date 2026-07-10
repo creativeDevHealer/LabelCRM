@@ -42,6 +42,7 @@ import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { useDelayedDelete } from "@/lib/use-delayed-delete";
+import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 import type { Contact } from "@/lib/db/contact-types";
 import {
   disconnectGoogleCalendarAction,
@@ -63,6 +64,7 @@ export function CalendarView({
    *  email addresses. Loaded by the calendar page. */
   contacts?: Contact[];
 }) {
+  const canEdit = useCanEdit("calendar");
   const [calendars, setCalendars] =
     React.useState<Calendar[]>(initialCalendars);
   const [events, setEvents] = React.useState<CalendarEvent[]>(initialEvents);
@@ -666,6 +668,7 @@ export function CalendarView({
   }, [eventMenu, eventMenuDeleting]);
 
   const handleDeleteEvent = (id: string) => {
+    if (!canEdit) return;
     // Soft delete: 3-second window before server commit so the user
     // can undo. The hook handles the optimistic local removal and
     // re-insertion on undo without a round-trip.
@@ -714,19 +717,21 @@ export function CalendarView({
             RTL end (left). Padding is asymmetric: small ps (right) so the
             disc sits flush, larger pe (left) so the label has breathing
             room before the left edge. */}
-        <button
-          type="button"
-          onClick={() => {
-            setNewEventSeed({ start: startOfDay(new Date()) });
-            setNewEventOpen(true);
-          }}
-          className="group inline-flex h-12 items-center gap-3 rounded-full border border-[var(--color-border-soft)] bg-white pe-5 ps-1.5 text-[15px] font-bold text-[var(--color-fg)] shadow-[0_2px_10px_rgba(15,17,21,0.06)] transition-shadow hover:shadow-[0_4px_16px_rgba(15,17,21,0.10)]"
-        >
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary)] text-white transition-transform group-hover:scale-105">
-            <PlusGlyph />
-          </span>
-          <span>יצירת אירוע</span>
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => {
+              setNewEventSeed({ start: startOfDay(new Date()) });
+              setNewEventOpen(true);
+            }}
+            className="group inline-flex h-12 items-center gap-3 rounded-full border border-[var(--color-border-soft)] bg-white pe-5 ps-1.5 text-[15px] font-bold text-[var(--color-fg)] shadow-[0_2px_10px_rgba(15,17,21,0.06)] transition-shadow hover:shadow-[0_4px_16px_rgba(15,17,21,0.10)]"
+          >
+            <span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--color-primary)] text-white transition-transform group-hover:scale-105">
+              <PlusGlyph />
+            </span>
+            <span>יצירת אירוע</span>
+          </button>
+        )}
 
         <MiniCalendar cursor={cursor} onPick={(d) => setCursor(d)} />
 
@@ -734,14 +739,16 @@ export function CalendarView({
           <span className="text-[14px] font-bold text-[var(--color-fg)]">
             היומנים שלי
           </span>
-          <button
-            type="button"
-            onClick={() => setNewCalendarOpen(true)}
-            aria-label="הוסף יומן"
-            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <PlusGlyph />
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setNewCalendarOpen(true)}
+              aria-label="הוסף יומן"
+              className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <PlusGlyph />
+            </button>
+          )}
         </div>
         <ul className="mt-2 flex flex-col gap-1">
           {calendars.map((c) => (
@@ -971,6 +978,7 @@ export function CalendarView({
                 events={visibleEvents}
                 calendars={calendars}
                 onPickDay={(d) => {
+                  if (!canEdit) return;
                   setNewEventSeed({ start: d });
                   setNewEventOpen(true);
                 }}
@@ -989,6 +997,7 @@ export function CalendarView({
                 events={visibleEvents}
                 calendars={calendars}
                 onPickSlot={(start) => {
+                  if (!canEdit) return;
                   setNewEventSeed({ start });
                   setNewEventOpen(true);
                 }}
@@ -1009,6 +1018,7 @@ export function CalendarView({
                 events={visibleEvents}
                 calendars={calendars}
                 onPickSlot={(start) => {
+                  if (!canEdit) return;
                   setNewEventSeed({ start });
                   setNewEventOpen(true);
                 }}
@@ -1073,28 +1083,30 @@ export function CalendarView({
                 <PencilTinyMenuGlyph />
                 עריכה
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void handleEventMenuDelete(eventMenu.event.id);
-                }}
-                disabled={eventMenuDeleting}
-                aria-busy={eventMenuDeleting || undefined}
-                className="relative flex w-full items-center gap-2 border-t border-[var(--color-border-soft)] px-3 py-2 text-right text-[13px] font-medium text-[#FF2056] transition-colors hover:bg-[#FFE0E2] disabled:cursor-not-allowed disabled:opacity-70"
-              >
-                {/* Invisible label preserves button width during the
-                    spinner overlay so the menu doesn't jiggle. */}
-                <span
-                  className={[
-                    "flex items-center gap-2",
-                    eventMenuDeleting ? "invisible" : "",
-                  ].join(" ")}
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleEventMenuDelete(eventMenu.event.id);
+                  }}
+                  disabled={eventMenuDeleting}
+                  aria-busy={eventMenuDeleting || undefined}
+                  className="relative flex w-full items-center gap-2 border-t border-[var(--color-border-soft)] px-3 py-2 text-right text-[13px] font-medium text-[#FF2056] transition-colors hover:bg-[#FFE0E2] disabled:cursor-not-allowed disabled:opacity-70"
                 >
-                  <TrashTinyMenuGlyph />
-                  מחיקה
-                </span>
-                <ButtonSpinner loading={eventMenuDeleting} size={14} />
-              </button>
+                  {/* Invisible label preserves button width during the
+                      spinner overlay so the menu doesn't jiggle. */}
+                  <span
+                    className={[
+                      "flex items-center gap-2",
+                      eventMenuDeleting ? "invisible" : "",
+                    ].join(" ")}
+                  >
+                    <TrashTinyMenuGlyph />
+                    מחיקה
+                  </span>
+                  <ButtonSpinner loading={eventMenuDeleting} size={14} />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1193,27 +1205,31 @@ export function CalendarView({
               style={{ left: calMenu.x, top: calMenu.y }}
               className="fixed z-[70] w-[180px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
             >
-              <button
-                type="button"
-                onClick={() => {
-                  setCalMenu(null);
-                  setNewEventSeed({ start: startOfDay(new Date()) });
-                  setNewEventOpen(true);
-                }}
-                className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
-              >
-                + יצירת אירוע חדש
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditCalendar(calMenu.calendar);
-                  setCalMenu(null);
-                }}
-                className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
-              >
-                ✏ עריכה/הרשאות
-              </button>
+              {canEdit && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCalMenu(null);
+                      setNewEventSeed({ start: startOfDay(new Date()) });
+                      setNewEventOpen(true);
+                    }}
+                    className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
+                  >
+                    + יצירת אירוע חדש
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditCalendar(calMenu.calendar);
+                      setCalMenu(null);
+                    }}
+                    className="block w-full px-4 py-2 text-right text-[13px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]"
+                  >
+                    ✏ עריכה/הרשאות
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1226,17 +1242,21 @@ export function CalendarView({
               >
                 👁 {calMenu.calendar.isVisible ? "הסתרה" : "הצגה"}
               </button>
-              <div className="mx-3 my-1 h-px bg-[var(--color-border-soft)]" />
-              <button
-                type="button"
-                onClick={() => {
-                  setDeleteCalConfirm(calMenu.calendar);
-                  setCalMenu(null);
-                }}
-                className="block w-full px-4 py-2 text-right text-[13px] font-medium text-[#FF2056] hover:bg-[#FF2056]/8"
-              >
-                🗑 מחיקה
-              </button>
+              {canEdit && (
+                <>
+                  <div className="mx-3 my-1 h-px bg-[var(--color-border-soft)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeleteCalConfirm(calMenu.calendar);
+                      setCalMenu(null);
+                    }}
+                    className="block w-full px-4 py-2 text-right text-[13px] font-medium text-[#FF2056] hover:bg-[#FF2056]/8"
+                  >
+                    🗑 מחיקה
+                  </button>
+                </>
+              )}
             </div>
           </>,
           document.body,

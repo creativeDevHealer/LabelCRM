@@ -4,7 +4,8 @@ import { Header } from "@/components/dashboard/Header";
 import { BillingGuard } from "@/components/dashboard/BillingGuard";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
-import { getCurrentTeam } from "@/lib/db/teams";
+import { getCurrentTeam, getMyTeamPermissions } from "@/lib/db/teams";
+import { PermissionsProvider } from "@/lib/permissions/PermissionsProvider";
 import { occupationLabel } from "@/lib/occupations";
 import { resolveBillingGate } from "@/lib/billing/access";
 
@@ -22,6 +23,9 @@ export default async function DashboardLayout({
   const email = (data?.claims?.email as string | undefined) ?? "";
   const profile = await getCurrentProfile();
   const currentTeam = await getCurrentTeam();
+  // Role-based UI gating (Phase 2). RLS is the enforcement boundary; this
+  // just tells client components which controls to render.
+  const permissions = await getMyTeamPermissions();
 
   // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
   // when Tranzila is configured — otherwise there's no way to pay, so we
@@ -55,6 +59,7 @@ export default async function DashboardLayout({
       suppressHydrationWarning
       className="flex h-dvh overflow-hidden bg-[var(--color-bg-soft)]"
     >
+      <PermissionsProvider value={permissions}>
       <Sidebar userId={userId} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Header
@@ -79,6 +84,7 @@ export default async function DashboardLayout({
           {!enforceBilling || hasAccess ? children : null}
         </main>
       </div>
+      </PermissionsProvider>
     </div>
   );
 }
