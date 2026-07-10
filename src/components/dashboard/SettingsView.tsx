@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { useSearchParams } from "next/navigation";
 import {
   SETTINGS_TABS,
   type ActivityLogEntry,
@@ -31,14 +32,16 @@ export function SettingsView({
   const [activeTab, setActiveTab] = React.useState<SettingsTabId>("general");
 
   // Deep-link support: /dashboard/settings?tab=billing (used by the
-  // Tranzila return redirect and the onboarding upgrade CTA).
+  // Tranzila return redirect and the sidebar/onboarding upgrade CTAs).
+  // Reacts to query changes, not just mount, so clicking an upgrade CTA
+  // while already on the settings page still switches tabs.
+  const searchParams = useSearchParams();
   React.useEffect(() => {
-    if (typeof window === "undefined") return;
-    const tab = new URLSearchParams(window.location.search).get("tab");
+    const tab = searchParams.get("tab");
     if (tab && SETTINGS_TABS.some((t) => t.id === tab)) {
       setActiveTab(tab as SettingsTabId);
     }
-  }, []);
+  }, [searchParams]);
 
   return (
     <div className="flex h-full flex-col bg-white" dir="rtl">

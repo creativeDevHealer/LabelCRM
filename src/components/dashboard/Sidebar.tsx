@@ -634,12 +634,12 @@ function UpgradeCard() {
         <p className="text-center text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
           שדרגו את העסק שלכם במערכת עם יכולות מדהימות
         </p>
-        <button
-          type="button"
-          className="h-10 w-full rounded-xl bg-[var(--color-primary)] text-[13px] font-medium text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90"
+        <Link
+          href="/dashboard/settings?tab=billing"
+          className="grid h-10 w-full place-items-center rounded-xl bg-[var(--color-primary)] text-[13px] font-medium text-white shadow-[0px_1px_2px_rgba(55,93,251,0.08),inset_0px_-2px_2px_rgba(0,0,0,0.16)] transition-opacity hover:opacity-90"
         >
           לבדיקת החבילות שלנו
-        </button>
+        </Link>
       </div>
     </div>
   );
@@ -647,8 +647,8 @@ function UpgradeCard() {
 
 function UpgradePill() {
   return (
-    <button
-      type="button"
+    <Link
+      href="/dashboard/settings?tab=billing"
       title="שדרגו ל-PRO"
       className="flex aspect-square w-full flex-col items-center justify-center gap-1.5 rounded-[12px] border-[0.765071px] border-[#0D542B] bg-[#EEFFB5] transition-transform hover:scale-[1.02]"
     >
@@ -664,7 +664,7 @@ function UpgradePill() {
         <span className="whitespace-nowrap">שדרגו</span>
         <span className="whitespace-nowrap">ל-PRO</span>
       </div>
-    </button>
+    </Link>
   );
 }
 

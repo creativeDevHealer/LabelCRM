@@ -215,6 +215,49 @@ img {
 .scrollbar-modern::-webkit-scrollbar-thumb:active {
   background-color: rgba(15, 17, 21, 0.5);
 }
+/* Assistant chat — markdown inside an assistant bubble. Tailwind's
+ * preflight zeroes margins and list styles, so restore just enough
+ * typography for the LLM's markdown (bold, lists, paragraphs, links)
+ * to read well inside the bubble. */
+.assistant-markdown p + p,
+.assistant-markdown p + ul,
+.assistant-markdown p + ol,
+.assistant-markdown ul + p,
+.assistant-markdown ol + p {
+  margin-top: 0.6em;
+}
+.assistant-markdown ul {
+  list-style: disc;
+  padding-inline-start: 1.25em;
+}
+.assistant-markdown ol {
+  list-style: decimal;
+  padding-inline-start: 1.25em;
+}
+.assistant-markdown li + li {
+  margin-top: 0.25em;
+}
+.assistant-markdown strong {
+  font-weight: 700;
+}
+.assistant-markdown a {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+.assistant-markdown code {
+  font-size: 0.9em;
+  background: var(--color-bg-soft);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+.assistant-markdown h1,
+.assistant-markdown h2,
+.assistant-markdown h3,
+.assistant-markdown h4 {
+  font-weight: 700;
+  margin-block: 0.6em 0.3em;
+}
+
 /* Aggressively kill the Windows OS arrow buttons (every direction variant). */
 .scrollbar-modern::-webkit-scrollbar-button,
 .scrollbar-modern::-webkit-scrollbar-button:single-button,

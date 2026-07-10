@@ -3,6 +3,7 @@
 import * as React from "react";
 import { updateProfileAction } from "@/app/dashboard/profile/actions";
 import type { Profile } from "@/lib/db/profile";
+import { occupationLabel } from "@/lib/occupations";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 
 type Draft = {
@@ -15,7 +16,9 @@ type Draft = {
 function profileToDraft(p: Profile | null, authEmail: string): Draft {
   return {
     fullName: p?.full_name ?? "",
-    role: p?.role ?? p?.occupation ?? "",
+    // No explicit role yet → prefill with the onboarding occupation's
+    // Hebrew label (never the raw English slug stored in the DB).
+    role: p?.role || occupationLabel(p?.occupation, p?.occupation_other),
     phone: p?.phone ?? "",
     // Email cascade: the profile's cached email column → auth email →
     // empty. We prefer the auth address because that's the canonical

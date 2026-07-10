@@ -12,13 +12,9 @@ import {
   readOnboardingDraft,
   writeOnboardingDraft,
 } from "@/lib/onboarding/draft";
+import { OCCUPATION_OPTIONS } from "@/lib/occupations";
 
-const OCCUPATIONS: SelectOption[] = [
-  { value: "lawyer", label: "עו׳ד" },
-  { value: "business-consultant", label: "יועץ עסקי" },
-  { value: "web-builder", label: "בונה אתרים" },
-  { value: "other", label: "אחר ( רשום תחום עיסוק )" },
-];
+const OCCUPATIONS: SelectOption[] = [...OCCUPATION_OPTIONS];
 
 const UserIconImg = () => (
   <img src="/assets/user-icon.svg" alt="" width={20} height={20} />

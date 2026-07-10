@@ -31,7 +31,7 @@ import {
 } from "@/lib/db/pipelines";
 import {
   listCalendarEvents,
-  listCalendars,
+  ensureDefaultCalendar,
   createCalendarEvent,
   deleteCalendarEvent,
 } from "@/lib/db/calendars";
@@ -950,15 +950,21 @@ async function exec_meetings_create(args: Record<string, unknown>): Promise<Tool
       mutated: false,
     };
   }
-  const calendars = await listCalendars();
-  if (calendars.length === 0) {
+  // The user may never have opened the calendar page, so no calendar row
+  // exists yet — bootstrap the same default the calendar view creates
+  // instead of failing. Google Calendar connection is NOT required.
+  const defaultCalendar = await ensureDefaultCalendar();
+  if (!defaultCalendar) {
     return {
-      result: { error: "no calendars configured" },
-      summary: "אין יומנים מוגדרים",
+      result: {
+        error:
+          "could not create a default calendar; ask the user to open the Calendar page once, or check their session",
+      },
+      summary: "יצירת יומן ברירת מחדל נכשלה",
       mutated: false,
     };
   }
-  const calendarId = (args.calendarId as string) ?? calendars[0].id;
+  const calendarId = (args.calendarId as string) ?? defaultCalendar.id;
   // Default endsAt = startsAt + 1h if not supplied.
   const endsAt =
     (args.endsAt as string) ??

@@ -23,11 +23,6 @@ import { Skeleton } from "@/components/ui/Skeleton";
 type Cadence = "monthly" | "yearly";
 type PaidPlanId = "growth" | "advanced";
 
-const PAID_PLANS = BILLING_PLANS.filter(
-  (p): p is BillingPlan & { id: PaidPlanId } =>
-    p.id === "growth" || p.id === "advanced",
-);
-
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -478,6 +473,10 @@ function UpgradePlanDialog({
   onSelect: (plan: PaidPlanId, cadence: Cadence) => void;
 }) {
   const [cadence, setCadence] = React.useState<Cadence>("monthly");
+  // A paid subscriber picking a different plan isn't starting a trial —
+  // the CTA copy switches from "נסו 30 ימים בחינם" to "בחר מסלול זה".
+  const hasPaidPlan =
+    currentPlanId === "growth" || currentPlanId === "advanced";
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -491,60 +490,65 @@ function UpgradePlanDialog({
     <div
       role="dialog"
       aria-modal="true"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+      className="dialog-anim-backdrop fixed inset-0 z-[80] overflow-y-auto bg-[#F3F3F9]"
     >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="סגור"
+        className="fixed left-6 top-6 z-10 grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-white"
+      >
+        <span aria-hidden="true" className="text-[18px]">✕</span>
+      </button>
+
       <div
         dir="rtl"
-        className="dialog-anim-card relative flex w-full max-w-[860px] flex-col gap-7 overflow-hidden rounded-3xl bg-white p-10 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+        className="dialog-anim-card mx-auto flex min-h-full w-full max-w-[1240px] flex-col items-center justify-center gap-8 px-6 py-16"
       >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="סגור"
-          className="absolute left-6 top-6 grid h-9 w-9 place-items-center rounded-full text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
-        >
-          <span aria-hidden="true">✕</span>
-        </button>
-
         <div className="text-center">
-          <h2 className="text-[26px] font-bold text-[var(--color-primary-strong)]">
-            בחירת מסלול
+          <h2 className="text-[34px] font-bold leading-tight tracking-tight text-[#1E1B4B] sm:text-[44px]">
+            יש לנו מסלול שמתאים לך!
           </h2>
-          <p className="mx-auto mt-2 max-w-md text-[14px] text-[var(--color-fg-muted)]">
-            שדרג את העסק שלך עם גישה מלאה לכל הכלים המתקדמים.
+          <p className="mx-auto mt-4 max-w-[540px] text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
+            גישה מלאה לכל הכלים המתקדמים שלנו, והפכו את העסק שלך למכונת
+            מכירות משומנת שעובדת בשבילך.
           </p>
         </div>
 
-        <div className="mx-auto inline-flex rounded-full bg-white p-1 ring-1 ring-[var(--color-border-soft)]">
+        <div className="inline-flex rounded-full bg-white p-1.5 shadow-[0_2px_10px_rgba(15,17,21,0.05)]">
           {(["monthly", "yearly"] as Cadence[]).map((c) => (
             <button
               key={c}
               type="button"
               onClick={() => setCadence(c)}
               className={[
-                "rounded-full px-5 py-1.5 text-[13px] font-semibold transition-colors",
+                "rounded-full px-6 py-2 text-[13.5px] font-semibold transition-colors",
                 cadence === c
                   ? "bg-[var(--color-primary)] text-white"
-                  : "text-[var(--color-fg-muted)]",
+                  : "text-[var(--color-fg)]",
               ].join(" ")}
             >
-              {c === "monthly" ? "חודשי" : "שנתי (חיסכון 40%)"}
+              {c === "monthly" ? "חודשי" : "שנתי (חיסכון של 40%)"}
             </button>
           ))}
         </div>
 
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-          {PAID_PLANS.map((p) => (
+        <div className="grid w-full grid-cols-1 gap-6 lg:grid-cols-3 lg:items-center">
+          {BILLING_PLANS.map((p) => (
             <PlanCard
               key={p.id}
               plan={p}
               cadence={cadence}
-              isCurrent={p.id === currentPlanId}
+              isCurrent={
+                p.id === (currentPlanId ?? "free")
+              }
+              hasPaidPlan={hasPaidPlan}
               busy={busy}
-              onSelect={() => onSelect(p.id, cadence)}
+              onSelect={() => {
+                if (p.id === "growth" || p.id === "advanced") {
+                  onSelect(p.id, cadence);
+                }
+              }}
             />
           ))}
         </div>
@@ -557,57 +561,76 @@ function PlanCard({
   plan,
   cadence,
   isCurrent,
+  hasPaidPlan,
   busy,
   onSelect,
 }: {
-  plan: BillingPlan & { id: PaidPlanId };
+  plan: BillingPlan;
   cadence: Cadence;
   isCurrent: boolean;
+  hasPaidPlan: boolean;
   busy: boolean;
   onSelect: () => void;
 }) {
   const monthly =
     cadence === "monthly" ? plan.priceMonthly : plan.priceYearly / 12;
+  const isFree = plan.id === "free";
+  const highlight = !!plan.highlight;
+
+  const header = (
+    <div className="text-center">
+      <h3 className="text-[16px] font-bold text-[var(--color-fg)]">
+        {plan.name}
+      </h3>
+      <div className="mt-4 flex items-baseline justify-center gap-1.5">
+        <span className="text-[42px] font-bold leading-none tracking-tight text-[var(--color-fg)]">
+          {isFree ? "0" : monthly.toFixed(2)}
+        </span>
+        <span className="text-[20px] font-semibold text-[var(--color-fg)]">
+          ₪
+        </span>
+        <span className="text-[13px] text-[var(--color-fg-muted)]">
+          / חודשי
+        </span>
+      </div>
+      <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+        {plan.description}
+      </p>
+    </div>
+  );
+
   return (
     <div
       className={[
-        "flex flex-col gap-4 rounded-3xl p-6 transition-all",
-        plan.highlight
-          ? "bg-white ring-2 ring-[var(--color-primary)]"
-          : "bg-[var(--color-bg-soft)]/40 ring-1 ring-[var(--color-border-soft)]",
+        "flex flex-col gap-6 rounded-[26px] p-6 sm:p-7",
+        highlight
+          ? "bg-white ring-[7px] ring-[var(--color-primary)]/25 shadow-[0_18px_50px_rgba(140,120,255,0.18)] lg:-my-4 lg:pb-9"
+          : "bg-[#FAFAFD] ring-1 ring-[var(--color-border-soft)]",
       ].join(" ")}
     >
-      <div className="text-right">
-        <h3 className="text-[16px] font-bold text-[var(--color-fg)]">
-          {plan.name}
-        </h3>
-        <div className="mt-3">
-          <span className="text-[34px] font-bold text-[var(--color-fg)]">
-            {monthly.toFixed(2)}
-          </span>{" "}
-          <span className="text-[14px] font-semibold">₪</span>{" "}
-          <span className="text-[12.5px] text-[var(--color-fg-muted)]">
-            / חודש
-          </span>
+      {/* The highlighted plan gets its own tinted header block, per the
+          design; the side plans show the header directly on the card. */}
+      {highlight ? (
+        <div className="rounded-2xl bg-gradient-to-b from-[var(--color-primary)]/10 to-white p-5 ring-1 ring-[var(--color-border-soft)]">
+          {header}
         </div>
-        <p className="mt-2 text-[12.5px] text-[var(--color-fg-muted)]">
-          {plan.description}
-        </p>
-      </div>
+      ) : (
+        header
+      )}
 
-      <ul className="space-y-2 text-right text-[12.5px]">
+      <ul className="space-y-4 px-1 text-[13px]">
         {plan.features.map((f, i) => (
           <li
             key={i}
             className={[
-              "flex items-center justify-end gap-2",
+              "flex items-center gap-2.5",
               f.included
                 ? "text-[var(--color-fg)]"
-                : "text-[var(--color-fg-subtle)] line-through",
+                : "text-[var(--color-fg-subtle)]",
             ].join(" ")}
           >
+            {f.included ? <FeatureCheckIcon /> : <FeatureCrossIcon />}
             <span>{f.label}</span>
-            <span aria-hidden="true">{f.included ? "✓" : "✕"}</span>
           </li>
         ))}
       </ul>
@@ -615,18 +638,62 @@ function PlanCard({
       <button
         type="button"
         onClick={onSelect}
-        disabled={isCurrent || busy}
+        disabled={isFree || isCurrent || busy}
         className={[
-          "mt-2 inline-flex h-11 items-center justify-center rounded-2xl text-[13.5px] font-semibold transition-colors disabled:cursor-not-allowed",
-          isCurrent
-            ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)] disabled:opacity-100"
-            : plan.highlight
+          "mt-auto inline-flex h-12 items-center justify-center rounded-full text-[14px] font-semibold transition-colors disabled:cursor-not-allowed",
+          isCurrent || isFree
+            ? "bg-[var(--color-primary)]/10 text-[var(--color-fg)] disabled:opacity-100"
+            : highlight
               ? "bg-[var(--color-primary)] text-white hover:opacity-90 disabled:opacity-60"
-              : "bg-white ring-1 ring-[var(--color-border-soft)] hover:bg-[var(--color-bg-soft)] disabled:opacity-60",
+              : "bg-white text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)] hover:bg-[var(--color-bg-soft)] disabled:opacity-60",
         ].join(" ")}
       >
-        {isCurrent ? "המסלול הנוכחי שלך" : "בחר מסלול זה"}
+        {isCurrent
+          ? "התוכנית הנוכחית שלך"
+          : isFree
+            ? "המסלול הבסיסי"
+            : hasPaidPlan
+              ? "בחר מסלול זה"
+              : "נסו 30 ימים בחינם"}
       </button>
     </div>
+  );
+}
+
+function FeatureCheckIcon() {
+  return (
+    <svg
+      width="20"
+      height="20"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="var(--color-primary)"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0"
+    >
+      <circle cx="12" cy="12" r="10" />
+      <path d="m8.5 12.2 2.4 2.4 4.6-5" />
+    </svg>
+  );
+}
+
+function FeatureCrossIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+      className="mx-[3px] shrink-0"
+    >
+      <path d="M6 6l12 12M18 6 6 18" />
+    </svg>
   );
 }

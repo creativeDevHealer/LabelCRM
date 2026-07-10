@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import ReactMarkdown from "react-markdown";
 import {
   assistantChatAction,
   clearAssistantHistoryAction,
@@ -408,8 +409,8 @@ function MessageBubble({ msg }: { msg: Message }) {
     return (
       <div className="flex items-start justify-start gap-3">
         <SparkleRing />
-        <div className="rounded-2xl bg-white px-5 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]">
-          {msg.body}
+        <div className="assistant-markdown rounded-2xl bg-white px-5 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]">
+          <ReactMarkdown>{msg.body}</ReactMarkdown>
         </div>
       </div>
     );

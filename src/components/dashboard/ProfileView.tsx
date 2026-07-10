@@ -7,6 +7,7 @@ import { ProfilePersonalTab } from "@/components/dashboard/profile/ProfilePerson
 import { ProfileNotificationsTab } from "@/components/dashboard/profile/ProfileNotificationsTab";
 import { ProfileSecurityTab } from "@/components/dashboard/profile/ProfileSecurityTab";
 import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
+import { occupationLabel } from "@/lib/occupations";
 
 const TABS = [
   { id: "personal", label: "פרטים אישיים" },
@@ -119,7 +120,10 @@ function ProfilePreviewCard({
   onProfileChange: (next: Profile) => void;
 }) {
   const name = profile?.full_name?.trim() || "—";
-  const role = profile?.role?.trim() || profile?.occupation?.trim() || "";
+  const role =
+    profile?.role?.trim() ||
+    occupationLabel(profile?.occupation, profile?.occupation_other) ||
+    "";
   const avatarUrl = profile?.avatar_url ?? "";
 
   // The upload entry-point lives both here and on the personal tab.

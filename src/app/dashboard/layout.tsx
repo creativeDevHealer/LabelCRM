@@ -5,6 +5,7 @@ import { BillingGuard } from "@/components/dashboard/BillingGuard";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getCurrentTeam } from "@/lib/db/teams";
+import { occupationLabel } from "@/lib/occupations";
 import { resolveBillingGate } from "@/lib/billing/access";
 
 export default async function DashboardLayout({
@@ -60,10 +61,11 @@ export default async function DashboardLayout({
           fullName={fullName}
           // Role caption + avatar source come from the same profile row
           // the /dashboard/profile page edits. Falling back to occupation
-          // (set during onboarding) when no explicit role was saved yet.
+          // (set during onboarding, stored as an English slug — resolved
+          // to its Hebrew label) when no explicit role was saved yet.
           role={
             profile?.role?.trim() ||
-            profile?.occupation?.trim() ||
+            occupationLabel(profile?.occupation, profile?.occupation_other) ||
             undefined
           }
           avatarUrl={profile?.avatar_url || null}
