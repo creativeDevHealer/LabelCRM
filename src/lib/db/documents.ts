@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeamId } from "@/lib/db/teams";
 import { hashPassword, verifyPassword } from "@/lib/db/password-hash";
 import { sanitizeDocumentForRecipient } from "@/lib/db/document-types";
 import type {
@@ -134,15 +135,17 @@ async function getUserId(): Promise<string | null> {
   return data?.claims?.sub ?? null;
 }
 
-/** Generate a sequential per-user doc number — "חתימה-001", "חתימה-002", … */
-async function nextDocNumber(userId: string): Promise<string> {
+/** Generate a sequential per-team doc number — "חתימה-001", "חתימה-002", …
+ *  Falls back to per-user counting when no team is resolvable. */
+async function nextDocNumber(userId: string, teamId: string | null): Promise<string> {
   const supabase = await createClient();
-  const { data } = await supabase
+  let query = supabase
     .from("documents")
     .select("doc_number")
-    .eq("user_id", userId)
     .order("created_at", { ascending: false })
     .limit(1);
+  query = teamId ? query.eq("team_id", teamId) : query.eq("user_id", userId);
+  const { data } = await query;
   let next = 1;
   const last = data?.[0]?.doc_number ?? "";
   const m = /(\d+)\s*$/.exec(last);
@@ -184,10 +187,10 @@ function randomToken(): string {
 
 export async function listDocuments(): Promise<CrmDocument[]> {
   if (!(await crmReadAllowed())) return [];
-  const userId = await getUserId();
-  if (!userId) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
-  // Defense-in-depth: explicit user_id filter. RLS is the canonical
+  // Defense-in-depth: explicit team_id filter. RLS is the canonical
   // boundary, but a misconfigured policy on this table previously combined
   // permissively with a public-by-token policy and leaked rows across
   // accounts. Filtering here means a future RLS regression on the SELECT
@@ -195,7 +198,7 @@ export async function listDocuments(): Promise<CrmDocument[]> {
   const { data, error } = await supabase
     .from("documents")
     .select(SELECT)
-    .eq("user_id", userId)
+    .eq("team_id", teamId)
     .order("created_at", { ascending: false });
   if (error || !data) return [];
   return (data as DocRow[]).map(rowToDoc);
@@ -206,9 +209,10 @@ export async function createDocument(
 ): Promise<{ data?: CrmDocument; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
-  const docNumber = input.docNumber ?? (await nextDocNumber(userId));
+  const docNumber = input.docNumber ?? (await nextDocNumber(userId, teamId));
   // Derive the recipients array (and the legacy single-column snapshot, used
   // by the sign page + old reads) from whichever shape the caller supplied.
   const recipients = input.recipients ?? buildLegacyRecipientArray(input);
@@ -223,6 +227,7 @@ export async function createDocument(
     .from("documents")
     .insert({
       user_id: userId,
+      team_id: teamId,
       doc_number: docNumber,
       title: input.title ?? "",
       status: input.status ?? "טיוטה",

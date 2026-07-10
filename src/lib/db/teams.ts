@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { cookies } from "next/headers";
 import { randomBytes } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
@@ -10,9 +11,9 @@ import { createClient } from "@/lib/supabase/server";
  *   - listing every team the signed-in user can switch into
  *   - creating / accepting / revoking invitations
  *
- * Business-data scoping (contacts/tasks/pipelines/etc.) still uses
- * `user_id = auth.uid()` in Phase 1 — Phase 2 adds the `team_id` column
- * to those tables and rewrites RLS to share across team members.
+ * Phase 2 (20260710140000) added `team_id` to the business tables with
+ * role-aware team RLS. DAL modules scope reads/writes to
+ * `getCurrentTeamId()` — the team selected in the switcher cookie.
  * ========================================================================= */
 
 export const CURRENT_TEAM_COOKIE = "lbl_current_team_id";
@@ -138,6 +139,14 @@ export async function getCurrentTeam(): Promise<Team | null> {
     .maybeSingle<TeamRow>();
   return owned ? mapTeam(owned) : null;
 }
+
+/** Phase 2 — the team id every business-data query scopes to. Memoized
+ *  per request (React cache) so the DAL modules can call it freely
+ *  without re-running the cookie + teams lookup. Null = not signed in. */
+export const getCurrentTeamId = cache(async (): Promise<string | null> => {
+  const team = await getCurrentTeam();
+  return team?.id ?? null;
+});
 
 /* ---------------------------------------------------------------------------
  * Listing

@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeamId } from "@/lib/db/teams";
 import type {
   Calendar,
   CalendarEvent,
@@ -215,10 +216,13 @@ async function getUserId(): Promise<string | null> {
 
 export async function listCalendars(): Promise<Calendar[]> {
   if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
   let res = await supabase
     .from("calendars")
     .select(CAL_SELECT())
+    .eq("team_id", teamId)
     .order("position", { ascending: true })
     .order("created_at", { ascending: true });
   if (
@@ -230,6 +234,7 @@ export async function listCalendars(): Promise<Calendar[]> {
     res = await supabase
       .from("calendars")
       .select(CAL_SELECT())
+      .eq("team_id", teamId)
       .order("position", { ascending: true })
       .order("created_at", { ascending: true });
   }
@@ -253,18 +258,23 @@ export async function createCalendar(
 ): Promise<{ data?: Calendar; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
   const supabase = await createClient();
   // Pick a position one past the current max so new calendars land at the
-  // bottom of the visible list.
-  const { data: max } = await supabase
+  // bottom of the visible list (within the current team).
+  let maxQuery = supabase
     .from("calendars")
     .select("position")
-    .eq("user_id", userId)
     .order("position", { ascending: false })
     .limit(1);
+  maxQuery = teamId
+    ? maxQuery.eq("team_id", teamId)
+    : maxQuery.eq("user_id", userId);
+  const { data: max } = await maxQuery;
   const nextPos = ((max?.[0]?.position as number | undefined) ?? -1) + 1;
   const insertRow: Record<string, unknown> = {
     user_id: userId,
+    team_id: teamId,
     name: input.name ?? "יומן חדש",
     color: input.color ?? "#7DD3FC",
     team_label: input.teamLabel ?? "",
@@ -336,6 +346,8 @@ export async function deleteCalendar(
 
 export async function listCalendarEvents(): Promise<CalendarEvent[]> {
   if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
   // Try FULL select first. Two-tier fallback: missing source_calendar_id
   // drops only that column (keeps external_id/source intact — they're
@@ -346,6 +358,7 @@ export async function listCalendarEvents(): Promise<CalendarEvent[]> {
   let res = await supabase
     .from("calendar_events")
     .select(EVENT_SELECT())
+    .eq("team_id", teamId)
     .order("starts_at", { ascending: true });
   if (
     res.error &&
@@ -356,6 +369,7 @@ export async function listCalendarEvents(): Promise<CalendarEvent[]> {
     res = await supabase
       .from("calendar_events")
       .select(EVENT_SELECT())
+      .eq("team_id", teamId)
       .order("starts_at", { ascending: true });
   }
   if (res.error && eventSelectHasMeetLink && isMissingMeetLinkError(res.error)) {
@@ -363,6 +377,7 @@ export async function listCalendarEvents(): Promise<CalendarEvent[]> {
     res = await supabase
       .from("calendar_events")
       .select(EVENT_SELECT())
+      .eq("team_id", teamId)
       .order("starts_at", { ascending: true });
   }
   if (
@@ -374,6 +389,7 @@ export async function listCalendarEvents(): Promise<CalendarEvent[]> {
     res = await supabase
       .from("calendar_events")
       .select(EVENT_SELECT())
+      .eq("team_id", teamId)
       .order("starts_at", { ascending: true });
   }
   if (
@@ -385,6 +401,7 @@ export async function listCalendarEvents(): Promise<CalendarEvent[]> {
     res = (await supabase
       .from("calendar_events")
       .select(EVENT_SELECT_BASE)
+      .eq("team_id", teamId)
       .order("starts_at", { ascending: true })) as unknown as typeof res;
   }
   if (res.error || !res.data) return [];

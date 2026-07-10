@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeamId } from "@/lib/db/teams";
 import type {
   DynamicFieldDef,
   DynamicFieldValue,
@@ -143,10 +144,13 @@ async function getUserId(): Promise<string | null> {
 
 export async function listPipelines(): Promise<Pipeline[]> {
   if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipelines")
     .select(PIPELINE_SELECT)
+    .eq("team_id", teamId)
     .order("position", { ascending: true })
     .order("created_at", { ascending: true });
   if (error || !data) return [];
@@ -165,11 +169,13 @@ export async function createPipeline(
 ): Promise<{ data?: Pipeline; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipelines")
     .insert({
       user_id: userId,
+      team_id: teamId,
       name: input.name ?? "לידים כלליים",
       description: input.description ?? "",
       stages: input.stages ?? DEFAULT_PIPELINE_STAGES,
@@ -244,10 +250,13 @@ export async function duplicatePipeline(
 
 export async function listPipelineItems(): Promise<PipelineItem[]> {
   if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipeline_items")
     .select(ITEM_SELECT)
+    .eq("team_id", teamId)
     .order("position", { ascending: true })
     .order("created_at", { ascending: false });
   if (error || !data) return [];

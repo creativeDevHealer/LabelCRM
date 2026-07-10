@@ -23,7 +23,7 @@ export async function signUpWithPassword(
   }
 
   const supabase = await createClient();
-  const { error } = await supabase.auth.signUp({
+  const { data, error } = await supabase.auth.signUp({
     email,
     password,
     options: {
@@ -37,6 +37,14 @@ export async function signUpWithPassword(
       return { error: "כתובת הדוא׳ל כבר רשומה" };
     }
     return { error: error.message };
+  }
+
+  // With email confirmation enabled, Supabase does NOT error on an
+  // already-registered address (anti-enumeration) — it returns a fake
+  // user whose `identities` array is empty. Without this check the
+  // existing user lands on /verify waiting for a code that never comes.
+  if (data.user && (data.user.identities?.length ?? 0) === 0) {
+    return { error: "כתובת הדוא׳ל כבר רשומה. נסה להתחבר או לשחזר סיסמא." };
   }
 
   redirect(`/verify?email=${encodeURIComponent(email)}`);

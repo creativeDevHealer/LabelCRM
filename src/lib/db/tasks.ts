@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeamId } from "@/lib/db/teams";
 import type {
   CustomFieldValue,
   LinkedEntityType,
@@ -65,10 +66,13 @@ async function getUserId(): Promise<string | null> {
 
 export async function listTasks(): Promise<Task[]> {
   if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("tasks")
     .select(SELECT)
+    .eq("team_id", teamId)
     .order("created_at", { ascending: false });
   if (error || !data) return [];
   return (data as TaskRow[]).map(rowToTask);
@@ -79,12 +83,14 @@ export async function createTask(
 ): Promise<{ data?: Task; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("tasks")
     .insert({
       user_id: userId,
+      team_id: teamId,
       title: input.title,
       description: input.description ?? "",
       due_date: input.dueDate || null,
@@ -111,10 +117,12 @@ export async function createTasks(
   if (inputs.length === 0) return { created: 0 };
   const userId = await getUserId();
   if (!userId) return { created: 0, error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
   const rows = inputs.map((input) => ({
     user_id: userId,
+    team_id: teamId,
     title: input.title,
     description: input.description ?? "",
     due_date: input.dueDate || null,

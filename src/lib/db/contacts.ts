@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { getCurrentTeamId } from "@/lib/db/teams";
 import {
   EMPTY_EXTENDED,
   EMPTY_UTM,
@@ -101,10 +102,13 @@ async function getUserId(): Promise<string | null> {
  */
 export async function listContacts(): Promise<Contact[]> {
   if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("contacts")
     .select(SELECT)
+    .eq("team_id", teamId)
     .order("created_at", { ascending: false });
 
   if (error || !data) return [];
@@ -116,12 +120,14 @@ export async function createContact(
 ): Promise<{ data?: Contact; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("contacts")
     .insert({
       user_id: userId,
+      team_id: teamId,
       full_name: input.fullName,
       company: input.company,
       type: input.type,
@@ -155,10 +161,12 @@ export async function createContacts(
   if (inputs.length === 0) return { created: 0 };
   const userId = await getUserId();
   if (!userId) return { created: 0, error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
   const rows = inputs.map((input) => ({
     user_id: userId,
+    team_id: teamId,
     full_name: input.fullName,
     company: input.company,
     type: input.type,
