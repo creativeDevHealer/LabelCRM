@@ -14,6 +14,10 @@ import {
   type CheckoutActionResult,
 } from "@/app/dashboard/settings/billing-actions";
 import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
+import {
+  clientCheckoutTarget,
+  openTranzilaPopup,
+} from "@/lib/tranzila/checkout-target";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 type Cadence = "monthly" | "yearly";
@@ -52,6 +56,7 @@ export function BillingTab() {
   const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
     null,
   );
+  const [popup, setPopup] = React.useState<Window | null>(null);
   const [busy, setBusy] = React.useState(false);
 
   const refresh = React.useCallback(async () => {
@@ -136,6 +141,8 @@ export function BillingTab() {
   }, [reconcileSession]);
 
   const startCheckout = async (plan: PaidPlanId, cadence: Cadence) => {
+    // Popup mode: must open synchronously in the click (popup blockers).
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setBusy(true);
     setMessage(null);
     const res = await createTranzilaCheckoutAction({
@@ -145,14 +152,17 @@ export function BillingTab() {
     });
     setBusy(false);
     if (!res.ok) {
+      win?.close();
       setMessage({ tone: "error", text: res.error });
       return;
     }
     setUpgradeOpen(false);
+    setPopup(win);
     setCheckout(res);
   };
 
   const startCardUpdate = async () => {
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setBusy(true);
     setMessage(null);
     const res = await createCardUpdateCheckoutAction({
@@ -160,9 +170,11 @@ export function BillingTab() {
     });
     setBusy(false);
     if (!res.ok) {
+      win?.close();
       setMessage({ tone: "error", text: res.error });
       return;
     }
+    setPopup(win);
     setCheckout(res);
   };
 
@@ -172,6 +184,7 @@ export function BillingTab() {
   ) => {
     const kind = checkout?.ok && checkout.mode === "update_card" ? "card" : "payment";
     setCheckout(null);
+    setPopup(null);
     if (status === "success") {
       await reconcileSession(sessionId, kind);
     } else {
@@ -393,11 +406,16 @@ export function BillingTab() {
           iframeUrl={checkout.iframeUrl}
           formFields={checkout.formFields}
           useIframeSrc={checkout.useIframeSrc}
+          checkoutTarget={checkout.checkoutTarget}
+          popup={popup}
           isTrial={checkout.mode === "trial" || checkout.mode === "update_card"}
           heading={
             checkout.mode === "update_card" ? "עדכון אמצעי תשלום" : undefined
           }
-          onClose={() => setCheckout(null)}
+          onClose={() => {
+            setCheckout(null);
+            setPopup(null);
+          }}
           onReturn={(status, sessionId) => void onModalReturn(status, sessionId)}
         />
       )}

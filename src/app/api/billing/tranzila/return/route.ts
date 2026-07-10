@@ -8,9 +8,16 @@
  *   - top-navigates back to the app path (?tranzila=<status>&session=<id>)
  *     for the full-page redirect flow.
  *
+ * The success redirect carries the same transaction fields as the notify
+ * webhook (token, response code, card meta), so we also provision the
+ * subscription here. In production notify usually lands first and this is
+ * an idempotent no-op; on deploys Tranzila can't reach (localhost dev) it
+ * is the only activation path.
+ *
  * Public — no secrets; the session UUID is echoed back to our own origin.
  */
 
+import { applyTranzilaCheckoutResult } from "@/lib/billing/provision";
 import { parseNotifyPayload } from "@/lib/tranzila/client";
 import { resolveSiteUrl } from "@/lib/tranzila/config";
 
@@ -36,6 +43,18 @@ function buildHtml(target: string, status: string, session: string): string {
     (function () {
       var target = ${safeTarget};
       var payload = { type: 'tranzila-return', status: ${safeStatus}, session: ${safeSession} };
+      // Popup flow: report to the opener and close ourselves — the app
+      // decides where to go, so a failed checkout stays on the page that
+      // launched it (e.g. onboarding).
+      try {
+        if (window.opener && window.opener !== window) {
+          window.opener.postMessage(payload, '*');
+          window.close();
+          return;
+        }
+      } catch (e) {}
+      // Iframe flow: notify the host dialog, then pull the whole tab back
+      // into the app for the top-navigation fallback.
       try { window.parent && window.parent.postMessage(payload, '*'); } catch (e) {}
       try {
         if (window.top && window.top !== window) { window.top.location.replace(target); return; }
@@ -64,6 +83,17 @@ async function handle(request: Request) {
       payload.myid?.trim() ||
       "";
     const redirectPath = safeRedirectPath(url.searchParams.get("redirect"));
+
+    // Best-effort provisioning before the browser lands back in the app, so
+    // the dashboard's billing gate already sees the new subscription. Never
+    // block the redirect on a provisioning fault — notify remains the backstop.
+    if (status === "success" && session) {
+      try {
+        await applyTranzilaCheckoutResult(session, payload, "return");
+      } catch (error) {
+        console.error("tranzila-return: provisioning failed", error);
+      }
+    }
 
     const site = resolveSiteUrl();
     const sep = redirectPath.includes("?") ? "&" : "?";

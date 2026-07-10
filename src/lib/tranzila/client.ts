@@ -181,7 +181,7 @@ export async function chargeTranzilaToken(input: {
 
 /* -------------------- Hosted iframe checkout -------------------- */
 
-export type TranzilaCheckoutTarget = "iframe" | "top";
+export type TranzilaCheckoutTarget = "iframe" | "top" | "popup";
 
 export type TranzilaCheckoutBuildInput = {
   plan: PaidPlanId;
@@ -213,8 +213,13 @@ function resolveTranzilaIframeHost(): string {
 }
 
 function resolveCheckoutTarget(): TranzilaCheckoutTarget {
-  const mode = process.env.TRANZILA_CHECKOUT_TARGET?.trim().toLowerCase();
-  return mode === "top" ? "top" : "iframe";
+  const mode = (
+    process.env.TRANZILA_CHECKOUT_TARGET ??
+    process.env.NEXT_PUBLIC_TRANZILA_CHECKOUT_TARGET
+  )
+    ?.trim()
+    .toLowerCase();
+  return mode === "top" || mode === "popup" ? mode : "iframe";
 }
 
 function buildReturnUrl(

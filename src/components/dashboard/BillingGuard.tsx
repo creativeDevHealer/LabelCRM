@@ -10,6 +10,11 @@ import {
   type CheckoutActionResult,
 } from "@/app/dashboard/settings/billing-actions";
 import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
+import { BillingSuccessDialog } from "@/components/dashboard/BillingSuccessDialog";
+import {
+  clientCheckoutTarget,
+  openTranzilaPopup,
+} from "@/lib/tranzila/checkout-target";
 
 type PaidPlanId = "growth" | "advanced";
 
@@ -44,20 +49,57 @@ export function BillingGuard({
     null,
   );
   const [pendingPlan, setPendingPlan] = React.useState<PaidPlanId | null>(null);
+  const [popup, setPopup] = React.useState<Window | null>(null);
+  const [successVariant, setSuccessVariant] = React.useState<
+    "trial" | "paid" | null
+  >(null);
+  const trialActive = subscription?.trialActive === true;
+
+  // Landing back from a successful Tranzila checkout (?tranzila=success).
+  // Only on the main dashboard page — the settings page has its own handler
+  // for the same params (upgrade / card-update flows) and must see them.
+  React.useEffect(() => {
+    if (window.location.pathname !== "/dashboard") return;
+    const url = new URL(window.location.href);
+    const status = url.searchParams.get("tranzila");
+    if (!status) return;
+    url.searchParams.delete("tranzila");
+    url.searchParams.delete("session");
+    window.history.replaceState({}, "", url.toString());
+    if (status === "success") {
+      setSuccessVariant(trialActive ? "trial" : "paid");
+    }
+  }, [trialActive]);
 
   if (!enforced) return null;
 
   const hasAccess = subscriptionGrantsAccess(subscription);
 
+  const successDialog = successVariant && (
+    <BillingSuccessDialog
+      variant={successVariant}
+      trialDays={daysUntil(subscription?.trialEndsAt ?? null)}
+      onClose={() => setSuccessVariant(null)}
+    />
+  );
+
   const startCheckout = async (plan: PaidPlanId) => {
+    // Popup mode: must open synchronously in the click (popup blockers).
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setPendingPlan(plan);
     try {
+      // The return route appends ?tranzila=<status>&session=<id> itself.
       const res = await createTranzilaCheckoutAction({
         plan,
         cadence: "monthly",
-        redirectPath: "/dashboard?tranzila=success",
+        redirectPath: "/dashboard",
       });
-      if (res.ok) setCheckout(res);
+      if (res.ok) {
+        setPopup(win);
+        setCheckout(res);
+      } else {
+        win?.close();
+      }
     } finally {
       setPendingPlan(null);
     }
@@ -65,33 +107,38 @@ export function BillingGuard({
 
   const onModalReturn = async (status: "success" | "fail", sessionId: string) => {
     setCheckout(null);
-    if (status === "success" && sessionId) {
-      await reconcileTranzilaCheckoutAction(sessionId);
-    }
-    // Reload so the server re-evaluates access with the fresh subscription.
-    window.location.reload();
+    setPopup(null);
+    // Fail: stay behind the paywall so the user can retry another plan.
+    if (status !== "success" || !sessionId) return;
+    await reconcileTranzilaCheckoutAction(sessionId);
+    // Full navigation so the server re-evaluates access with the fresh
+    // subscription; the param triggers the success celebration dialog.
+    window.location.assign("/dashboard?tranzila=success");
   };
 
   if (hasAccess) {
     if (subscription?.trialActive) {
       const days = daysUntil(subscription.trialEndsAt);
       return (
-        <div
-          dir="rtl"
-          className="flex items-center justify-center gap-2 bg-[var(--color-primary)]/10 px-4 py-1.5 text-[12.5px] font-medium text-[var(--color-primary)]"
-        >
-          <span>
-            {days != null && days > 0
-              ? `נותרו ${days} ימים לתקופת הניסיון`
-              : "תקופת הניסיון מסתיימת היום"}
-          </span>
-          <a href="/dashboard/settings?tab=billing" className="underline">
-            שדרוג עכשיו
-          </a>
-        </div>
+        <>
+          <div
+            dir="rtl"
+            className="flex items-center justify-center gap-2 bg-[var(--color-primary)]/10 px-4 py-1.5 text-[12.5px] font-medium text-[var(--color-primary)]"
+          >
+            <span>
+              {days != null && days > 0
+                ? `נותרו ${days} ימים לתקופת הניסיון`
+                : "תקופת הניסיון מסתיימת היום"}
+            </span>
+            <a href="/dashboard/settings?tab=billing" className="underline">
+              שדרוג עכשיו
+            </a>
+          </div>
+          {successDialog}
+        </>
       );
     }
-    return null;
+    return successDialog || null;
   }
 
   // No access → hard paywall.
@@ -149,8 +196,13 @@ export function BillingGuard({
           iframeUrl={checkout.iframeUrl}
           formFields={checkout.formFields}
           useIframeSrc={checkout.useIframeSrc}
+          checkoutTarget={checkout.checkoutTarget}
+          popup={popup}
           isTrial={checkout.mode === "trial"}
-          onClose={() => setCheckout(null)}
+          onClose={() => {
+            setCheckout(null);
+            setPopup(null);
+          }}
           onReturn={(status, sessionId) => void onModalReturn(status, sessionId)}
         />
       )}

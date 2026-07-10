@@ -10,6 +10,10 @@ import {
   type CheckoutActionResult,
 } from "@/app/dashboard/settings/billing-actions";
 import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
+import {
+  clientCheckoutTarget,
+  openTranzilaPopup,
+} from "@/lib/tranzila/checkout-target";
 
 const PLAN_FEATURES = [
   "ניהול לקוחות, לידים ומשימות ללא הגבלה",
@@ -25,8 +29,14 @@ export default function PlanPage() {
   const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
     null,
   );
+  const [popup, setPopup] = React.useState<Window | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
 
   const handleStart = async () => {
+    setError(null);
+    // Popup mode: the window must be opened synchronously in the click
+    // handler (before any await) or popup blockers eat it.
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setPending(true);
     const res = await createTranzilaCheckoutAction({
       plan: "growth",
@@ -34,12 +44,13 @@ export default function PlanPage() {
       redirectPath: "/dashboard",
     });
     setPending(false);
-    // If payments aren't configured (or checkout couldn't be created), don't
-    // block onboarding — let the user into the dashboard.
+    // Checkout couldn't be created — stay on onboarding and say so.
     if (!res.ok) {
-      router.push("/dashboard");
+      win?.close();
+      setError(res.error);
       return;
     }
+    setPopup(win);
     setCheckout(res);
   };
 
@@ -48,10 +59,15 @@ export default function PlanPage() {
     sessionId: string,
   ) => {
     setCheckout(null);
-    if (status === "success") {
-      await reconcileTranzilaCheckoutAction(sessionId);
+    setPopup(null);
+    if (status !== "success") {
+      // Stay on onboarding so the user can retry.
+      setError("התשלום לא הושלם. אפשר לנסות שוב.");
+      return;
     }
-    router.push("/dashboard");
+    await reconcileTranzilaCheckoutAction(sessionId);
+    // The param triggers the trial-started celebration dialog on landing.
+    router.push("/dashboard?tranzila=success");
   };
 
   return (
@@ -128,6 +144,12 @@ export default function PlanPage() {
             <p className="mt-4 text-[13px] text-[var(--color-fg-muted)]">
               ₪49.90 לחודש לאחר תקופת הניסיון
             </p>
+
+            {error && (
+              <p role="alert" className="mt-3 text-[13px] font-medium text-red-600">
+                {error}
+              </p>
+            )}
           </div>
         </div>
       </main>
@@ -137,8 +159,13 @@ export default function PlanPage() {
           iframeUrl={checkout.iframeUrl}
           formFields={checkout.formFields}
           useIframeSrc={checkout.useIframeSrc}
+          checkoutTarget={checkout.checkoutTarget}
+          popup={popup}
           isTrial={checkout.mode === "trial"}
-          onClose={() => setCheckout(null)}
+          onClose={() => {
+            setCheckout(null);
+            setPopup(null);
+          }}
           onReturn={(status, sessionId) =>
             void handleReturn(status, sessionId)
           }
