@@ -40,7 +40,10 @@ export function readCachedMenuPreferences(userId: string): MenuPreferences | nul
   }
 }
 
-/** Authoritative read — pulls from Supabase (the source of truth). */
+/** Authoritative read — pulls from Supabase (the source of truth).
+ *  Returns null when the user has never saved preferences (DB column is
+ *  null) so callers keep their defaults — normalizing null to empty
+ *  arrays here would wrongly override the default-hidden items. */
 export async function fetchMenuPreferences(
   userId: string,
 ): Promise<MenuPreferences | null> {
@@ -51,7 +54,7 @@ export async function fetchMenuPreferences(
     .select("menu_preferences")
     .eq("id", userId)
     .maybeSingle();
-  if (error || !data) return null;
+  if (error || !data || data.menu_preferences == null) return null;
   return normalize(data.menu_preferences);
 }
 

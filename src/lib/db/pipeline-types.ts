@@ -131,7 +131,7 @@ export function stageLifecycleCategory(
  * by the user. Custom user segments live alongside them.
  *
  * The mapping is:
- *   הזדמנויות פעילות → stage.type ∉ {success, failure, irrelevant}
+ *   פרויקטים פעילים → stage.type ∉ {success, failure, irrelevant}
  *   הצלחה            → stage.type === "success"
  *   ללא הצלחה        → stage.type === "failure"
  *   לא רלוונטי       → stage.type === "irrelevant"
@@ -147,10 +147,18 @@ export type SystemSegmentKey =
   | "not_relevant";
 
 export const SYSTEM_SEGMENT_LABELS: Record<SystemSegmentKey, string> = {
-  active: "הזדמנויות פעילות",
+  active: "פרויקטים פעילים",
   won: "הצלחה",
   lost: "ללא הצלחה",
   not_relevant: "לא רלוונטי",
+};
+
+/** Older display labels for system segments that may still be persisted
+ *  (e.g. in the pipeline view's localStorage segment list). Terminology
+ *  renames land here so stored strings keep resolving to the right
+ *  system segment. */
+export const LEGACY_SYSTEM_SEGMENT_LABELS: Record<string, SystemSegmentKey> = {
+  "הזדמנויות פעילות": "active",
 };
 
 /** Order the tabs render in (matches the previous DEFAULT_PIPELINE_SEGMENTS). */
@@ -170,7 +178,7 @@ export function systemSegmentForLabel(
   for (const k of SYSTEM_SEGMENT_ORDER) {
     if (SYSTEM_SEGMENT_LABELS[k] === label) return k;
   }
-  return null;
+  return LEGACY_SYSTEM_SEGMENT_LABELS[label] ?? null;
 }
 
 /** True iff the pipeline item belongs in the given system segment.
@@ -444,7 +452,7 @@ export type PipelineColKey =
 // (the kanban column IS the status). "שלב" / "שלבים" was the old
 // dual-system wording.
 export const PIPELINE_COLUMNS: { key: PipelineColKey; label: string }[] = [
-  { key: "title", label: "שם הזדמנות" },
+  { key: "title", label: "שם פרויקט" },
   { key: "stage", label: "סטטוס" },
   { key: "contact", label: "איש קשר" },
   { key: "value", label: "סה\"כ שווי (₪)" },

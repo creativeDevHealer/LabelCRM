@@ -319,7 +319,7 @@ export function NewDocumentDialog({
               </Field>
             )}
 
-            <Field label="תהליך מקושר (אופציונלי)">
+            <Field label="פרויקט מקושר (אופציונלי)">
               <PipelineChipInput
                 value={linkedPipeline}
                 onChange={setLinkedPipeline}

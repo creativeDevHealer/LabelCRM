@@ -708,7 +708,7 @@ export function DocumentDrawerPanel({
               pipeline: (
                 <DrawerSection
                   icon={<LayersIcon size={16} />}
-                  title="תהליך מקושר"
+                  title="פרויקט מקושר"
                 >
                   <PipelineChipRow
                     value={doc.linkedPipeline}
@@ -1877,7 +1877,7 @@ function PipelineChipRow({
               setEditing(false);
             }
           }}
-          placeholder="שם תהליך…"
+          placeholder="שם פרויקט…"
           className="h-8 min-w-[160px] rounded-full border border-[var(--color-primary)] bg-white px-3 text-[12px] outline-none placeholder:text-[var(--color-fg-subtle)]"
         />
       )}

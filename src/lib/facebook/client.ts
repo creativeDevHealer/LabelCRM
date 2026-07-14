@@ -509,6 +509,41 @@ export async function fetchLeadData(opts: {
   return (await resp.json()) as FacebookLead;
 }
 
+export type FacebookLeadForm = {
+  id: string;
+  name: string;
+  status?: string;
+};
+
+/** List a page's lead-generation forms (id, name, status). Needs the
+ *  PAGE access token. Follows `paging.next` at most once — pages rarely
+ *  have more than 200 forms, and the picker UI doesn't need more. */
+export async function listPageLeadForms(opts: {
+  pageId: string;
+  pageAccessToken: string;
+}): Promise<FacebookLeadForm[]> {
+  const all: FacebookLeadForm[] = [];
+  let url: string | null =
+    `${GRAPH}/${opts.pageId}/leadgen_forms?limit=100&fields=id,name,status&access_token=${encodeURIComponent(opts.pageAccessToken)}`;
+  let hops = 0;
+  while (url && hops < 2) {
+    const resp: Response = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(
+        `FB leadgen_forms failed for ${opts.pageId}: ${resp.status} ${await resp.text()}`,
+      );
+    }
+    const json = (await resp.json()) as {
+      data?: FacebookLeadForm[];
+      paging?: { next?: string };
+    };
+    all.push(...(json.data ?? []));
+    url = json.paging?.next ?? null;
+    hops += 1;
+  }
+  return all;
+}
+
 /** Resolve a lead form's human-readable name by id. Best-effort — returns
  *  null on any error so lead processing never fails just because the form
  *  name couldn't be fetched. Needs the PAGE access token. */

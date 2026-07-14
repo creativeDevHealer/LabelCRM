@@ -805,7 +805,7 @@ async function exec_pipeline_list_pipelines(): Promise<ToolCallResult> {
   }));
   return {
     result: { pipelines: trimmed },
-    summary: `${trimmed.length} תהליכים`,
+    summary: `${trimmed.length} פרויקטים`,
     mutated: false,
   };
 }
@@ -824,7 +824,7 @@ async function exec_pipeline_create(args: Record<string, unknown>): Promise<Tool
   if (pipelines.length === 0) {
     return {
       result: { error: "no pipelines configured" },
-      summary: "אין תהליכים מוגדרים — הגדר אחד תחילה",
+      summary: "אין פרויקטים מוגדרים — הגדר אחד תחילה",
       mutated: false,
     };
   }
@@ -862,7 +862,7 @@ async function exec_pipeline_create(args: Record<string, unknown>): Promise<Tool
       title: res.data.title,
       pipelineName: pipeline.name,
     },
-    summary: `נוצרה עסקה: "${res.data.title}" בתהליך ${pipeline.name}`,
+    summary: `נוצרה עסקה: "${res.data.title}" בפרויקט ${pipeline.name}`,
     mutated: true,
   };
 }

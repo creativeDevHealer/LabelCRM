@@ -35,16 +35,15 @@ function contactMentionOptions(contacts: Contact[]): MentionOption[] {
 
 /**
  * Map opportunities (real PipelineItem rows) → mention options. The kind
- * label is "הזדמנות" (opportunity), NOT "תהליך" (process) — a process is
- * the funnel definition, an opportunity is one deal/lead inside it, and
- * the renderer / route open the latter. The PipelineItem id is preserved
- * so clicks route to `/dashboard/pipeline?openItem=<id>`.
+ * label is "פרויקט" (project — client terminology for a PipelineItem;
+ * formerly "הזדמנות"). The PipelineItem id is preserved so clicks route
+ * to `/dashboard/pipeline?openItem=<id>`.
  */
 function opportunityMentionOptions(items: PipelineItem[]): MentionOption[] {
   return items.map((it) => ({
     id: it.id,
     label: it.title,
-    kind: "הזדמנות",
+    kind: "פרויקט",
   }));
 }
 
@@ -70,7 +69,7 @@ function taskMentionOptions(tasks: Task[]): MentionOption[] {
  * The four categories surfaced by this builder map directly to the spec:
  *   - Users        → kind "חבר צוות"
  *   - Contacts     → kind = contact type label (לקוח, ליד, ספק, …)
- *   - Opportunities→ kind "הזדמנות"
+ *   - Opportunities→ kind "פרויקט"
  *   - Entities     → kind "משימה" (i.e. tasks)
  */
 export function buildMentionOptions(opts: {
@@ -113,7 +112,7 @@ export function buildTaskMentionOptions(
     (name, i) => ({
       id: `opportunity-${i}`,
       label: name,
-      kind: "הזדמנות",
+      kind: "פרויקט",
     }),
   );
   return [

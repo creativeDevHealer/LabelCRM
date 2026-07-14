@@ -896,7 +896,7 @@ export function ContactDrawerPanel({
       if (!current.some((n) => n.toLowerCase() === v.toLowerCase())) {
         const next = [...current, v].join(", ");
         onSave({ linkedProcesses: next });
-        onSuccessToast("תהליך מקושר נוסף", false);
+        onSuccessToast("פרויקט מקושר נוסף", false);
       }
       return;
     } else if (kind === "meeting") {
@@ -1110,21 +1110,15 @@ export function ContactDrawerPanel({
           navigates the user away from the contact view. The actions
           either reuse a module's existing dialog component or (for
           calendars) lazy-fetch the dependency data before opening. */}
-      <div className="grid grid-cols-4 gap-2">
+      {/* Dev Corrections §3 — the "הוסף הזדמנות" quick action was removed
+          (deliberately NOT replaced with a projects equivalent); the
+          projects section below still offers its own add CTA. */}
+      <div className="grid grid-cols-3 gap-2">
         {[
           {
             label: "משימה חדשה",
             icon: <CheckIcon size={18} />,
             action: () => setTaskDialogOpen(true),
-          },
-          {
-            label: "הוסף הזדמנות",
-            icon: <LayersIcon size={18} />,
-            action: () => {
-              if (pipelines.length === 0) return;
-              setPipelineForDialog(pipelines[0]);
-              setPipelineDialogOpen(true);
-            },
           },
           {
             label: "תאום פגישה",
@@ -1319,12 +1313,12 @@ export function ContactDrawerPanel({
           ),
           processes: (
             <DrawerSection
-              title="תהליכים"
+              title="פרויקטים"
               count={counts.processes}
               icon={<LayersIcon size={16} />}
               iconBg="#E8E8FF"
               emptyCta={{
-                label: "הוסף תהליך",
+                label: "הוסף פרויקט",
                 onClick: () => {
                   // Open the full NewPipelineItemDialog (same modal
                   // the "+ הוסף הזדמנות" quick action uses) instead
@@ -1335,7 +1329,7 @@ export function ContactDrawerPanel({
                 },
               }}
               attachAction={{
-                label: "צרף תהליך קיים",
+                label: "צרף פרויקט קיים",
                 onClick: () => setAttachKind("process"),
               }}
             >
@@ -1350,11 +1344,11 @@ export function ContactDrawerPanel({
             // (same modal the "+ הוסף תהליך" section pill uses), not
             // the legacy inline `setPrompt` flow.
             <EmptyDashedCta
-              label="הוספת תהליך ראשון"
+              label="הוספת פרויקט ראשון"
               onClick={() => {
                 if (pipelines.length === 0) {
                   onErrorToast(
-                    "אין תהליך מוגדר. יש להגדיר תהליך במודול התהליכים תחילה",
+                    "אין פרויקט מוגדר. יש להגדיר פרויקט במודול הפרויקטים תחילה",
                   );
                   return;
                 }
@@ -1399,7 +1393,7 @@ export function ContactDrawerPanel({
                       reload();
                       return;
                     }
-                    onSuccessToast("התהליך נותק מאיש הקשר", true);
+                    onSuccessToast("הפרויקט נותק מאיש הקשר", true);
                   });
                 }}
               />
@@ -1451,7 +1445,7 @@ export function ContactDrawerPanel({
                       setLoadErr(res.error);
                       return;
                     }
-                    onSuccessToast("התהליך נותק מאיש הקשר", true);
+                    onSuccessToast("הפרויקט נותק מאיש הקשר", true);
                     refreshLiveOpportunities();
                     reload();
                   });
@@ -1468,7 +1462,7 @@ export function ContactDrawerPanel({
                   The linked-processes sub-block is now read-only
                   display + unlink. */}
               <span className="text-[13px] font-bold text-[var(--color-fg)]">
-                תהליכים מקושרים
+                פרויקטים מקושרים
               </span>
             </div>
             {linkedEntries.length > 0 ? (
@@ -1498,7 +1492,7 @@ export function ContactDrawerPanel({
                             reload();
                             return;
                           }
-                          onSuccessToast("התהליך נותק מאיש הקשר", true);
+                          onSuccessToast("הפרויקט נותק מאיש הקשר", true);
                         });
                       } else {
                         // String-based link: rewrite contact.linkedProcesses
@@ -1507,7 +1501,7 @@ export function ContactDrawerPanel({
                           .filter((n) => n !== entry.name)
                           .join(", ");
                         onSave({ linkedProcesses: next });
-                        onSuccessToast("התהליך נותק מאיש הקשר", true);
+                        onSuccessToast("הפרויקט נותק מאיש הקשר", true);
                       }
                     }}
                   />
@@ -1515,7 +1509,7 @@ export function ContactDrawerPanel({
               </div>
             ) : (
               <p className="text-[12px] text-[var(--color-fg-muted)]">
-                אין תהליכים מקושרים
+                אין פרויקטים מקושרים
               </p>
             )}
           </div>
@@ -2140,10 +2134,10 @@ export function ContactDrawerPanel({
           >
             <p className="mb-3 text-[15px] font-bold text-[var(--color-fg)]">
               {prompt === "process"
-                ? "תהליך חדש"
+                ? "פרויקט חדש"
                 : prompt === "meeting"
                   ? "פגישה חדשה"
-                  : "תהליך מקושר"}
+                  : "פרויקט מקושר"}
             </p>
             <input
               value={promptValue}
@@ -2244,7 +2238,7 @@ export function ContactDrawerPanel({
             }
             setPipelineDialogOpen(false);
             setPipelineForDialog(null);
-            onSuccessToast("הזדמנות נוצרה בהצלחה", false);
+            onSuccessToast("פרויקט נוצר בהצלחה", false);
             refreshLiveOpportunities();
             reload();
           }}
@@ -2348,7 +2342,7 @@ export function ContactDrawerPanel({
                   onErrorToast(res.error);
                   return;
                 }
-                onSuccessToast("התהליך צורף לאיש הקשר", false);
+                onSuccessToast("הפרויקט צורף לאיש הקשר", false);
                 refreshLiveOpportunities();
               } else if (attachKind === "meeting") {
                 const res = await updateCalendarEventAction(recordId, {
@@ -2610,7 +2604,7 @@ function AttachExistingPicker({
     kind === "task"
       ? "צרף משימה קיימת"
       : kind === "process"
-        ? "צרף תהליך קיים"
+        ? "צרף פרויקט קיים"
         : kind === "meeting"
           ? "צרף פגישה קיימת"
           : "צרף מסמך קיים";

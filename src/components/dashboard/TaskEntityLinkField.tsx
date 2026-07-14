@@ -268,7 +268,7 @@ function SearchHitRow({
             {hit.name}
           </span>
           <span className="mt-0.5 block truncate text-[12px] text-[#8E9AAF]">
-            תהליך
+            פרויקט
           </span>
         </span>
       </button>
@@ -406,7 +406,7 @@ export function EntityLinkSearchPanel({
               }
               className="w-full px-3 py-2.5 text-right text-[13px] font-medium text-[var(--color-primary-strong)] hover:bg-[var(--color-bg-soft)]"
             >
-              צור תהליך &quot;{query.trim()}&quot;
+              צור פרויקט &quot;{query.trim()}&quot;
             </button>
           </li>
         )}
@@ -563,7 +563,7 @@ export function TaskEntityLinkField({
                   }
                   className="w-full px-4 py-3 text-right text-[13px] font-medium text-[var(--color-primary-strong)] hover:bg-[var(--color-bg-soft)]"
                 >
-                  צור תהליך &quot;{query.trim()}&quot;
+                  צור פרויקט &quot;{query.trim()}&quot;
                 </button>
               </li>
             )}

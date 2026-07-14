@@ -75,7 +75,7 @@ export const NOTIFICATION_DOMAIN_ORDER: NotificationDomain[] = [
 export const NOTIFICATION_DOMAIN_LABELS: Record<NotificationDomain, string> = {
   task: "משימות",
   document: "מסמכים וחתימות",
-  pipeline: "תהליכים",
+  pipeline: "פרויקטים",
   calendar: "יומן ופגישות",
   contact: "אנשי קשר",
   system: "התראות מערכת",
@@ -87,7 +87,7 @@ export const NOTIFICATION_DOMAIN_DESCRIPTIONS: Record<
 > = {
   task: "משימה הוקצתה לי, פג תוקף, או הושלמה",
   document: "מסמך נחתם, פג תוקף, או נשלח",
-  pipeline: "הזדמנות הועברה לסטטוס חדש או הוקצתה לי",
+  pipeline: "פרויקט הועבר לסטטוס חדש או הוקצה לי",
   calendar: "תזכורת לפגישה או שינוי באירוע",
   contact: "איש קשר חדש נוסף או עודכן",
   system: "התראות אבטחה, חיוב וגישה (לא ניתן לכבות)",

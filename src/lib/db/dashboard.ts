@@ -51,9 +51,13 @@ export type MonthlyRevenuePoint = {
 export type DashboardUrgentTask = {
   id: string;
   title: string;
+  /** Free-text task body — shown in the spec-14 review modal. */
+  description: string;
   dueDate: string | null;
   priority: string;
   assignee: string;
+  /** Linked contact / pipeline blurb, "" when the task is unlinked. */
+  linkedEntity: string;
   overdue: boolean;
 };
 
@@ -61,6 +65,14 @@ export type DashboardUpcomingMeeting = {
   id: string;
   title: string;
   startsAt: string;
+  endsAt: string;
+  allDay: boolean;
+  /** Physical / virtual location, "" when unset. */
+  location: string;
+  /** Google Meet conference URL, null when the event has no room. */
+  meetLink: string | null;
+  /** Attendee names / emails from the event's chip picker. */
+  participants: string[];
   /** Linked entity / participant blurb. */
   linkedEntity: string;
 };
@@ -507,9 +519,11 @@ function buildUrgentTasks(tasks: Task[]): DashboardUrgentTask[] {
     out.push({
       id: t.id,
       title: t.title,
+      description: t.description,
       dueDate: t.dueDate,
       priority: t.priority,
       assignee: t.assignee,
+      linkedEntity: t.linkedEntity,
       overdue,
     });
   }
@@ -557,6 +571,11 @@ function buildUpcomingMeetings(
       id: e.id,
       title: e.title || "ללא כותרת",
       startsAt: e.startsAt,
+      endsAt: e.endsAt,
+      allDay: e.allDay,
+      location: e.location || "",
+      meetLink: e.meetLink,
+      participants: e.participants ?? [],
       linkedEntity: e.linkedEntity || "",
     }));
 }
@@ -634,8 +653,8 @@ function buildAiInsights(
       title: `${noFollowupActive.length} עסקאות פעילות ללא תאריך פולו-אפ`,
       body:
         total > 0
-          ? `שווי כולל ₪${formatNumber(total)}. כדאי לקבוע תאריך פולו-אפ כדי לא לאבד את ההזדמנות.`
-          : "כדאי לקבוע תאריך פולו-אפ כדי לא לאבד את ההזדמנות.",
+          ? `שווי כולל ₪${formatNumber(total)}. כדאי לקבוע תאריך פולו-אפ כדי לא לאבד את הפרויקט.`
+          : "כדאי לקבוע תאריך פולו-אפ כדי לא לאבד את הפרויקט.",
     });
   }
 
@@ -701,8 +720,8 @@ function buildAiInsights(
       title: `${stagnant.length} עסקאות תקועות מעל 30 ימים`,
       body:
         total > 0
-          ? `שווי כולל ₪${formatNumber(total)}. כדאי להניע את התהליך או לסגור את העסקה.`
-          : "כדאי להניע את התהליך או לסגור את העסקה.",
+          ? `שווי כולל ₪${formatNumber(total)}. כדאי להניע את הפרויקט או לסגור את העסקה.`
+          : "כדאי להניע את הפרויקט או לסגור את העסקה.",
     });
   }
 

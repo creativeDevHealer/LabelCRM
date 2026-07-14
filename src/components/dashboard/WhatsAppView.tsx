@@ -128,7 +128,7 @@ function NotConnectedHero({
           <FeatureRow
             icon={<CrmLinkGlyph />}
             title="קישור אוטומטי לרשומות CRM"
-            body="הודעות מותאמות אוטומטית לאיש הקשר וההזדמנות הרלוונטית."
+            body="הודעות מותאמות אוטומטית לאיש הקשר ולפרויקט הרלוונטי."
           />
           <FeatureRow
             icon={<AiGlyph />}

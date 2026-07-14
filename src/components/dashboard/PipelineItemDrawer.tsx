@@ -434,7 +434,7 @@ export function PipelineItemDrawer({
                     }
                   }}
                   className="w-full truncate border-0 bg-transparent p-0 text-[19px] font-bold text-[var(--color-fg)] outline-none focus:ring-0"
-                  aria-label="שם הזדמנות"
+                  aria-label="שם פרויקט"
                 />
                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--color-fg-muted)]">
                   {/* Spec 5.3 — the separate StatusCell was removed.
@@ -476,7 +476,7 @@ export function PipelineItemDrawer({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
-                aria-label="מחק הזדמנות"
+                aria-label="מחק פרויקט"
                 className="grid h-9 w-9 place-items-center rounded-full border border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors hover:text-[#FF2056]"
               >
                 <TrashGlyphSmall />

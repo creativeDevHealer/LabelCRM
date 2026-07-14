@@ -4,7 +4,13 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import {
   DndContext,
+  DragOverlay,
+  PointerSensor,
   closestCenter,
+  useDraggable,
+  useDroppable,
+  useSensor,
+  useSensors,
   type DragEndEvent,
 } from "@dnd-kit/core";
 import {
@@ -34,6 +40,7 @@ import type {
   ContactUtm,
 } from "@/lib/db/contact-types";
 import {
+  CONTACT_STATUSES,
   CONTACT_TYPES,
   CONTACT_CORE_COLUMNS,
   CONTACT_EXTENDED_COLUMNS,
@@ -61,6 +68,8 @@ import {
   setContactsStatusAction,
 } from "@/app/dashboard/contacts/actions";
 import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
+import type { ContactStatusDef } from "@/app/dashboard/contacts/status-actions";
+import { ContactStatusConfigDialog } from "@/components/dashboard/ContactStatusConfigDialog";
 import { ContactDrawerPanel } from "@/components/dashboard/ContactDrawerPanel";
 import {
   InlineEditCell,
@@ -138,15 +147,42 @@ const STATUS_CONFIG: Record<
   "חוסר רלוונטיות": { bg: "#D9D9D9", fg: "#525252", dot: "#D9D9D9" },
 };
 
-// Dropdown order + the label shown in the picker (some differ from the badge).
-const STATUS_MENU: { value: ContactStatus; label: string }[] = [
-  { value: "חדש", label: "חדש" },
-  { value: "בטיפול", label: "בטיפול" },
-  { value: "אבוד", label: "אבוד" },
-  { value: "פעיל", label: "פעיל" },
-  { value: "ללא הצלחה", label: "(ללא הצלחה)" },
-  { value: "חוסר רלוונטיות", label: "(חוסר רלוונטיות)" },
+// Dev Corrections §6 — statuses are configurable per team (see
+// ContactStatusConfigDialog). STATUS_CONFIG above keeps the pill colors for
+// the original hardcoded names; configured statuses outside that map cycle a
+// small palette by their position in the configured order, and an explicit
+// hex color on the status definition wins over both.
+type StatusColors = { bg: string; fg: string; dot: string };
+
+const STATUS_PALETTE: { bg: string; fg: string }[] = [
+  { bg: "#D4FF45", fg: "#3F6212" },
+  { bg: "#AEE1FF", fg: "#1B6FA8" },
+  { bg: "#ECA5FF", fg: "#8E24AA" },
+  { bg: "#8B9BFF", fg: "#3730A3" },
+  { bg: "#FFB4B7", fg: "#B91C1C" },
+  { bg: "#FDE68A", fg: "#92400E" },
+  { bg: "#A7F3D0", fg: "#065F46" },
+  { bg: "#D9D9D9", fg: "#525252" },
 ];
+
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
+function buildStatusColorMap(
+  defs: ContactStatusDef[],
+): Record<string, StatusColors> {
+  const map: Record<string, StatusColors> = {};
+  defs.forEach((d, i) => {
+    if (d.color && HEX_COLOR_RE.test(d.color)) {
+      map[d.name] = { bg: d.color, fg: "#1F2937", dot: d.color };
+    } else if (STATUS_CONFIG[d.name as ContactStatus]) {
+      map[d.name] = STATUS_CONFIG[d.name as ContactStatus];
+    } else {
+      const p = STATUS_PALETTE[i % STATUS_PALETTE.length];
+      map[d.name] = { bg: p.bg, fg: p.fg, dot: p.bg };
+    }
+  });
+  return map;
+}
 
 // Quick-filter tabs + Create Contact type chips share CONTACT_TYPES.
 const TABS = ["הכל", ...CONTACT_TYPES.map((o) => o.label)] as const;
@@ -172,6 +208,9 @@ const DEFAULT_HIDDEN_COLUMNS = new Set([
   ...CONTACT_FORM_FIELD_KEYS,
 ]);
 
+type ViewMode = "table" | "kanban";
+
+const VIEW_STORAGE_KEY = "labelcrm-contact-view";
 const SEGMENTS_STORAGE_KEY = "labelcrm-contact-segments";
 const COLWIDTHS_STORAGE_KEY = "labelcrm-contact-colwidths";
 const WRAP_STORAGE_KEY = "labelcrm-contact-wrap";
@@ -332,12 +371,16 @@ const SCROLL_THRESHOLD = 280;
 
 export function ContactsView({
   initialContacts = [],
+  initialStatuses = [],
   pipelines = [],
   opportunities = [],
   tasks = [],
   userId = "",
 }: {
   initialContacts?: Contact[];
+  /** Configured contact statuses (Dev Corrections §6) — table dropdown
+   *  options + kanban columns, in configured order. */
+  initialStatuses?: ContactStatusDef[];
   /** Pipelines available for filter dropdowns / entity-link fields. */
   pipelines?: Pipeline[];
   /** Real PipelineItem rows surfaced as @-mention candidates. */
@@ -349,6 +392,37 @@ export function ContactsView({
   const canEdit = useCanEdit("contacts");
   const { isOwner, system } = usePermissions();
   const canExport = isOwner || system.exportImport;
+  // Status management is an architecture-level change — same gate as the
+  // pipeline architecture controls.
+  const canManageStatuses = canEdit && (isOwner || system.architectureChanges);
+
+  // Configured statuses live in state so the config dialog can update the
+  // table dropdown + kanban columns live via onChanged.
+  const [statusDefs, setStatusDefs] =
+    React.useState<ContactStatusDef[]>(initialStatuses);
+  const [statusConfigOpen, setStatusConfigOpen] = React.useState(false);
+  const statusNames = React.useMemo<string[]>(
+    () =>
+      statusDefs.length
+        ? statusDefs.map((s) => s.name)
+        : [...CONTACT_STATUSES],
+    [statusDefs],
+  );
+  const statusColorMap = React.useMemo(
+    () => buildStatusColorMap(statusDefs),
+    [statusDefs],
+  );
+  const colorsOfStatus = React.useCallback(
+    (s: string): StatusColors =>
+      statusColorMap[s] ??
+      STATUS_CONFIG[s as ContactStatus] ??
+      KANBAN_FALLBACK_STATUS_COLORS,
+    [statusColorMap],
+  );
+  const statusMenuOptions = React.useMemo(
+    () => statusNames.map((name) => ({ value: name, label: name })),
+    [statusNames],
+  );
   const [activeTab, setActiveTab] = React.useState<Tab>("הכל");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
@@ -360,6 +434,7 @@ export function ContactsView({
 
   // Resizable / wrappable columns.
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
+  const [view, setView] = React.useState<ViewMode>("table");
   const [wrapText, setWrapText] = React.useState(false);
   const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
   const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
@@ -371,6 +446,8 @@ export function ContactsView({
     try {
       const w = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
       if (w) setColWidths(JSON.parse(w));
+      const v = localStorage.getItem(VIEW_STORAGE_KEY);
+      if (v === "table" || v === "kanban") setView(v);
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
       setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
@@ -380,6 +457,15 @@ export function ContactsView({
       /* ignore */
     }
   }, []);
+
+  const switchView = (next: ViewMode) => {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
 
   const toggleToolbar = () =>
     setToolbarCollapsed((on) => {
@@ -1262,6 +1348,17 @@ export function ContactsView({
     });
   };
 
+  // Kanban drop → same optimistic status update + server action as the
+  // table's status dropdown, plus an undo toast (mirrors PipelinesView).
+  const handleKanbanMove = (id: string, status: ContactStatus) => {
+    if (!canEdit) return;
+    const before = contacts.find((c) => c.id === id)?.status;
+    if (before === undefined || before === status) return;
+    setContactStatus(id, status);
+    undoRef.current = () => setContactStatus(id, before);
+    showToast("הסטטוס עודכן", true);
+  };
+
   // Resolve a value for a column key, including custom fields and the new
   // built-in date columns. Returns a stringified form suitable for textual
   // comparison (matches the operator semantics: contains / starts with / etc).
@@ -1364,6 +1461,52 @@ export function ContactsView({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Table / kanban toggle pill — mirrors PipelinesView. */}
+          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
+            <button
+              type="button"
+              onClick={() => switchView("kanban")}
+              aria-pressed={view === "kanban"}
+              aria-label="תצוגת קנבן"
+              title="תצוגת קנבן"
+              className={[
+                "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                view === "kanban"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <KanbanGlyph />
+            </button>
+            <button
+              type="button"
+              onClick={() => switchView("table")}
+              aria-pressed={view === "table"}
+              aria-label="תצוגת טבלה"
+              title="תצוגת טבלה"
+              className={[
+                "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                view === "table"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <TableGlyph />
+            </button>
+          </div>
+          {/* Dev Corrections §6 — status management entry point. Gated like
+              pipeline architecture controls (owner / architectureChanges). */}
+          {canManageStatuses && (
+            <button
+              type="button"
+              onClick={() => setStatusConfigOpen(true)}
+              aria-label="ניהול סטטוסים"
+              title="ניהול סטטוסים"
+              className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <StatusSettingsGlyph />
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleToolbar}
@@ -1484,6 +1627,10 @@ export function ContactsView({
             />
           </ToolbarPopover>
 
+          {/* Table-only tools — sort / group / hide-columns operate on the
+              grid, so they're hidden in kanban view (columns = statuses). */}
+          {view === "table" && (
+          <>
           {/* Sort */}
           <ToolbarPopover
             id="sort"
@@ -1653,6 +1800,8 @@ export function ContactsView({
               </div>
             </DndContext>
           </ToolbarPopover>
+          </>
+          )}
           </div>
         </div>
         <div className="flex items-center gap-1">
@@ -1713,7 +1862,19 @@ export function ContactsView({
         }
       />
 
-      {/* Table */}
+      {/* Body — kanban board or spreadsheet table. */}
+      {view === "kanban" ? (
+        <div className="flex-1 overflow-hidden border-t border-[var(--color-border-soft)]">
+          <ContactsKanbanBoard
+            contacts={filtered}
+            statuses={statusNames}
+            colorsOf={colorsOfStatus}
+            canEdit={canEdit}
+            onOpen={setOpenContact}
+            onMove={handleKanbanMove}
+          />
+        </div>
+      ) : (
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -1842,6 +2003,8 @@ export function ContactsView({
                         setContactStatus,
                         cellEdit,
                         query,
+                        statusMenuOptions,
+                        colorsOfStatus,
                       ),
                     );
                   }
@@ -1861,6 +2024,8 @@ export function ContactsView({
                       setContactStatus,
                       cellEdit,
                       query,
+                      statusMenuOptions,
+                      colorsOfStatus,
                     ),
                   );
                 }
@@ -1907,6 +2072,7 @@ export function ContactsView({
           </tbody>
         </table>
       </div>
+      )}
 
       {/* Bottom segmentation tab strip */}
       <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
@@ -2171,6 +2337,31 @@ export function ContactsView({
         />
       )}
 
+      {/* Dev Corrections §6 — status management dialog. onChanged keeps the
+          table dropdown + kanban columns in sync live; onRenamed mirrors the
+          server-side rename cascade in the local contacts state. */}
+      {statusConfigOpen && (
+        <ContactStatusConfigDialog
+          initialStatuses={statusDefs}
+          onClose={() => setStatusConfigOpen(false)}
+          onChanged={setStatusDefs}
+          onRenamed={(oldName, newName) => {
+            setContacts((prev) =>
+              prev.map((c) =>
+                c.status === oldName
+                  ? { ...c, status: newName as ContactStatus }
+                  : c,
+              ),
+            );
+            setOpenContact((cur) =>
+              cur && cur.status === oldName
+                ? { ...cur, status: newName as ContactStatus }
+                : cur,
+            );
+          }}
+        />
+      )}
+
       {editField && (
         <AddCustomFieldDialog
           initial={editField}
@@ -2240,10 +2431,10 @@ export function ContactsView({
         noun="אנשי קשר"
         onClearSelection={clearSelection}
         onDelete={() => setConfirmBulkDelete(true)}
-        statusOptions={STATUS_MENU.map((opt) => ({
-          value: opt.value,
-          label: opt.label,
-          dot: STATUS_CONFIG[opt.value].dot,
+        statusOptions={statusNames.map((name) => ({
+          value: name,
+          label: name,
+          dot: colorsOfStatus(name).dot,
         }))}
         onStatusChange={(v) => setStatusForSelected(v as ContactStatus)}
       />
@@ -2256,6 +2447,230 @@ export function ContactsView({
   );
 }
 
+// Statuses outside the configured list (legacy data) get a neutral column so
+// no card silently disappears from the board.
+const KANBAN_FALLBACK_STATUS_COLORS = {
+  bg: "#E4E4E7",
+  fg: "#3F3F46",
+  dot: "#E4E4E7",
+};
+
+/** Kanban board — one column per configured contact status; the same
+ *  filtered rows the table renders, grouped by status. Dragging a card
+ *  between columns runs the exact status-change path the table's status
+ *  dropdown uses. */
+function ContactsKanbanBoard({
+  contacts,
+  statuses,
+  colorsOf,
+  canEdit,
+  onOpen,
+  onMove,
+}: {
+  contacts: Contact[];
+  /** Configured status names, in configured order — the column source. */
+  statuses: string[];
+  colorsOf: (status: string) => StatusColors;
+  canEdit: boolean;
+  onOpen: (c: Contact) => void;
+  onMove: (id: string, status: ContactStatus) => void;
+}) {
+  // Distance constraint keeps plain clicks (open drawer) from starting a drag.
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+  );
+  // Card currently being dragged — rendered in a DragOverlay so it floats
+  // above the columns' overflow containers instead of being clipped.
+  const [activeContact, setActiveContact] = React.useState<Contact | null>(
+    null,
+  );
+
+  // Columns are built from the configured status list; any stray status found
+  // on a contact gets an extra column appended so every card stays visible.
+  const columns = React.useMemo(() => {
+    const keys: string[] = [...statuses];
+    for (const c of contacts) {
+      if (!keys.includes(c.status)) keys.push(c.status);
+    }
+    return keys;
+  }, [statuses, contacts]);
+
+  const byStatus = React.useMemo(() => {
+    const map = new Map<string, Contact[]>();
+    for (const key of columns) map.set(key, []);
+    for (const c of contacts) map.get(c.status)?.push(c);
+    return map;
+  }, [columns, contacts]);
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    setActiveContact(null);
+    if (!canEdit) return;
+    const { active, over } = event;
+    if (!over) return;
+    onMove(String(active.id), String(over.id) as ContactStatus);
+  };
+
+  return (
+    <DndContext
+      sensors={sensors}
+      onDragStart={({ active }) =>
+        setActiveContact(contacts.find((c) => c.id === active.id) ?? null)
+      }
+      onDragCancel={() => setActiveContact(null)}
+      onDragEnd={handleDragEnd}
+    >
+      <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
+        <div className="flex h-full gap-4 px-8 py-6">
+          {columns.map((status) => (
+            <ContactsKanbanColumn
+              key={status}
+              status={status}
+              colors={colorsOf(status)}
+              contacts={byStatus.get(status) ?? []}
+              canEdit={canEdit}
+              onOpen={onOpen}
+            />
+          ))}
+        </div>
+      </div>
+      <DragOverlay dropAnimation={null}>
+        {activeContact && (
+          <article className="cursor-grabbing rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 text-right shadow-[0_12px_32px_rgba(15,17,21,0.16)]">
+            <ContactsKanbanCardBody contact={activeContact} />
+          </article>
+        )}
+      </DragOverlay>
+    </DndContext>
+  );
+}
+
+function ContactsKanbanColumn({
+  status,
+  colors,
+  contacts,
+  canEdit,
+  onOpen,
+}: {
+  status: string;
+  colors: StatusColors;
+  contacts: Contact[];
+  canEdit: boolean;
+  onOpen: (c: Contact) => void;
+}) {
+  const { isOver, setNodeRef } = useDroppable({
+    id: status,
+    disabled: !canEdit,
+  });
+
+  return (
+    <div
+      ref={setNodeRef}
+      className={[
+        "flex w-[270px] shrink-0 flex-col gap-3 rounded-2xl bg-white p-3 ring-1 transition-shadow",
+        isOver
+          ? "ring-2 ring-[var(--color-primary)]"
+          : "ring-[var(--color-border-soft)]",
+      ].join(" ")}
+    >
+      {/* Header — status pill + count badge, reusing the table's pill colors. */}
+      <div className="flex items-center px-1">
+        <span
+          className="inline-flex h-7 items-center rounded-full px-3 text-[12px] font-semibold"
+          style={{ backgroundColor: colors.bg, color: colors.fg }}
+        >
+          {status}
+        </span>
+        <span
+          className="grid h-7 min-w-7 place-items-center rounded-full px-2 text-[12px] font-bold"
+          style={{ backgroundColor: colors.bg, color: colors.fg }}
+        >
+          {contacts.length}
+        </span>
+      </div>
+
+      <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pb-1">
+        {contacts.map((c) => (
+          <ContactsKanbanCard
+            key={c.id}
+            contact={c}
+            canEdit={canEdit}
+            onOpen={() => onOpen(c)}
+          />
+        ))}
+        {contacts.length === 0 && (
+          <div className="grid flex-1 place-items-center rounded-xl border border-dashed border-[var(--color-border)] py-6 text-[12px] text-[var(--color-fg-subtle)]">
+            אין אנשי קשר
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ContactsKanbanCard({
+  contact,
+  canEdit,
+  onOpen,
+}: {
+  contact: Contact;
+  canEdit: boolean;
+  onOpen: () => void;
+}) {
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
+    id: contact.id,
+    disabled: !canEdit,
+  });
+  // Suppress the click that fires right after a drop so the drawer we just
+  // dragged a card out of doesn't immediately re-open (see PipelinesView).
+  const draggedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (isDragging) draggedRef.current = true;
+  }, [isDragging]);
+
+  return (
+    <article
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      onClick={() => {
+        if (draggedRef.current) {
+          draggedRef.current = false;
+          return;
+        }
+        onOpen();
+      }}
+      className={[
+        "rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 text-right shadow-[0_1px_2px_rgba(15,17,21,0.04)] transition-shadow hover:shadow-[0_4px_12px_rgba(15,17,21,0.08)]",
+        canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+        // The floating copy lives in the DragOverlay; dim the source in place.
+        isDragging ? "opacity-40" : "",
+      ].join(" ")}
+    >
+      <ContactsKanbanCardBody contact={contact} />
+    </article>
+  );
+}
+
+function ContactsKanbanCardBody({ contact }: { contact: Contact }) {
+  const secondary = contact.phone || contact.email;
+  return (
+    <>
+      <h4 className="line-clamp-2 text-[14px] font-bold text-[var(--color-fg)]">
+        {contact.fullName || "—"}
+      </h4>
+      {contact.company && (
+        <div className="mt-0.5 line-clamp-1 text-[12px] text-[var(--color-fg-muted)]">
+          {contact.company}
+        </div>
+      )}
+      {secondary && (
+        <div className="mt-1 truncate text-[12px] text-[var(--color-fg-subtle)]">
+          <span dir="ltr">{secondary}</span>
+        </div>
+      )}
+    </>
+  );
+}
 
 // Hoisted to module scope: defining these inside NewContactDialog made them
 // fresh component identities on every keystroke, so React remounted each
@@ -3554,6 +3969,8 @@ function renderContactRow(
   setContactStatus: (id: string, s: ContactStatus) => void,
   cellEdit: CellEdit,
   query: string,
+  statusOptions: { value: string; label: string }[],
+  statusColorsOf: (s: string) => StatusColors,
 ): React.ReactNode {
   return (
     <tr
@@ -3598,7 +4015,9 @@ function renderContactRow(
             cellEdit.editingCell?.id === c.id &&
             cellEdit.editingCell?.col === col.key
           }
-          onStatusChange={(s) => setContactStatus(c.id, s)}
+          statusOptions={statusOptions}
+          statusColorsOf={statusColorsOf}
+          onStatusChange={(s) => setContactStatus(c.id, s as ContactStatus)}
           onOpenDrawer={() => setOpenContact(c)}
           onEditStart={() => cellEdit.start(c, col.key)}
           onEditCommit={(raw) => cellEdit.commit(c, col.key, raw)}
@@ -3675,6 +4094,8 @@ function BodyCell({
   customFields,
   selectionMode,
   editing,
+  statusOptions,
+  statusColorsOf,
   onStatusChange,
   onOpenDrawer,
   onEditStart,
@@ -3687,7 +4108,9 @@ function BodyCell({
   customFields: CustomFieldDef[];
   selectionMode: boolean;
   editing: boolean;
-  onStatusChange: (status: ContactStatus) => void;
+  statusOptions: { value: string; label: string }[];
+  statusColorsOf: (s: string) => StatusColors;
+  onStatusChange: (status: string) => void;
   onOpenDrawer: () => void;
   onEditStart: () => void;
   onEditCommit: (raw: string) => void;
@@ -3805,7 +4228,12 @@ function BodyCell({
     case "status":
       return (
         <Td className="text-center">
-          <StatusCell status={c.status} onChange={onStatusChange} />
+          <StatusCell
+            status={c.status}
+            options={statusOptions}
+            colorsOf={statusColorsOf}
+            onChange={onStatusChange}
+          />
         </Td>
       );
     case "linkedProcesses":
@@ -4157,12 +4585,17 @@ function ModernCheckbox({
   );
 }
 
-function StatusBadge({ status }: { status: ContactStatus }) {
-  const s = STATUS_CONFIG[status];
+function StatusBadge({
+  status,
+  colors,
+}: {
+  status: string;
+  colors: StatusColors;
+}) {
   return (
     <span
       className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-semibold"
-      style={{ backgroundColor: s.bg, color: s.fg }}
+      style={{ backgroundColor: colors.bg, color: colors.fg }}
     >
       {status}
       <svg
@@ -4184,10 +4617,15 @@ function StatusBadge({ status }: { status: ContactStatus }) {
 
 function StatusCell({
   status,
+  options,
+  colorsOf,
   onChange,
 }: {
-  status: ContactStatus;
-  onChange: (status: ContactStatus) => void;
+  status: string;
+  /** Configured statuses — dropdown options, in configured order. */
+  options: { value: string; label: string }[];
+  colorsOf: (s: string) => StatusColors;
+  onChange: (status: string) => void;
 }) {
   const [open, setOpen] = React.useState(false);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
@@ -4237,7 +4675,7 @@ function StatusCell({
         onClick={() => (open ? setOpen(false) : openMenu())}
         className="cursor-pointer"
       >
-        <StatusBadge status={status} />
+        <StatusBadge status={status} colors={colorsOf(status)} />
       </button>
 
       {open &&
@@ -4249,7 +4687,7 @@ function StatusCell({
             style={{ top: coords.top, left: coords.left }}
             className="fixed z-[70] w-[200px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
-            {STATUS_MENU.map((opt) => (
+            {options.map((opt) => (
               <button
                 key={opt.value}
                 type="button"
@@ -4264,7 +4702,7 @@ function StatusCell({
                 <span
                   aria-hidden="true"
                   className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: STATUS_CONFIG[opt.value].dot }}
+                  style={{ backgroundColor: colorsOf(opt.value).dot }}
                 />
               </button>
             ))}
@@ -4276,6 +4714,64 @@ function StatusCell({
 }
 
 /* ---------- Inline glyphs ---------- */
+
+function KanbanGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="6" height="16" rx="1.5" />
+      <rect x="11" y="4" width="6" height="10" rx="1.5" />
+      <rect x="19" y="4" width="2" height="6" rx="0.5" />
+    </svg>
+  );
+}
+
+function TableGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
+
+/** Sliders glyph for the status-management entry point. */
+function StatusSettingsGlyph() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
+      <path d="M1 14h6M9 8h6M17 16h6" />
+    </svg>
+  );
+}
 
 function PlusGlyph({ small = false }: { small?: boolean }) {
   const s = small ? 14 : 16;

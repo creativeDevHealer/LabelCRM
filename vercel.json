@@ -6,6 +6,10 @@
       "schedule": "0 * * * *"
     },
     {
+      "path": "/api/cron/broadcasts",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/daily-maintenance",
       "schedule": "0 3 * * *"
     }

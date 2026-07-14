@@ -49,7 +49,11 @@ export const INTEGRATION_CATEGORIES: {
 export type IntegrationSetup =
   | { type: "webhook"; placeholder: string; helpUrl?: string; helpLabel?: string }
   | { type: "oauth"; providerLabel: string }
-  | { type: "manual"; instructions: string };
+  | { type: "manual"; instructions: string }
+  /** Integration with its own bespoke connect dialog (e.g. Green API's
+   *  credentials + QR flow). The detail dialog delegates to a dedicated
+   *  component keyed by integration id. */
+  | { type: "custom"; providerLabel: string };
 
 export type CatalogEntry = {
   id: string;
@@ -113,14 +117,47 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     comingSoon: true,
   },
   {
-    id: "whatsapp-business",
-    name: "WhatsApp Business",
+    // Dev Corrections §8.1 — WhatsApp via Green API (unofficial). The user
+    // pastes their Green API instance credentials and scans a QR; the
+    // connected number powers the broadcast module.
+    id: "whatsapp-green",
+    name: "WhatsApp (Green API)",
     description:
-      "חיבור ערוץ הוואטסאפ לשליחת הודעות אוטומטיות ללקוחות.",
+      "חיבור מספר הוואטסאפ שלך לשליחת תפוצות ללקוחות דרך Green API.",
+    longDescription:
+      "התממשקות ל-WhatsApp דרך Green API (API לא-רשמי): הזן את פרטי ה-Instance מחשבון Green API שלך, סרוק את קוד ה-QR עם אפליקציית WhatsApp — והמספר המחובר ישמש לשליחת תפוצות ממסך התפוצות.",
     category: "comms",
     iconBg: "#FFFFFF",
     iconText: "W",
-    comingSoon: true,
+    verified: true,
+    features: [
+      "חיבור בסריקת QR",
+      "שליחת תפוצות במנות מבוקרות",
+      "מעקב סטטוס שליחה",
+    ],
+    setup: {
+      type: "custom",
+      providerLabel: "Green API",
+    },
+  },
+  {
+    // Dev Corrections §9.1 — Gmail OAuth; the connected address is the
+    // sender for email broadcasts.
+    id: "gmail",
+    name: "Gmail",
+    description:
+      "חיבור חשבון Gmail לשליחת תפוצות מייל מהכתובת שלך.",
+    longDescription:
+      "התחברות רשמית (OAuth) לחשבון Google שלך. הכתובת המחוברת משמשת ככתובת השולח בתפוצות המייל שנשלחות ממסך התפוצות.",
+    category: "comms",
+    iconBg: "#FFFFFF",
+    iconText: "G",
+    verified: true,
+    features: ["חיבור OAuth רשמי", "שליחה מהכתובת שלך", "תפוצות במנות"],
+    setup: {
+      type: "oauth",
+      providerLabel: "Google",
+    },
   },
   {
     id: "make",

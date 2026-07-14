@@ -46,6 +46,7 @@ import {
   matchesSystemSegment,
   systemSegmentForLabel,
   SYSTEM_SEGMENT_LABELS,
+  LEGACY_SYSTEM_SEGMENT_LABELS,
   SYSTEM_SEGMENT_ORDER,
   type SystemSegmentKey,
   stageColor,
@@ -381,6 +382,14 @@ const DEFAULT_PIPELINE_SEGMENTS = SYSTEM_SEGMENT_ORDER.map(
   (k) => SYSTEM_SEGMENT_LABELS[k],
 ) as readonly string[];
 
+/** Persisted segment names may predate terminology renames (e.g.
+ *  "הזדמנויות פעילות" → "פרויקטים פעילים"). Map any legacy system-segment
+ *  label restored from localStorage to its current display label. */
+function normalizeSegmentLabel(name: string): string {
+  const key = LEGACY_SYSTEM_SEGMENT_LABELS[name];
+  return key ? SYSTEM_SEGMENT_LABELS[key] : name;
+}
+
 function fmtMoney(n: number | null): string {
   if (n == null) return "—";
   return `₪${n.toLocaleString("he-IL")}`;
@@ -676,7 +685,8 @@ export function PipelinesView({
           segments?: string[];
           active?: number;
         };
-        if (parsed.segments?.length) setSegments(parsed.segments);
+        if (parsed.segments?.length)
+          setSegments(parsed.segments.map(normalizeSegmentLabel));
         if (typeof parsed.active === "number")
           setActiveSegment(parsed.active);
       }
@@ -684,7 +694,13 @@ export function PipelinesView({
       if (segStatesRaw) {
         const parsed = JSON.parse(segStatesRaw);
         if (parsed && typeof parsed === "object")
-          setSegmentStates(parsed as Record<string, SegmentState>);
+          setSegmentStates(
+            Object.fromEntries(
+              Object.entries(parsed as Record<string, SegmentState>).map(
+                ([name, state]) => [normalizeSegmentLabel(name), state],
+              ),
+            ),
+          );
       }
       const widthsRaw = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
       if (widthsRaw) {
@@ -1406,7 +1422,7 @@ export function PipelinesView({
     }
     setItems((prev) => [res.data!, ...prev]);
     setNewItemOpen(false);
-    showToast("הזדמנות חדשה נוצרה");
+    showToast("פרויקט חדש נוצר");
   };
 
   // Inline cell-edit lifecycle: track which (id, col) is editing and commit
@@ -1483,7 +1499,7 @@ export function PipelinesView({
     if (!removed) return;
     commitItemDelete([id], [removed]);
     if (openItem?.id === id) setOpenItem(null);
-    showUndoToast("ההזדמנות נמחקה", () => {
+    showUndoToast("הפרויקט נמחק", () => {
       undoRef.current?.();
       undoRef.current = null;
     });
@@ -1543,7 +1559,7 @@ export function PipelinesView({
 
   const handleAddPipeline = async () => {
     const res = await createPipelineAction({
-      name: `תהליך חדש`,
+      name: `פרויקט חדש`,
       stages: DEFAULT_PIPELINE_STAGES,
       position: pipelines.length,
     });
@@ -1579,12 +1595,12 @@ export function PipelinesView({
     }
     setPipelines((prev) => [...prev, res.data!]);
     setActivePipelineId(res.data.id);
-    showToast("התהליך שוכפל");
+    showToast("הפרויקט שוכפל");
   };
 
   const handleDeletePipeline = async (id: string) => {
     if (pipelines.length <= 1) {
-      showToast("חייב להישאר לפחות תהליך אחד");
+      showToast("חייב להישאר לפחות פרויקט אחד");
       return;
     }
     const res = await deletePipelineAction(id);
@@ -1597,7 +1613,7 @@ export function PipelinesView({
     setItems((prev) => prev.filter((i) => i.pipelineId !== id));
     if (activePipelineId === id) setActivePipelineId(remaining[0]?.id ?? "");
     setPipelineConfigPipeline(null);
-    showToast("התהליך נמחק");
+    showToast("הפרויקט נמחק");
   };
 
   // Render ----------------------------------------------------------------
@@ -1608,10 +1624,10 @@ export function PipelinesView({
       <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
-            תהליכים
+            פרויקטים
           </h1>
           <p className="mt-1 text-[14px] text-[var(--color-fg-muted)]">
-            ניהול ומעקב אחר ההזדמנויות עסקיות בסטטוסים שונים
+            ניהול ומעקב אחר הפרויקטים העסקיים בסטטוסים שונים
           </p>
         </div>
         {canEdit && (
@@ -1623,7 +1639,7 @@ export function PipelinesView({
             }}
             className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
           >
-            <span>הזדמנות חדשה</span>
+            <span>פרויקט חדש</span>
             <span className="text-[16px] leading-none">+</span>
           </button>
         )}
@@ -1913,7 +1929,7 @@ export function PipelinesView({
       <div className="flex-1 overflow-hidden border-t border-[var(--color-border-soft)]">
         {!activePipeline ? (
           <div className="flex h-full items-center justify-center text-[14px] text-[var(--color-fg-muted)]">
-            אין תהליך פעיל
+            אין פרויקט פעיל
           </div>
         ) : view === "kanban" ? (
           <KanbanBoard
@@ -2350,7 +2366,7 @@ export function PipelinesView({
             )
           }
           fileName={`${activePipeline.name || "process"}.csv`}
-          subtitle="ייבוא או ייצוא של הזדמנויות התהליך"
+          subtitle="ייבוא או ייצוא של פרויקטים"
           onClose={() => setExcelOpen(false)}
         />
       )}
@@ -3825,7 +3841,7 @@ function PipelinePicker({
         className="inline-flex h-9 items-center gap-3 rounded-full bg-[var(--color-bg-soft)] pl-2 pr-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]/80"
       >
         <span className="flex items-center gap-2">
-          <span className="text-[var(--color-fg-muted)]">תהליך:</span>
+          <span className="text-[var(--color-fg-muted)]">פרויקט:</span>
           <span className="font-bold text-[var(--color-fg)]">
             {active?.name ?? "—"}
           </span>
@@ -3868,7 +3884,7 @@ function PipelinePicker({
                     <button
                       type="button"
                       onClick={() => onEdit(p)}
-                      aria-label="ערוך תהליך"
+                      aria-label="ערוך פרויקט"
                       className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-border)] hover:text-[var(--color-fg)]"
                     >
                       <PencilTinyGlyph />
@@ -3884,7 +3900,7 @@ function PipelinePicker({
                 className="mt-2 flex w-full items-center justify-center gap-1 rounded-full border border-dashed border-[var(--color-border)] py-2.5 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:border-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]"
               >
                 <span className="text-[14px] leading-none">+</span>
-                <span>הוסף תהליך אחר</span>
+                <span>הוסף פרויקט אחר</span>
               </button>
             )}
           </div>,
@@ -4177,7 +4193,7 @@ function KanbanColumn({
                     <path d="M12 5v14M5 12h14" />
                   </svg>
                 </span>
-                <span className="font-medium">הוסף הזדמנות</span>
+                <span className="font-medium">הוסף פרויקט</span>
               </button>
             )}
           </div>
@@ -4576,7 +4592,7 @@ function ListBoard({
                   key={k}
                   className={i === 0 ? "text-[var(--color-fg-subtle)]" : ""}
                 >
-                  {i === 0 ? "הוסף הזדמנות חדשה…" : null}
+                  {i === 0 ? "הוסף פרויקט חדש…" : null}
                 </Td>
               ))}
             </tr>

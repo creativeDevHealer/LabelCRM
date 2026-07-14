@@ -98,7 +98,7 @@ export const CONTACT_CORE_COLUMNS = [
   { key: "email", label: "מייל" },
   { key: "type", label: "סוג איש קשר" },
   { key: "status", label: "סטטוס" },
-  { key: "linkedProcesses", label: "תהליכים מקושרים" },
+  { key: "linkedProcesses", label: "פרויקטים מקושרים" },
   { key: "createdAt", label: "תאריך יצירה" },
 ] as const;
 

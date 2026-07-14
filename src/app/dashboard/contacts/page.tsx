@@ -1,5 +1,6 @@
 import { ContactsView } from "@/components/dashboard/ContactsView";
 import { billingReadAllowed } from "@/lib/billing/access";
+import { listContactStatuses } from "@/lib/db/contact-statuses";
 import { listContacts } from "@/lib/db/contacts";
 import { listPipelineItems, listPipelines } from "@/lib/db/pipelines";
 import { listTasks } from "@/lib/db/tasks";
@@ -15,17 +16,21 @@ export default async function ContactsPage() {
   // members). Pipelines themselves are still loaded for filter dropdowns
   // and entity link fields elsewhere in the view.
   const canRead = await billingReadAllowed();
-  const [contacts, pipelines, opportunities, tasks] = canRead
+  const [contacts, pipelines, opportunities, tasks, contactStatuses] = canRead
     ? await Promise.all([
         listContacts(),
         listPipelines(),
         listPipelineItems(),
         listTasks(),
+        // Dev Corrections §6 — configured statuses drive the table's status
+        // dropdown + the kanban columns in ContactsView.
+        listContactStatuses(),
       ])
-    : [[], [], [], []];
+    : [[], [], [], [], []];
   return (
     <ContactsView
       initialContacts={contacts}
+      initialStatuses={contactStatuses}
       pipelines={pipelines}
       opportunities={opportunities}
       tasks={tasks}

@@ -422,6 +422,58 @@ function MessageBubble({ msg }: { msg: Message }) {
  * Input bar
  * ========================================================================= */
 
+/** Dev Corrections §13 — example prompts the placeholder "types". */
+const PLACEHOLDER_PROMPTS = [
+  "צור לי משימה חדשה...",
+  "סכם את הביצועים של השבוע...",
+  "צור איש קשר חדש...",
+  "קבע לי פגישה למחר...",
+  "הצג את המשימות החשובות להיום...",
+  "נתח את ביצועי המכירות שלי...",
+];
+
+/**
+ * Animated typing/deleting placeholder. Types each prompt char-by-char,
+ * pauses, deletes, then moves to the next. Runs only while `active`
+ * (the composer is empty) — the effect tears down its timer whenever the
+ * user types and on unmount. Client-only by construction (useEffect).
+ */
+function useTypingPlaceholder(active: boolean): string {
+  const [text, setText] = React.useState("");
+  React.useEffect(() => {
+    if (!active) return;
+    let promptIdx = 0;
+    let len = 0;
+    let deleting = false;
+    let timer: number;
+    const tick = () => {
+      const full = PLACEHOLDER_PROMPTS[promptIdx];
+      if (!deleting) {
+        len += 1;
+        setText(full.slice(0, len));
+        if (len === full.length) {
+          // Full sentence shown — hold before deleting.
+          deleting = true;
+          timer = window.setTimeout(tick, 1600);
+          return;
+        }
+        timer = window.setTimeout(tick, 70);
+      } else {
+        len -= 1;
+        setText(full.slice(0, len));
+        if (len === 0) {
+          deleting = false;
+          promptIdx = (promptIdx + 1) % PLACEHOLDER_PROMPTS.length;
+        }
+        timer = window.setTimeout(tick, 30);
+      }
+    };
+    timer = window.setTimeout(tick, 300);
+    return () => window.clearTimeout(timer);
+  }, [active]);
+  return text;
+}
+
 function ChatInput({
   value,
   onChange,
@@ -436,6 +488,8 @@ function ChatInput({
   onVoiceTranscript: (text: string) => void;
 }) {
   const ref = React.useRef<HTMLTextAreaElement>(null);
+  // Animate only while the composer is empty; paused once the user types.
+  const typingPlaceholder = useTypingPlaceholder(value === "");
   React.useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -458,7 +512,7 @@ function ChatInput({
             onSend();
           }
         }}
-        placeholder="היי, הקלד בקשה או שאל אותי לגבי נתונים..."
+        placeholder={typingPlaceholder}
         className="block w-full resize-none bg-transparent text-right text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]"
       />
       <div className="mt-3 flex items-center justify-between">

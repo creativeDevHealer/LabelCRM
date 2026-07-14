@@ -297,10 +297,10 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           style={{ top: "22%", right: "56px" }}
         >
           <span className="text-[14px] font-medium text-[var(--color-primary-strong)]">
-            תהליך מכירות חכם
+            ניהול מכירות חכם
           </span>
           <h2 className="text-[36px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)]">
-            ניהול הזדמנויות במינימום מאמץ.
+            ניהול פרויקטים במינימום מאמץ.
           </h2>
         </div>
 

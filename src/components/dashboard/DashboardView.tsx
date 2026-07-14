@@ -20,6 +20,15 @@ import {
   refreshDashboardAction,
   saveDashboardLayoutAction,
 } from "@/app/dashboard/dashboard-actions";
+import { DashboardTaskModal } from "@/components/dashboard/DashboardTaskModal";
+import { DashboardMeetingModal } from "@/components/dashboard/DashboardMeetingModal";
+// Shared create-task dialog — the same modal the Tasks Board, contact
+// drawer, and pipeline drawer use, so the create flow stays consistent
+// everywhere a task can be born (spec 15).
+import { TaskFormDialog } from "@/components/dashboard/TasksView";
+import { createTaskAction } from "@/app/dashboard/tasks/actions";
+import type { TaskInput } from "@/lib/db/task-types";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 
 /* ===========================================================================
  * Widget registry — used by both the visible grid and the customize
@@ -121,6 +130,19 @@ export function DashboardView({
   const [hidden, setHidden] = React.useState<Set<WidgetKey>>(new Set());
   const [customizeOpen, setCustomizeOpen] = React.useState(false);
 
+  // Spec 14 — in-place review modals. Clicking a row in the urgent-tasks
+  // / upcoming-meetings widgets opens a read-only modal instead of
+  // navigating away from the dashboard.
+  const [openTask, setOpenTask] = React.useState<DashboardUrgentTask | null>(
+    null,
+  );
+  const [openMeeting, setOpenMeeting] =
+    React.useState<DashboardUpcomingMeeting | null>(null);
+
+  // Spec 15 — "+ משימה חדשה" opens the shared TaskFormDialog in place.
+  const [newTaskOpen, setNewTaskOpen] = React.useState(false);
+  const { toast, showToast, dismissToast } = useToast();
+
   // Hydrate layout — DB first, localStorage fallback. The DB read
   // happens in parallel with the page render; until it resolves we
   // use the default order so the UI doesn't flash.
@@ -217,6 +239,29 @@ export function DashboardView({
     }
   }, []);
 
+  // Spec 15 — create the task via the same server action the Tasks
+  // Board uses, then re-pull the snapshot so the urgent-tasks widget
+  // reflects the new row (when it qualifies as overdue / due-today)
+  // without a full page navigation.
+  const submitNewTask = React.useCallback(
+    async (input: TaskInput) => {
+      const res = await createTaskAction(input);
+      if (res.error) {
+        showToast({ message: res.error, variant: "error" });
+        return;
+      }
+      setNewTaskOpen(false);
+      showToast("המשימה נוצרה בהצלחה");
+      try {
+        const fresh = await refreshDashboardAction(range);
+        setSnapshot(fresh);
+      } catch {
+        /* snapshot refresh is best-effort — the task itself was saved */
+      }
+    },
+    [range, showToast],
+  );
+
   const greetingPrefix = getGreetingPrefix();
   const dateLabel = formatTodayHebrew();
 
@@ -264,7 +309,13 @@ export function DashboardView({
                 key={key}
                 className={meta.span === "full" ? "lg:col-span-2" : ""}
               >
-                <WidgetRenderer widget={key} snapshot={snapshot} />
+                <WidgetRenderer
+                  widget={key}
+                  snapshot={snapshot}
+                  onOpenTask={setOpenTask}
+                  onOpenMeeting={setOpenMeeting}
+                  onNewTask={() => setNewTaskOpen(true)}
+                />
               </div>
             );
           })}
@@ -286,6 +337,35 @@ export function DashboardView({
         onChangeOrder={persistOrder}
         onChangeHidden={persistHidden}
       />
+
+      {/* Spec 14.1 — read-only task review modal */}
+      {openTask && (
+        <DashboardTaskModal task={openTask} onClose={() => setOpenTask(null)} />
+      )}
+
+      {/* Spec 14.2 — read-only meeting review modal */}
+      {openMeeting && (
+        <DashboardMeetingModal
+          meeting={openMeeting}
+          onClose={() => setOpenMeeting(null)}
+        />
+      )}
+
+      {/* Spec 15 — in-place task creation via the shared dialog. The
+          dashboard has no contact list in scope, so the linked-contact
+          picker is hidden; linking can be done later from the board. */}
+      {newTaskOpen && (
+        <TaskFormDialog
+          hideLinkedContact
+          onClose={() => setNewTaskOpen(false)}
+          onSave={submitNewTask}
+        />
+      )}
+
+      {/* Project-wide toast — success / error feedback for spec 15. */}
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
     </div>
   );
 }
@@ -297,9 +377,15 @@ export function DashboardView({
 function WidgetRenderer({
   widget,
   snapshot,
+  onOpenTask,
+  onOpenMeeting,
+  onNewTask,
 }: {
   widget: WidgetKey;
   snapshot: DashboardSnapshot;
+  onOpenTask: (task: DashboardUrgentTask) => void;
+  onOpenMeeting: (meeting: DashboardUpcomingMeeting) => void;
+  onNewTask: () => void;
 }) {
   switch (widget) {
     case "kpis":
@@ -309,9 +395,20 @@ function WidgetRenderer({
     case "monthly_revenue":
       return <MonthlyRevenueWidget points={snapshot.monthlyRevenue} />;
     case "urgent_tasks":
-      return <UrgentTasksWidget tasks={snapshot.urgentTasks} />;
+      return (
+        <UrgentTasksWidget
+          tasks={snapshot.urgentTasks}
+          onOpenTask={onOpenTask}
+          onNewTask={onNewTask}
+        />
+      );
     case "upcoming_meetings":
-      return <UpcomingMeetingsWidget meetings={snapshot.upcomingMeetings} />;
+      return (
+        <UpcomingMeetingsWidget
+          meetings={snapshot.upcomingMeetings}
+          onOpenMeeting={onOpenMeeting}
+        />
+      );
     case "active_pipeline":
       return <ActivePipelineWidget items={snapshot.activePipelineItems} />;
     case "ai_insights":
@@ -590,35 +687,61 @@ function RevenueChart({ points }: { points: MonthlyRevenuePoint[] }) {
  * Widget — Urgent tasks
  * ========================================================================= */
 
-function UrgentTasksWidget({ tasks }: { tasks: DashboardUrgentTask[] }) {
+function UrgentTasksWidget({
+  tasks,
+  onOpenTask,
+  onNewTask,
+}: {
+  tasks: DashboardUrgentTask[];
+  /** Spec 14.1 — row click opens an in-place review modal (no nav). */
+  onOpenTask: (task: DashboardUrgentTask) => void;
+  /** Spec 15 — opens the shared create-task dialog in place (no nav). */
+  onNewTask: () => void;
+}) {
   return (
-    <WidgetShell title="משימות דחופות" subtitle="לטיפול היום">
+    <WidgetShell
+      title="משימות דחופות"
+      subtitle="לטיפול היום"
+      icon={
+        <button
+          type="button"
+          onClick={onNewTask}
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--color-primary)] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)]"
+        >
+          <PlusGlyph />
+          <span>משימה חדשה</span>
+        </button>
+      }
+    >
       {tasks.length === 0 ? (
         <EmptyState message="אין משימות דחופות כרגע. כל הכבוד!" />
       ) : (
         <ul className="divide-y divide-[var(--color-border-soft)]">
           {tasks.map((t) => (
-            <li key={t.id} className="flex items-center gap-3 py-3">
-              <span
-                aria-hidden="true"
-                className={[
-                  "h-2 w-2 shrink-0 rounded-full",
-                  t.overdue ? "bg-[#FF2056]" : "bg-[#F59E0B]",
-                ].join(" ")}
-              />
-              <div className="min-w-0 flex-1 text-right">
-                <Link
-                  href={`/dashboard/tasks?openTask=${t.id}`}
-                  className="block truncate text-[13.5px] font-semibold text-[var(--color-fg)] hover:underline"
-                >
-                  {t.title}
-                </Link>
-                <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
-                  {t.overdue ? "באיחור · " : "להיום · "}
-                  {t.priority}
-                  {t.assignee && ` · ${t.assignee}`}
-                </p>
-              </div>
+            <li key={t.id}>
+              <button
+                type="button"
+                onClick={() => onOpenTask(t)}
+                className="-mx-2 flex w-[calc(100%+16px)] items-center gap-3 rounded-xl px-2 py-3 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <span
+                  aria-hidden="true"
+                  className={[
+                    "h-2 w-2 shrink-0 rounded-full",
+                    t.overdue ? "bg-[#FF2056]" : "bg-[#F59E0B]",
+                  ].join(" ")}
+                />
+                <div className="min-w-0 flex-1 text-right">
+                  <p className="block truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
+                    {t.title}
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
+                    {t.overdue ? "באיחור · " : "להיום · "}
+                    {t.priority}
+                    {t.assignee && ` · ${t.assignee}`}
+                  </p>
+                </div>
+              </button>
             </li>
           ))}
         </ul>
@@ -634,8 +757,11 @@ function UrgentTasksWidget({ tasks }: { tasks: DashboardUrgentTask[] }) {
 
 function UpcomingMeetingsWidget({
   meetings,
+  onOpenMeeting,
 }: {
   meetings: DashboardUpcomingMeeting[];
+  /** Spec 14.2 — row click opens an in-place review modal (no nav). */
+  onOpenMeeting: (meeting: DashboardUpcomingMeeting) => void;
 }) {
   return (
     <WidgetShell title="פגישות קרובות" subtitle="השבוע הקרוב">
@@ -644,22 +770,28 @@ function UpcomingMeetingsWidget({
       ) : (
         <ul className="divide-y divide-[var(--color-border-soft)]">
           {meetings.map((m) => (
-            <li key={m.id} className="flex items-center gap-3 py-3">
-              <span
-                aria-hidden="true"
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#FCE7F3] text-[#9D174D]"
+            <li key={m.id}>
+              <button
+                type="button"
+                onClick={() => onOpenMeeting(m)}
+                className="-mx-2 flex w-[calc(100%+16px)] items-center gap-3 rounded-xl px-2 py-3 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
               >
-                <CalGlyph />
-              </span>
-              <div className="min-w-0 flex-1 text-right">
-                <p className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
-                  {m.title}
-                </p>
-                <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
-                  {formatMeetingTime(m.startsAt)}
-                  {m.linkedEntity && ` · ${m.linkedEntity}`}
-                </p>
-              </div>
+                <span
+                  aria-hidden="true"
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#FCE7F3] text-[#9D174D]"
+                >
+                  <CalGlyph />
+                </span>
+                <div className="min-w-0 flex-1 text-right">
+                  <p className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
+                    {m.title}
+                  </p>
+                  <p className="mt-0.5 text-[11.5px] text-[var(--color-fg-muted)]">
+                    {formatMeetingTime(m.startsAt)}
+                    {m.linkedEntity && ` · ${m.linkedEntity}`}
+                  </p>
+                </div>
+              </button>
             </li>
           ))}
         </ul>
@@ -679,7 +811,7 @@ function ActivePipelineWidget({
   items: DashboardActivePipelineItem[];
 }) {
   return (
-    <WidgetShell title="עסקאות פעילות" subtitle="הזדמנויות פתוחות לפי שווי">
+    <WidgetShell title="עסקאות פעילות" subtitle="פרויקטים פתוחים לפי שווי">
       {items.length === 0 ? (
         <EmptyState message="אין עסקאות פעילות כרגע." />
       ) : (
@@ -714,7 +846,7 @@ function ActivePipelineWidget({
           ))}
         </ul>
       )}
-      <FooterLink href="/dashboard/pipeline">לתהליכים ←</FooterLink>
+      <FooterLink href="/dashboard/pipeline">לפרויקטים ←</FooterLink>
     </WidgetShell>
   );
 }
@@ -1440,6 +1572,13 @@ function GearGlyph() {
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <circle cx="12" cy="12" r="3" />
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+function PlusGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
     </svg>
   );
 }

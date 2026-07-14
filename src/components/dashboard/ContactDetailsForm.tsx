@@ -238,7 +238,7 @@ export function MainContactDetailsForm({
         onCommit={(v) => onSave({ status: v as ContactStatus })}
       />
       <TextRow
-        label="תהליכים מקושרים"
+        label="פרויקטים מקושרים"
         value={contact.linkedProcesses}
         onCommit={(v) => onSave({ linkedProcesses: v })}
       />

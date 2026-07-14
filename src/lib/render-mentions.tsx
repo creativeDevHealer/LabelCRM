@@ -53,9 +53,14 @@ function mentionHref(option: MentionOption): string | null {
   // same — don't open a contacts drawer for what the user thinks of as a
   // teammate.
   if (option.kind === "חבר צוות") return null;
-  // הזדמנות = opportunity (PipelineItem). Legacy "תהליך" (process)
-  // mentions in saved bodies route here too so old data stays usable.
-  if (option.kind === "הזדמנות" || option.kind === "תהליך") {
+  // פרויקט = project (PipelineItem, current client terminology). The
+  // legacy kinds "הזדמנות" (opportunity) and "תהליך" (process) route
+  // here too so options built by older code paths stay usable.
+  if (
+    option.kind === "פרויקט" ||
+    option.kind === "הזדמנות" ||
+    option.kind === "תהליך"
+  ) {
     return `/dashboard/pipeline?openItem=${encodeURIComponent(option.id)}`;
   }
   if (option.kind === "משימה") {
@@ -111,7 +116,9 @@ function MentionPill({
   // navigates even after preventDefault() in onClick, but a button never
   // navigates on its own.
   const handler =
-    option.kind === "הזדמנות" || option.kind === "תהליך"
+    option.kind === "פרויקט" ||
+    option.kind === "הזדמנות" ||
+    option.kind === "תהליך"
       ? handlers?.onOpportunityClick ?? handlers?.onPipelineClick
       : option.kind === "משימה"
         ? handlers?.onTaskClick

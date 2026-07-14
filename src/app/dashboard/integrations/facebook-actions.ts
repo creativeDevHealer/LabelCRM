@@ -5,6 +5,7 @@ import {
   disconnectFacebook,
   getFacebookConfig,
   getLeadgenWebhookStatus,
+  listPageLeadForms,
   refreshFacebookTokenIfNeeded,
   registerLeadgenWebhook,
   subscribePageToLeadgen,
@@ -169,6 +170,72 @@ export async function disconnectFacebookAction(): Promise<{
   } catch (err) {
     return { error: err instanceof Error ? err.message : "unknown" };
   }
+}
+
+export type FacebookFormOption = {
+  id: string;
+  name: string;
+  status?: string;
+};
+
+/** List a page's lead forms (for the per-page form picker) plus the
+ *  page's currently saved selection. `selectedFormIds: null` means the
+ *  legacy default — sync ALL forms. RLS scopes the page lookup to the
+ *  caller's own rows, so the page token never leaves the server. */
+export async function listPageFormsAction(pageId: string): Promise<{
+  forms?: FacebookFormOption[];
+  selectedFormIds?: string[] | null;
+  error?: string;
+}> {
+  const gate = await billingReadGateError();
+  if (gate) return { error: gate };
+  const supabase = await createClient();
+  const { data: row } = await supabase
+    .from("facebook_pages")
+    .select("page_access_token, selected_form_ids")
+    .eq("page_id", pageId)
+    .maybeSingle();
+  if (!row?.page_access_token) {
+    return { error: "העמוד לא נמצא או שאין הרשאה" };
+  }
+  try {
+    const forms = await listPageLeadForms({
+      pageId,
+      pageAccessToken: row.page_access_token as string,
+    });
+    const selected = row.selected_form_ids as unknown;
+    return {
+      forms: forms.map((f) => ({ id: f.id, name: f.name, status: f.status })),
+      selectedFormIds: Array.isArray(selected)
+        ? selected.map((v) => String(v))
+        : null,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "unknown" };
+  }
+}
+
+/** Persist which of a page's lead forms should be synced into the CRM.
+ *  `formIds: null` = all forms (legacy behaviour); an array = only those
+ *  forms (an empty array means "none"). The webhook processor filters
+ *  incoming leads against this list. */
+export async function savePageFormSelectionAction(opts: {
+  pageId: string;
+  formIds: string[] | null;
+}): Promise<{ ok?: true; error?: string }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const supabase = await createClient();
+  const { error } = await supabase
+    .from("facebook_pages")
+    .update({
+      selected_form_ids: opts.formIds,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("page_id", opts.pageId);
+  if (error) return { error: error.message };
+  revalidatePath("/dashboard/integrations");
+  return { ok: true };
 }
 
 /** Toggle whether a page's lead form submissions are mirrored into

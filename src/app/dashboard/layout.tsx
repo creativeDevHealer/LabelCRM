@@ -8,6 +8,8 @@ import { getCurrentTeam, getMyTeamPermissions } from "@/lib/db/teams";
 import { PermissionsProvider } from "@/lib/permissions/PermissionsProvider";
 import { occupationLabel } from "@/lib/occupations";
 import { resolveBillingGate } from "@/lib/billing/access";
+import { getCurrentSubscription } from "@/lib/db/billing";
+import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 
 export default async function DashboardLayout({
   children,
@@ -32,6 +34,15 @@ export default async function DashboardLayout({
   // never gate. This prevents a config-less deploy from locking everyone out.
   const { enforced: enforceBilling, hasAccess, subscription } =
     await resolveBillingGate();
+
+  // Dev Corrections §16 — hide the sidebar upgrade upsell while the user is
+  // in trial or has an active paid subscription. resolveBillingGate() only
+  // resolves the subscription when enforcement is on, so fetch it directly.
+  const currentSubscription = await getCurrentSubscription();
+  const showUpgrade = !(
+    currentSubscription?.trialActive ||
+    subscriptionGrantsAccess(currentSubscription)
+  );
 
   // Name fallback chain: profiles.full_name (set during onboarding) →
   // OAuth metadata (Google etc. store the display name here) → email.
@@ -60,7 +71,7 @@ export default async function DashboardLayout({
       className="flex h-dvh overflow-hidden bg-[var(--color-bg-soft)]"
     >
       <PermissionsProvider value={permissions}>
-      <Sidebar userId={userId} />
+      <Sidebar userId={userId} showUpgrade={showUpgrade} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Header
           fullName={fullName}

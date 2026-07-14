@@ -38,6 +38,7 @@ import type {
   LinkedEntityType,
   CustomFieldValue,
 } from "@/lib/db/task-types";
+import { TASK_STATUSES } from "@/lib/db/task-types";
 import {
   createTaskAction,
   importTasksAction,
@@ -208,6 +209,7 @@ const DEFAULT_COLUMN_ORDER = COLUMNS.map((c) => c.key);
 
 const COLWIDTHS_STORAGE_KEY = "labelcrm-task-colwidths";
 const WRAP_STORAGE_KEY = "labelcrm-task-wrap";
+const VIEW_STORAGE_KEY = "labelcrm-task-view";
 const TOOLBAR_STORAGE_KEY = "labelcrm-task-toolbar-collapsed";
 const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-task-segments-collapsed";
 // Custom-column definitions are user-global (not per-segment), cached locally.
@@ -366,6 +368,13 @@ function dropConditionsByColumn(
 
 type OpenTool = SharedOpenTool;
 
+// Table ↔ kanban view toggle — mirrors PipelinesView's ViewMode.
+type ViewMode = "kanban" | "list";
+
+// Statuses whose value isn't in TASK_STATUSES (e.g. legacy imports) still
+// get a kanban column so no card disappears.
+const UNKNOWN_STATUS_STYLE = { bg: "#EAECF0", fg: "#475467", dot: "#98A2B3" };
+
 // Spreadsheet feel: start with enough empty rows to fill the viewport;
 // more are appended as the user scrolls toward the bottom (≈ infinite).
 const INITIAL_EMPTY_ROWS = 25;
@@ -427,6 +436,7 @@ export function TasksView({
   // Resizable / wrappable columns.
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
   const [wrapText, setWrapText] = React.useState(false);
+  const [view, setView] = React.useState<ViewMode>("list");
   const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
   const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
   const widthOf = (key: string) =>
@@ -436,6 +446,8 @@ export function TasksView({
     try {
       const w = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
       if (w) setColWidths(JSON.parse(w));
+      const v = localStorage.getItem(VIEW_STORAGE_KEY);
+      if (v === "list" || v === "kanban") setView(v);
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
       setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
@@ -530,6 +542,22 @@ export function TasksView({
 
   // Toolbar state.
   const [openTool, setOpenTool] = React.useState<OpenTool>(null);
+
+  const switchView = (next: ViewMode) => {
+    setView(next);
+    setOpenTool(null);
+    if (next === "kanban") {
+      // Selection mode is table-only.
+      setSelectionMode(false);
+      setSelected(new Set());
+    }
+    try {
+      localStorage.setItem(VIEW_STORAGE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  };
+
   const [hiddenCols, setHiddenCols] = React.useState<Set<string>>(new Set());
   const [sortKey, setSortKey] = React.useState<string | null>(null);
   const [sortDir, setSortDir] = React.useState<"asc" | "desc">("asc");
@@ -1193,6 +1221,35 @@ export function TasksView({
     });
   };
 
+  // Kanban drag & drop — same optimistic flow + server action as the
+  // table's status cell (`setContactStatus`), plus an undo toast.
+  const moveTaskToStatus = (id: string, status: ContactStatus) => {
+    if (!canEdit) return;
+    const before = contacts.find((c) => c.id === id)?.status;
+    if (before === undefined || before === status) return;
+    const apply = (s: ContactStatus) => {
+      setContacts((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, status: s } : c)),
+      );
+      setOpenContact((cur) =>
+        cur && cur.id === id ? { ...cur, status: s } : cur,
+      );
+    };
+    apply(status);
+    void setTasksStatusAction([id], status).then((res) => {
+      if (res.error) {
+        apply(before);
+        setErrorToast(res.error);
+        return;
+      }
+      undoRef.current = () => {
+        apply(before);
+        void setTasksStatusAction([id], before);
+      };
+      showToast("המשימה הועברה", true);
+    });
+  };
+
   const taskValueOf = (c: Contact, key: string): string => {
     if (key === "dueDate") return fmtDate(c.dueDate);
     if (key === "reminderAt") return fmtDateTime(c.reminderAt);
@@ -1372,7 +1429,7 @@ export function TasksView({
         }
       >
         <div className="flex items-center gap-5">
-          {canEdit && (
+          {canEdit && view === "list" && (
           <button
             type="button"
             onClick={() => {
@@ -1463,7 +1520,9 @@ export function TasksView({
             />
           </ToolbarPopover>
 
-          {/* Group */}
+          {/* Group + hide-columns are table-only — in kanban the columns
+              ARE the statuses (same pattern as PipelinesView). */}
+          {view === "list" && (
           <ToolbarPopover
             id="group"
             openTool={openTool}
@@ -1489,8 +1548,9 @@ export function TasksView({
               onClose={() => setOpenTool(null)}
             />
           </ToolbarPopover>
+          )}
 
-          {/* Hide columns */}
+          {view === "list" && (
           <ToolbarPopover
             id="columns"
             openTool={openTool}
@@ -1572,9 +1632,45 @@ export function TasksView({
               </div>
             </DndContext>
           </ToolbarPopover>
+          )}
+          </div>
+
+          {/* Kanban / list toggle pill — same control as PipelinesView. */}
+          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
+            <button
+              type="button"
+              onClick={() => switchView("kanban")}
+              aria-pressed={view === "kanban"}
+              aria-label="תצוגת כרטיסיה"
+              title="תצוגת כרטיסיה"
+              className={[
+                "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                view === "kanban"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <KanbanGlyph />
+            </button>
+            <button
+              type="button"
+              onClick={() => switchView("list")}
+              aria-pressed={view === "list"}
+              aria-label="תצוגת רשימה"
+              title="תצוגת רשימה"
+              className={[
+                "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                view === "list"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <ListGlyph />
+            </button>
           </div>
         </div>
         <div className="flex items-center gap-1">
+        {view === "list" && (
         <button
           type="button"
           onClick={toggleWrap}
@@ -1604,6 +1700,7 @@ export function TasksView({
             <path d="m13 15-2.5 3 2.5 3" />
           </svg>
         </button>
+        )}
         {(canEdit || canExport) && (
           <button
             type="button"
@@ -1632,7 +1729,16 @@ export function TasksView({
         }
       />
 
-      {/* Table */}
+      {/* Body — kanban or table. Both consume the same `filtered` rows so
+          the tabs / search / filter toolbar applies to either view. */}
+      {view === "kanban" ? (
+        <TaskKanbanBoard
+          tasks={filtered}
+          canEdit={canEdit}
+          onOpen={(t) => setOpenContact(t)}
+          onMove={moveTaskToStatus}
+        />
+      ) : (
       <div
         ref={scrollRef}
         onScroll={handleScroll}
@@ -1885,6 +1991,7 @@ export function TasksView({
           </tbody>
         </table>
       </div>
+      )}
 
       {/* Bottom segmentation tab strip */}
       <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
@@ -5256,7 +5363,240 @@ function PriorityCell({
   );
 }
 
+/* -------------------------------------------------------------------------
+ * Kanban view — status columns built from TASK_STATUSES (plus an extra
+ * column per unknown status so no card disappears). Cards drag between
+ * columns via the same native-DnD pattern as PipelinesView's KanbanBoard.
+ * ----------------------------------------------------------------------- */
+
+function TaskKanbanBoard({
+  tasks,
+  canEdit,
+  onOpen,
+  onMove,
+}: {
+  tasks: Task[];
+  canEdit: boolean;
+  onOpen: (task: Task) => void;
+  onMove: (id: string, status: ContactStatus) => void;
+}) {
+  const columns = React.useMemo(() => {
+    const keys: string[] = [...TASK_STATUSES];
+    for (const t of tasks) {
+      const s = String(t.status);
+      if (!keys.includes(s)) keys.push(s);
+    }
+    return keys;
+  }, [tasks]);
+
+  const byStatus = React.useMemo(() => {
+    const map = new Map<string, Task[]>();
+    for (const k of columns) map.set(k, []);
+    for (const t of tasks) map.get(String(t.status))?.push(t);
+    return map;
+  }, [columns, tasks]);
+
+  return (
+    <div className="scrollbar-modern flex-1 overflow-x-auto overflow-y-hidden border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40">
+      <div className="flex h-full gap-4 px-8 py-6">
+        {columns.map((status) => (
+          <TaskKanbanColumn
+            key={status}
+            status={status}
+            tasks={byStatus.get(status) ?? []}
+            canEdit={canEdit}
+            onOpen={onOpen}
+            onDrop={(id) => onMove(id, status as ContactStatus)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TaskKanbanColumn({
+  status,
+  tasks,
+  canEdit,
+  onOpen,
+  onDrop,
+}: {
+  status: string;
+  tasks: Task[];
+  canEdit: boolean;
+  onOpen: (task: Task) => void;
+  onDrop: (id: string) => void;
+}) {
+  const [over, setOver] = React.useState(false);
+  const cfg = STATUS_CONFIG[status as ContactStatus] ?? UNKNOWN_STATUS_STYLE;
+
+  return (
+    <div
+      onDragOver={(e) => {
+        if (!canEdit) return;
+        e.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        if (!canEdit) return;
+        e.preventDefault();
+        setOver(false);
+        const id = e.dataTransfer.getData("text/task-card");
+        if (id) onDrop(id);
+      }}
+      className={[
+        "flex w-[280px] shrink-0 flex-col gap-3 rounded-2xl bg-white p-3 ring-1 transition-shadow",
+        over
+          ? "ring-2 ring-[var(--color-primary)]"
+          : "ring-[var(--color-border-soft)]",
+      ].join(" ")}
+    >
+      <div className="flex items-center gap-2 px-1">
+        <span
+          className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+          style={{ backgroundColor: cfg.bg, color: cfg.fg }}
+        >
+          <span
+            aria-hidden="true"
+            className="h-1.5 w-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: cfg.dot }}
+          />
+          {status}
+        </span>
+        <span className="grid h-7 min-w-7 place-items-center rounded-full bg-[var(--color-bg-soft)] px-2 text-[12px] font-bold text-[var(--color-fg-muted)]">
+          {tasks.length}
+        </span>
+      </div>
+
+      <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1 pb-1">
+        {tasks.map((t) => (
+          <TaskKanbanCard
+            key={t.id}
+            task={t}
+            canEdit={canEdit}
+            onOpen={() => onOpen(t)}
+          />
+        ))}
+        {tasks.length === 0 && (
+          <p className="rounded-xl border border-dashed border-[var(--color-border)] py-6 text-center text-[12px] text-[var(--color-fg-subtle)]">
+            אין משימות
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function TaskKanbanCard({
+  task,
+  canEdit,
+  onOpen,
+}: {
+  task: Task;
+  canEdit: boolean;
+  onOpen: () => void;
+}) {
+  // Suppress the click that follows a drop so the drawer doesn't open
+  // after dragging — same trick as PipelinesView's KanbanCard.
+  const draggedRef = React.useRef(false);
+  const overdue = isOverdue(task);
+  const pc = PRIORITY_CONFIG[task.priority] ?? UNKNOWN_STATUS_STYLE;
+
+  return (
+    <article
+      draggable={canEdit}
+      onDragStart={(e) => {
+        draggedRef.current = true;
+        e.dataTransfer.setData("text/task-card", task.id);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={() => {
+        window.setTimeout(() => {
+          draggedRef.current = false;
+        }, 0);
+      }}
+      onClick={() => {
+        if (draggedRef.current) return;
+        onOpen();
+      }}
+      className={[
+        "rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 text-right shadow-[0_1px_2px_rgba(15,17,21,0.04)] transition-shadow hover:shadow-[0_4px_12px_rgba(15,17,21,0.08)]",
+        canEdit ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+      ].join(" ")}
+    >
+      <h4 className="line-clamp-2 text-[14px] font-bold text-[var(--color-fg)]">
+        {task.title || "—"}
+      </h4>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <span
+          className="inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
+          style={{ backgroundColor: pc.bg, color: pc.fg }}
+        >
+          {task.priority}
+        </span>
+        {task.dueDate && (
+          <span
+            dir="ltr"
+            className={[
+              "text-[11px]",
+              overdue
+                ? "font-semibold text-[#FF2056]"
+                : "font-medium text-[var(--color-fg-muted)]",
+            ].join(" ")}
+          >
+            {fmtDateWithTime(task.dueDate)}
+          </span>
+        )}
+      </div>
+      {task.assignee && (
+        <p className="mt-2 truncate text-[12px] text-[var(--color-fg-muted)]">
+          {task.assignee}
+        </p>
+      )}
+    </article>
+  );
+}
+
 /* ---------- Inline glyphs ---------- */
+
+function KanbanGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="6" height="16" rx="1.5" />
+      <rect x="11" y="4" width="6" height="10" rx="1.5" />
+      <rect x="19" y="4" width="2" height="6" rx="0.5" />
+    </svg>
+  );
+}
+
+function ListGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 6h16M4 12h16M4 18h16" />
+    </svg>
+  );
+}
 
 function PlusGlyph({ small = false }: { small?: boolean }) {
   const s = small ? 14 : 16;

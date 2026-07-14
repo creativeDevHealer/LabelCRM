@@ -78,7 +78,7 @@ export function NewPipelineItemDialog({
 
   const submit = async () => {
     if (!title.trim()) {
-      setError("יש להזין שם הזדמנות");
+      setError("יש להזין שם פרויקט");
       return;
     }
     setSubmitting(true);
@@ -119,7 +119,7 @@ export function NewPipelineItemDialog({
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
-            הזדמנות חדשה
+            פרויקט חדש
           </h2>
           <button
             type="button"
@@ -132,7 +132,7 @@ export function NewPipelineItemDialog({
         </div>
 
         <div className="grid max-h-[calc(100vh-200px)] grid-cols-1 gap-4 overflow-y-auto px-6 py-6 md:grid-cols-2">
-          <Field label="שם ההזדמנות" full>
+          <Field label="שם הפרויקט" full>
             <input
               autoFocus
               value={title}
@@ -326,7 +326,7 @@ export function NewPipelineItemDialog({
             className="relative h-11 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
           >
             <span className={submitting ? "invisible" : ""}>
-              יצירת הזדמנות
+              יצירת פרויקט
             </span>
             {submitting && (
               <span

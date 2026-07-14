@@ -150,7 +150,7 @@ export async function createPipelineItemAction(
     // Spec 14 — notify the assignee of a brand-new item if they're a
     // mapped team member (silent no-op for free-text assignees).
     if (res.data?.assignee) {
-      await notifyAssignee(res.data, "הוקצתה לך הזדמנות חדשה");
+      await notifyAssignee(res.data, "הוקצה לך פרויקט חדש");
     }
     touch();
   }
@@ -207,11 +207,11 @@ export async function updatePipelineItemAction(
     // also fire the new-owner notification.
     if (res.data) {
       if (patch.assignee !== undefined) {
-        await notifyAssignee(res.data, "הוקצתה לך הזדמנות חדשה");
+        await notifyAssignee(res.data, "הוקצה לך פרויקט חדש");
       } else if (patch.stageKey !== undefined && res.data.assignee) {
         await notifyAssignee(
           res.data,
-          `סטטוס ההזדמנות עודכן: ${res.data.stageKey}`,
+          `סטטוס הפרויקט עודכן: ${res.data.stageKey}`,
         );
       }
     }

@@ -50,8 +50,11 @@ const PRIMARY_GROUP: NavItem[] = [
 ];
 
 const SECONDARY_GROUP: NavItem[] = [
-  { label: "תהליכים", href: "/dashboard/pipeline", icon: `${ICON_BASE}/chart.svg` },
+  { label: "פרויקטים", href: "/dashboard/pipeline", icon: `${ICON_BASE}/chart.svg` },
   { label: "יומן פגישות", href: "/dashboard/calendar", icon: `${ICON_BASE}/calendar.svg` },
+  // Dev Corrections §8/§9 — WhatsApp/Email broadcasts. Rendered via
+  // MaskedIcon, so the paper-plane "send" asset recolors like the rest.
+  { label: "תפוצות", href: "/dashboard/broadcast", icon: "/assets/send.svg" },
   { label: "ניהול משתמשים", href: "/dashboard/users", icon: `${ICON_BASE}/user-setting.svg` },
   // Spec 8 / 10.1 — WhatsApp module is HIDDEN from the sidebar until
   // a backend path is picked (Baileys vs Trengo vs popup). The
@@ -77,7 +80,14 @@ const FOOTER_GROUP: NavItem[] = [
   { label: "הגדרות מערכת", href: "/dashboard/settings", icon: `${ICON_BASE}/setting.svg` },
 ];
 
-export function Sidebar({ userId }: { userId: string }) {
+export function Sidebar({
+  userId,
+  showUpgrade = false,
+}: {
+  userId: string;
+  /** Dev Corrections §16 — upsell only when there's no trial/active plan. */
+  showUpgrade?: boolean;
+}) {
   const pathname = usePathname();
   const perms = usePermissions();
   const [collapsed, setCollapsed] = React.useState(false);
@@ -89,8 +99,11 @@ export function Sidebar({ userId }: { userId: string }) {
     ...PRIMARY_GROUP,
     ...SECONDARY_GROUP,
   ]);
+  // The projects page is hidden by default to simplify first-run navigation
+  // (Dev Corrections §1). Saved preferences override this — a user can
+  // re-show it from the sidebar's edit mode like any other item.
   const [hiddenItems, setHiddenItems] = React.useState<Set<string>>(
-    () => new Set(),
+    () => new Set(["/dashboard/pipeline"]),
   );
   // ID of the row currently being dragged — drives the DragOverlay render.
   const [draggingHref, setDraggingHref] = React.useState<string | null>(null);
@@ -378,9 +391,11 @@ export function Sidebar({ userId }: { userId: string }) {
           ))}
         </div>
 
-        <div className={collapsed ? "mt-4 px-2" : "mt-4 px-3"}>
-          {collapsed ? <UpgradePill /> : <UpgradeCard />}
-        </div>
+        {showUpgrade && (
+          <div className={collapsed ? "mt-4 px-2" : "mt-4 px-3"}>
+            {collapsed ? <UpgradePill /> : <UpgradeCard />}
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -50,7 +50,9 @@ export async function processLeadgenChange(opts: {
   // 1. Find every workspace that owns this page.
   const { data: pageRows, error: pageErr } = await admin
     .from("facebook_pages")
-    .select("workspace_user_id, team_id, page_access_token, page_name")
+    .select(
+      "workspace_user_id, team_id, page_access_token, page_name, selected_form_ids",
+    )
     .eq("page_id", opts.pageId)
     .eq("is_subscribed", true);
   if (pageErr || !pageRows || pageRows.length === 0) {
@@ -58,6 +60,20 @@ export async function processLeadgenChange(opts: {
   }
 
   for (const page of pageRows) {
+    // Form filter — `selected_form_ids` null means "sync ALL forms"
+    // (legacy default); an array means only those forms. Skipped leads
+    // are recorded nowhere: we bail before any facebook_leads write.
+    const selectedFormIds = Array.isArray(page.selected_form_ids)
+      ? (page.selected_form_ids as unknown[]).map((v) => String(v))
+      : null;
+    if (
+      selectedFormIds &&
+      opts.formId &&
+      !selectedFormIds.includes(opts.formId)
+    ) {
+      continue;
+    }
+
     // Leads target the team selected when the page was connected. Pages
     // connected before team targeting existed have team_id = null — the
     // DB fill_team_id trigger falls back to the owner's personal team.
@@ -70,8 +86,34 @@ export async function processLeadgenChange(opts: {
       leadgenId: opts.leadgenId,
       formId: opts.formId,
       adId: opts.adId,
+      selectedFormIds,
     });
   }
+}
+
+/**
+ * Resolve the status string a NEW Facebook-lead contact should get,
+ * from the team's configurable `contact_statuses` (§10 "New Lead
+ * Synchronization"): prefer a status literally named 'ליד חדש', else
+ * the one tagged system_type='start', else the seeded 'חדש'. Legacy
+ * pages with no team fall back to the hardcoded 'ליד חדש' string.
+ */
+async function resolveNewLeadStatus(
+  admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
+  teamId: string | null,
+): Promise<string> {
+  if (!teamId) return "ליד חדש";
+  const { data } = await admin
+    .from("contact_statuses")
+    .select("name, system_type")
+    .eq("team_id", teamId);
+  const rows = (data ?? []) as { name: string; system_type: string }[];
+  if (rows.length === 0) return "ליד חדש";
+  const named = rows.find((s) => s.name === "ליד חדש");
+  if (named) return named.name;
+  const start = rows.find((s) => s.system_type === "start");
+  if (start) return start.name;
+  return "חדש";
 }
 
 async function processForWorkspace(
@@ -85,6 +127,8 @@ async function processForWorkspace(
     leadgenId: string;
     formId?: string;
     adId?: string;
+    /** Non-null = only these form ids sync (null = all forms). */
+    selectedFormIds: string[] | null;
   },
 ): Promise<void> {
   // 2a. Idempotency check — insert with ON CONFLICT DO NOTHING via
@@ -123,6 +167,18 @@ async function processForWorkspace(
         },
         { onConflict: "workspace_user_id,leadgen_id" },
       );
+    return;
+  }
+
+  // Form filter, second pass — webhook payloads occasionally omit the
+  // form id, so re-check against the authoritative id on the fetched
+  // lead. Bail BEFORE any facebook_leads write: skipped leads must
+  // leave no trace (not even an idempotency row).
+  if (
+    opts.selectedFormIds &&
+    lead.form_id &&
+    !opts.selectedFormIds.includes(lead.form_id)
+  ) {
     return;
   }
 
@@ -183,8 +239,11 @@ async function processForWorkspace(
     }
   }
 
-  // 2e. Create new contact if none found.
+  // 2e. Create new contact if none found. The status comes from the
+  // team's configurable contact_statuses ('ליד חדש' → 'start' → 'חדש')
+  // so new FB leads land in whatever "new lead" column the team set up.
   if (!contactId) {
+    const newLeadStatus = await resolveNewLeadStatus(admin, opts.teamId);
     const { data: newContact, error: contactErr } = await admin
       .from("contacts")
       .insert({
@@ -198,7 +257,7 @@ async function processForWorkspace(
         type: "ליד",
         email,
         phone,
-        status: "פעיל",
+        status: newLeadStatus,
         linked_processes: "",
         custom_fields: { city },
       })

@@ -737,49 +737,241 @@ function FacebookPagesSection() {
           {status.pages.map((p) => (
             <li
               key={p.pageId}
-              className="flex items-center justify-between gap-3 rounded-xl bg-white p-3 ring-1 ring-[var(--color-border-soft)]"
+              className="rounded-xl bg-white p-3 ring-1 ring-[var(--color-border-soft)]"
             >
-              <button
-                type="button"
-                role="switch"
-                aria-checked={p.isSubscribed}
-                disabled={busy === p.pageId}
-                onClick={() => void toggle(p.pageId, !p.isSubscribed)}
-                className={[
-                  "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
-                  p.isSubscribed
-                    ? "bg-[#12B76A]"
-                    : "bg-[var(--color-border)]",
-                ].join(" ")}
-              >
-                <span
-                  aria-hidden="true"
+              <div className="flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={p.isSubscribed}
+                  disabled={busy === p.pageId}
+                  onClick={() => void toggle(p.pageId, !p.isSubscribed)}
                   className={[
-                    "inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform",
-                    p.isSubscribed ? "translate-x-0.5" : "translate-x-[22px]",
+                    "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50",
+                    p.isSubscribed
+                      ? "bg-[#12B76A]"
+                      : "bg-[var(--color-border)]",
                   ].join(" ")}
-                />
-              </button>
-              <div className="min-w-0 flex-1 text-right">
-                <p className="truncate text-[13px] font-semibold text-[var(--color-fg)]">
-                  {p.pageName}
-                </p>
-                {p.lastError && (
-                  <p className="mt-0.5 truncate text-[11px] text-[#FF2056]">
-                    שגיאה אחרונה: {p.lastError}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={[
+                      "inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform",
+                      p.isSubscribed ? "translate-x-0.5" : "translate-x-[22px]",
+                    ].join(" ")}
+                  />
+                </button>
+                <div className="min-w-0 flex-1 text-right">
+                  <p className="truncate text-[13px] font-semibold text-[var(--color-fg)]">
+                    {p.pageName}
                   </p>
-                )}
-                {!p.lastError && (
-                  <p className="mt-0.5 text-[11px] text-[var(--color-fg-muted)]">
-                    {p.isSubscribed
-                      ? "פעיל — לידים נקלטים אוטומטית"
-                      : "לא פעיל"}
-                  </p>
-                )}
+                  {p.lastError && (
+                    <p className="mt-0.5 truncate text-[11px] text-[#FF2056]">
+                      שגיאה אחרונה: {p.lastError}
+                    </p>
+                  )}
+                  {!p.lastError && (
+                    <p className="mt-0.5 text-[11px] text-[var(--color-fg-muted)]">
+                      {p.isSubscribed
+                        ? "פעיל — לידים נקלטים אוטומטית"
+                        : "לא פעיל"}
+                    </p>
+                  )}
+                </div>
               </div>
+              {p.isSubscribed && <FacebookFormPicker pageId={p.pageId} />}
             </li>
           ))}
         </ul>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------- Facebook form picker ----------------------
+ * Per-SUBSCRIBED-page expander that lets the user choose WHICH lead
+ * forms sync into the CRM (§10 "Lead Forms"). Semantics mirror the
+ * `facebook_pages.selected_form_ids` column:
+ *   null  → ALL forms sync (legacy default, master checkbox checked)
+ *   array → only the listed form ids sync (empty array = none)
+ * Forms are lazy-loaded from Graph only when the expander first opens.
+ * -------------------------------------------------------------- */
+
+function FacebookFormPicker({ pageId }: { pageId: string }) {
+  const [open, setOpen] = React.useState(false);
+  const [loading, setLoading] = React.useState(false);
+  const [loaded, setLoaded] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [forms, setForms] = React.useState<
+    Array<{ id: string; name: string; status?: string }>
+  >([]);
+  // null = "all forms" (matches the DB semantics 1:1).
+  const [selected, setSelected] = React.useState<string[] | null>(null);
+  const [saving, setSaving] = React.useState(false);
+  const [dirty, setDirty] = React.useState(false);
+  const [saved, setSaved] = React.useState(false);
+
+  const load = React.useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    const res = await mod.listPageFormsAction(pageId);
+    if (res.error || !res.forms) {
+      setError(res.error ?? "טעינת הטפסים נכשלה");
+    } else {
+      setForms(res.forms);
+      setSelected(res.selectedFormIds ?? null);
+      setLoaded(true);
+    }
+    setLoading(false);
+  }, [pageId]);
+
+  const toggleOpen = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && !loaded && !loading) void load();
+  };
+
+  const allChecked = selected === null;
+  const isChecked = (id: string) =>
+    selected === null || selected.includes(id);
+
+  const markDirty = () => {
+    setDirty(true);
+    setSaved(false);
+  };
+
+  const toggleAll = () => {
+    markDirty();
+    // Unchecking the master keeps every form individually checked so the
+    // user can then uncheck specific ones (instead of starting from zero).
+    setSelected(allChecked ? forms.map((f) => f.id) : null);
+  };
+
+  const toggleOne = (id: string) => {
+    markDirty();
+    setSelected((prev) => {
+      const base = prev === null ? forms.map((f) => f.id) : prev;
+      return base.includes(id)
+        ? base.filter((x) => x !== id)
+        : [...base, id];
+    });
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError(null);
+    const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    const res = await mod.savePageFormSelectionAction({
+      pageId,
+      formIds: selected,
+    });
+    if (res.error) {
+      setError(res.error);
+    } else {
+      setDirty(false);
+      setSaved(true);
+    }
+    setSaving(false);
+  };
+
+  return (
+    <div className="mt-2 border-t border-[var(--color-border-soft)] pt-2">
+      <button
+        type="button"
+        onClick={toggleOpen}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+      >
+        <span
+          aria-hidden="true"
+          className={[
+            "inline-block text-[9px] transition-transform",
+            open ? "rotate-90" : "",
+          ].join(" ")}
+        >
+          ◀
+        </span>
+        בחירת טפסים
+      </button>
+
+      {open && (
+        <div className="mt-2">
+          {loading && (
+            <p className="text-[11.5px] text-[var(--color-fg-muted)]">
+              טוען טפסים...
+            </p>
+          )}
+
+          {error && (
+            <p className="text-[11.5px] font-medium text-[#FF2056]">
+              {error}
+            </p>
+          )}
+
+          {!loading && loaded && forms.length === 0 && (
+            <p className="text-[11.5px] text-[var(--color-fg-muted)]">
+              לא נמצאו טפסי לידים לעמוד זה.
+            </p>
+          )}
+
+          {!loading && loaded && forms.length > 0 && (
+            <>
+              <label className="flex cursor-pointer items-center justify-end gap-2 rounded-lg px-1 py-1 text-[12px] font-semibold text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]">
+                <span>כל הטפסים</span>
+                <input
+                  type="checkbox"
+                  checked={allChecked}
+                  onChange={toggleAll}
+                  className="h-3.5 w-3.5 accent-[var(--color-primary)]"
+                />
+              </label>
+              <ul className="mt-0.5 max-h-40 space-y-0.5 overflow-y-auto">
+                {forms.map((f) => (
+                  <li key={f.id}>
+                    <label className="flex cursor-pointer items-center justify-end gap-2 rounded-lg px-1 py-1 text-[12px] text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]">
+                      <span className="min-w-0 flex-1 truncate text-right">
+                        {f.name}
+                        {f.status && f.status !== "ACTIVE" && (
+                          <span className="ms-1.5 text-[10.5px] text-[var(--color-fg-subtle)]">
+                            ({f.status})
+                          </span>
+                        )}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={isChecked(f.id)}
+                        onChange={() => toggleOne(f.id)}
+                        className="h-3.5 w-3.5 shrink-0 accent-[var(--color-primary)]"
+                      />
+                    </label>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-2 flex items-center justify-between gap-2">
+                {saved && !dirty ? (
+                  <span className="text-[11.5px] font-medium text-[var(--color-primary-strong)]">
+                    הבחירה נשמרה
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-[var(--color-fg-muted)]">
+                    {allChecked
+                      ? "כל הטפסים ייקלטו"
+                      : `${selected?.length ?? 0} טפסים נבחרו`}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void save()}
+                  disabled={saving || !dirty}
+                  className="rounded-lg bg-[var(--color-fg)] px-3 py-1 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {saving ? "שומר..." : "שמור בחירה"}
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       )}
     </div>
   );

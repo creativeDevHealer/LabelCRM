@@ -131,7 +131,7 @@ export function PipelineConfigDialog({
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
-            הגדרות תהליך
+            הגדרות פרויקט
           </h2>
           <div className="flex items-center gap-2">
             <button
@@ -320,7 +320,7 @@ function GeneralSection({
     <div className="space-y-4">
       <label className="block">
         <span className="mb-1.5 block text-[13px] font-medium text-[var(--color-fg)]">
-          שם התהליך
+          שם הפרויקט
         </span>
         <input
           value={name}
@@ -336,7 +336,7 @@ function GeneralSection({
           value={description}
           onChange={(e) => onDescription(e.target.value)}
           rows={4}
-          placeholder="תיאור קצר של התהליך, מטרות, ולמי הוא מיועד…"
+          placeholder="תיאור קצר של הפרויקט, מטרות, ולמי הוא מיועד…"
           className="w-full resize-y rounded-xl border border-[var(--color-border)] bg-white px-4 py-3 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
         />
       </label>
@@ -757,7 +757,7 @@ function DeletePipelineConfirmDialog({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="מחיקת תהליך"
+      aria-label="מחיקת פרויקט"
       onClick={(e) => {
         if (e.target === e.currentTarget) onCancel();
       }}
@@ -780,7 +780,7 @@ function DeletePipelineConfirmDialog({
           <div className="flex flex-1 items-center justify-end gap-3 text-right">
             <div>
               <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
-                מחיקת תהליך
+                מחיקת פרויקט
               </h2>
               <p className="text-[13px] text-[var(--color-fg-muted)]">
                 {pipelineName}
@@ -801,7 +801,7 @@ function DeletePipelineConfirmDialog({
             <ul className="space-y-1 text-right">
               <li>• כל הנתונים יימחקו</li>
               <li>• לא ניתן יהיה לשחזר</li>
-              <li>• התהליך לא יופיע יותר ברשימה</li>
+              <li>• הפרויקט לא יופיע יותר ברשימה</li>
             </ul>
           </div>
 
