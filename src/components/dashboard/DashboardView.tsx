@@ -273,9 +273,9 @@ export function DashboardView({
         {/* Greeting row + controls */}
         <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
           <div className="text-right">
-            <h1 className="flex items-center justify-end gap-2 text-[32px] font-bold tracking-tight text-[var(--color-fg)]">
-              <span>{greetingPrefix}, {greetingName}</span>
+            <h1 className="flex items-center justify-start gap-2 text-[32px] font-bold tracking-tight text-[var(--color-fg)]">
               <span aria-hidden="true">👋</span>
+              <span>{greetingPrefix}, {greetingName}</span>
             </h1>
             <p className="mt-2 text-[14px] text-[var(--color-fg-muted)]">
               {dateLabel} · הנה מה שקורה בעסק שלך היום.
