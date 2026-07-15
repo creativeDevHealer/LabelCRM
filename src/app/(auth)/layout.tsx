@@ -8,7 +8,7 @@ export default function AuthLayout({
     <div className="min-h-screen flex">
       {/* Form panel — RTL start (right side of the page).
           Width is ~45% of the viewport to match the design's panel ratio. */}
-      <main className="relative z-10 flex w-full shrink-0 flex-col px-14 py-10 lg:w-[45%] lg:min-w-[560px] lg:px-20">
+      <main className="relative z-10 flex w-full shrink-0 flex-col px-5 py-10 sm:px-14 lg:w-[45%] lg:min-w-[560px] lg:px-20">
         <header className="flex items-center justify-start">
           <a href="/login" aria-label="Label">
             <img src="/assets/logo.svg" alt="Label" width={100} height={35} />

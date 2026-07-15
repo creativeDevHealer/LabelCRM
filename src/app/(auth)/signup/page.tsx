@@ -43,7 +43,7 @@ export default function SignupPage() {
 
   return (
     <div className="flex flex-col gap-7">
-      <h1 className="text-[44px] font-bold leading-[1.15] tracking-tight text-[var(--color-fg)]">
+      <h1 className="text-[32px] font-bold leading-[1.15] sm:text-[44px] tracking-tight text-[var(--color-fg)]">
         <span className="font-light">ברוכים השבים,</span>
         <br />
         צרו חשבון חדש

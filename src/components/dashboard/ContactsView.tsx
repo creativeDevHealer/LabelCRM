@@ -1452,7 +1452,7 @@ export function ContactsView({
   return (
     <div className="flex h-full flex-col">
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-6 pt-8 sm:gap-4 sm:px-8">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
             אנשי קשר
@@ -1476,8 +1476,11 @@ export function ContactsView({
       <div className="border-t border-[var(--color-border-soft)]" />
 
       {/* Tabs + search */}
-      <div className="flex items-center justify-between gap-4 px-8 py-4">
-        <div className="flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
+        <div
+          className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-[var(--color-bg-soft)] p-1"
+          style={{ scrollbarWidth: "none" }}
+        >
           {TABS.map((tab) => {
             const active = tab === activeTab;
             return (
@@ -1498,7 +1501,7 @@ export function ContactsView({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Table / kanban toggle pill — lives in the tabs row (Lee §4) so
               switching views never requires expanding the toolbar. Same
               control PipelinesView/TasksView render. */}
@@ -1587,7 +1590,7 @@ export function ContactsView({
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
-          <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+          <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px]">
             <SearchIcon
               size={16}
               className="shrink-0 text-[var(--color-fg-muted)]"
@@ -1609,10 +1612,10 @@ export function ContactsView({
         className={
           toolbarCollapsed
             ? "hidden"
-            : "flex items-center justify-between gap-4 px-8 py-4"
+            : "flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8"
         }
       >
-        <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center gap-5 gap-y-2">
           {/* Selection mode is a grid affordance — hidden in kanban like
               Tasks/Pipelines so the toolbars read identically. */}
           {canEdit && view === "table" && (
@@ -1638,7 +1641,7 @@ export function ContactsView({
             <span>מצב בחירה</span>
           </button>
           )}
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5 gap-y-2">
           {/* Filter */}
           <ToolbarPopover
             id="filter"
@@ -2138,7 +2141,10 @@ export function ContactsView({
       )}
 
       {/* Bottom segmentation tab strip */}
-      <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
+      <div
+        className="flex items-stretch overflow-x-auto border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]"
+        style={{ scrollbarWidth: "none" }}
+      >
         {/* Collapse/expand the entire segments row. */}
         <button
           type="button"
@@ -2182,7 +2188,7 @@ export function ContactsView({
                     setSegMenu({ x: e.clientX, y: e.clientY, index: i });
                   }}
                   className={[
-                    "flex cursor-pointer items-center gap-2 border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
+                    "flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
                     active
                       ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
                       : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
@@ -2221,7 +2227,7 @@ export function ContactsView({
               type="button"
               onClick={addSegment}
               aria-label="הוסף פילוח"
-              className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+              className="grid w-14 shrink-0 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
             >
               <PlusGlyph />
             </button>
@@ -2601,7 +2607,7 @@ function ContactsKanbanBoard({
       onDragEnd={handleDragEnd}
     >
       <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
-        <div className="flex h-full gap-4 px-8 py-6">
+        <div className="flex h-full gap-4 px-4 py-6 sm:px-8">
           {columns.map((status) => (
             <ContactsKanbanColumn
               key={status}

@@ -1339,7 +1339,7 @@ export function TasksView({
   return (
     <div className="flex h-full flex-col">
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-6 pt-8 sm:gap-4 sm:px-8">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
             ניהול משימות
@@ -1363,8 +1363,11 @@ export function TasksView({
       <div className="border-t border-[var(--color-border-soft)]" />
 
       {/* Tabs + search */}
-      <div className="flex items-center justify-between gap-4 px-8 py-4">
-        <div className="flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
+        <div
+          className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-[var(--color-bg-soft)] p-1"
+          style={{ scrollbarWidth: "none" }}
+        >
           {TABS.map((tab) => {
             const active = tab === activeTab;
             return (
@@ -1373,7 +1376,7 @@ export function TasksView({
                 type="button"
                 onClick={() => setActiveTab(tab)}
                 className={[
-                  "h-9 rounded-lg px-4 text-[14px] font-medium transition-colors",
+                  "h-9 shrink-0 whitespace-nowrap rounded-lg px-4 text-[14px] font-medium transition-colors",
                   active
                     ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
                     : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
@@ -1385,7 +1388,7 @@ export function TasksView({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Kanban / list toggle pill — lives up here next to the search
               (same position as the Contacts page) so switching views does
               not require expanding the collapsible toolbar. */}
@@ -1447,7 +1450,7 @@ export function TasksView({
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
-          <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+          <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px]">
             <SearchIcon
               size={16}
               className="shrink-0 text-[var(--color-fg-muted)]"
@@ -1469,10 +1472,10 @@ export function TasksView({
         className={
           toolbarCollapsed
             ? "hidden"
-            : "flex items-center justify-between gap-4 px-8 py-4"
+            : "flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8"
         }
       >
-        <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center gap-5 gap-y-2">
           {canEdit && view === "list" && (
           <button
             type="button"
@@ -1496,7 +1499,7 @@ export function TasksView({
             <span>מצב בחירה</span>
           </button>
           )}
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-5 gap-y-2">
           {/* Filter */}
           <ToolbarPopover
             id="filter"
@@ -2006,7 +2009,10 @@ export function TasksView({
       )}
 
       {/* Bottom segmentation tab strip */}
-      <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
+      <div
+        className="flex items-stretch overflow-x-auto border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]"
+        style={{ scrollbarWidth: "none" }}
+      >
         {/* Collapse/expand the entire segments row. */}
         <button
           type="button"
@@ -2050,7 +2056,7 @@ export function TasksView({
                     setSegMenu({ x: e.clientX, y: e.clientY, index: i });
                   }}
                   className={[
-                    "flex cursor-pointer items-center gap-2 border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
+                    "flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
                     active
                       ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
                       : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
@@ -2089,7 +2095,7 @@ export function TasksView({
               type="button"
               onClick={addSegment}
               aria-label="הוסף פילוח"
-              className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+              className="grid w-14 shrink-0 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
             >
               <PlusGlyph />
             </button>
@@ -5097,7 +5103,7 @@ function LinkedContactChip({
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
             style={{ top: coords.top, right: coords.right }}
-            className="pointer-events-auto fixed z-[80] w-[280px] rounded-2xl bg-white p-4 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
+            className="pointer-events-auto fixed z-[80] w-[280px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white p-4 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
           >
             <div className="flex items-center gap-3">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-[#7AB7E3] text-[13px] font-bold text-white">
@@ -5424,7 +5430,7 @@ function TaskKanbanBoard({
 
   return (
     <div className="scrollbar-modern flex-1 overflow-x-auto overflow-y-hidden border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40">
-      <div className="flex h-full gap-4 px-8 py-6">
+      <div className="flex h-full gap-4 px-4 py-6 sm:px-8">
         {columns.map((status) => (
           <TaskKanbanColumn
             key={status}

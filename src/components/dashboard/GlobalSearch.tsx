@@ -128,7 +128,11 @@ export function GlobalSearch() {
   return (
     <div
       ref={wrapperRef}
-      className="absolute left-1/2 top-1/2 w-full max-w-[520px] -translate-x-1/2 -translate-y-1/2"
+      // Hidden below md — on phones the centered command palette would
+      // collide with the notification/profile cluster. From md it shows
+      // narrower (the persistent sidebar is gone but width is still tight),
+      // regaining the full 520px design width at lg.
+      className="absolute left-1/2 top-1/2 hidden w-full max-w-[320px] -translate-x-1/2 -translate-y-1/2 md:block lg:max-w-[520px]"
     >
       <label className="flex h-11 w-full items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4">
         <SearchIcon

@@ -445,7 +445,7 @@ export function BroadcastView({
       </Toaster>
 
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-6 pt-8 sm:gap-4 sm:px-8">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
             תפוצות
@@ -459,7 +459,7 @@ export function BroadcastView({
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-8 py-6">
+      <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6">
           {loading ? (
             <div className="grid h-48 place-items-center text-[14px] text-[var(--color-fg-muted)]">
@@ -474,7 +474,7 @@ export function BroadcastView({
           ) : (
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white">
               {/* Stepper */}
-              <div className="flex items-center gap-2 border-b border-[var(--color-border-soft)] px-6 py-4">
+              <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
                 {STEPS.map((s, i) => (
                   <React.Fragment key={s.n}>
                     {i > 0 && (
@@ -508,7 +508,7 @@ export function BroadcastView({
                 ))}
               </div>
 
-              <div className="px-6 py-6">
+              <div className="px-4 py-6 sm:px-6">
                 {step === 1 && (
                   <StepChannel
                     channel={channel}
@@ -579,7 +579,7 @@ export function BroadcastView({
               </div>
 
               {/* Footer nav */}
-              <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-6 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-4 py-4 sm:px-6">
                 <button
                   type="button"
                   onClick={() => setStep((s) => (s > 1 ? ((s - 1) as Step) : s))}
@@ -1357,8 +1357,8 @@ function ActiveBroadcastPanel({
   const chip = STATUS_CHIP[b.status];
 
   return (
-    <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-6">
-      <div className="flex items-center justify-between gap-3">
+    <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
             תפוצת {b.channel === "whatsapp" ? "WhatsApp" : "אימייל"}

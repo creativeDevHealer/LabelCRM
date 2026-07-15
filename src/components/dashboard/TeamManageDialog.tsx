@@ -239,7 +239,7 @@ export function TeamManageDialog({
         onClick={(e) => e.stopPropagation()}
         className="dialog-anim-card flex w-full max-w-[540px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <button
             type="button"
             onClick={onClose}
@@ -252,7 +252,7 @@ export function TeamManageDialog({
           <h2 className="text-[17px] font-bold text-[var(--color-fg)]">ניהול צוות</h2>
         </div>
 
-        <div className="max-h-[70vh] space-y-6 overflow-y-auto px-6 py-5">
+        <div className="max-h-[70vh] space-y-6 overflow-y-auto px-4 py-5 sm:px-6">
           {/* ------------------------------------------------ Rename (owner) */}
           {isOwner && (
             <section>
@@ -405,14 +405,14 @@ export function TeamManageDialog({
                 </ul>
               )}
 
-              <div className="mt-3 flex items-center gap-2">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <input
                   type="email"
                   value={inviteEmail}
                   onChange={(e) => setInviteEmail(e.target.value)}
                   dir="ltr"
                   placeholder="user@example.com"
-                  className="min-w-0 flex-1 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]"
+                  className="min-w-[160px] flex-1 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]"
                 />
                 {roles.length > 0 && (
                   <Dropdown

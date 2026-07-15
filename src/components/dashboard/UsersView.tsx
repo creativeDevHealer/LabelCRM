@@ -713,7 +713,7 @@ export function UsersView({
           black "+משתמש חדש" pill + outlined "ניהול תפקידים" on the
           RTL end (visual left). DOM order matches that order so RTL
           flex puts each group in the right slot. */}
-      <div className="flex items-start justify-between gap-3 px-8 pb-4 pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-4 pt-8 sm:px-8">
         <div className="text-right">
           <h1 className="text-[24px] font-bold text-[var(--color-fg)]">
             ניהול משתמשים
@@ -723,7 +723,7 @@ export function UsersView({
           </p>
         </div>
         {isOwner && (
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
               onClick={() => setRolesDialogOpen(true)}
@@ -745,8 +745,8 @@ export function UsersView({
       </div>
 
       {/* Toolbar — popovers on the left, search + wrap toggle on the right. */}
-      <div className="relative flex items-center justify-between gap-3 overflow-visible px-8 py-3">
-        <div className="flex items-center gap-5">
+      <div className="relative flex flex-wrap items-center justify-between gap-3 overflow-visible px-4 py-3 sm:px-8">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-5">
           {/* Selection-mode toggle — matches Contacts/Tasks/Documents. */}
           {isOwner && (
             <button
@@ -917,7 +917,7 @@ export function UsersView({
 
         {/* Always-visible cluster. DOM order matters for RTL flex —
             wrap toggle first (visual right), search last (visual left). */}
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           {/* Wrap-text toggle — flips `cv-grid--wrap` on the table so
               long cell content wraps instead of truncating. */}
           <button
@@ -950,7 +950,7 @@ export function UsersView({
             </svg>
           </button>
 
-          <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+          <label className="flex h-10 w-full min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px] sm:flex-none">
             <SearchGlyph />
             <input
               value={query}
@@ -1163,7 +1163,7 @@ export function UsersView({
           between. Mirrors the contacts module: double-click renames,
           right-click opens a context menu (duplicate / delete), "+"
           appends a new segment seeded with the current view's state. */}
-      <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
+      <div className="flex items-stretch overflow-x-auto border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
         <button
           type="button"
           onClick={toggleSegmentsCollapsed}

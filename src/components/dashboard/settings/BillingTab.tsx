@@ -219,7 +219,7 @@ export function BillingTab() {
       : undefined;
 
   return (
-    <div className="space-y-6 p-8">
+    <div className="space-y-6 p-4 sm:p-8">
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           חיוב ומנוי
@@ -253,8 +253,8 @@ export function BillingTab() {
       ) : (
         <>
           {/* Current plan */}
-          <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-6">
-            <div className="flex items-start justify-between gap-4">
+          <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-4 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="text-right">
                 <span
                   className={[
@@ -334,7 +334,7 @@ export function BillingTab() {
 
           {/* Payment method */}
           {hasAccess && (
-            <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-6 text-right">
+            <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-4 text-right sm:p-6">
               <h3 className="mb-2 text-[14px] font-bold text-[var(--color-fg)]">
                 אמצעי תשלום
               </h3>
@@ -368,7 +368,7 @@ export function BillingTab() {
           )}
 
           {/* Invoice history */}
-          <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-6">
+          <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-4 sm:p-6">
             <h3 className="mb-3 text-right text-[14px] font-bold text-[var(--color-fg)]">
               היסטוריית חשבוניות
             </h3>
@@ -420,8 +420,8 @@ export function BillingTab() {
 
 function InvoiceRow({ invoice }: { invoice: BillingInvoice }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-xl bg-white px-4 py-3 ring-1 ring-[var(--color-border-soft)]">
-      <div className="flex items-center gap-5 text-[13.5px]">
+    <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl bg-white px-4 py-3 ring-1 ring-[var(--color-border-soft)]">
+      <div className="flex flex-wrap items-center gap-3 text-[13.5px] sm:gap-5">
         <span className="text-[var(--color-fg-muted)]">
           {fmtDate(invoice.date)}
         </span>
@@ -503,7 +503,7 @@ function UpgradePlanDialog({
 
       <div
         dir="rtl"
-        className="dialog-anim-card mx-auto flex min-h-full w-full max-w-[1240px] flex-col items-center justify-center gap-8 px-6 py-16"
+        className="dialog-anim-card mx-auto flex min-h-full w-full max-w-[1240px] flex-col items-center justify-center gap-8 px-4 py-16 sm:px-6"
       >
         <div className="text-center">
           <h2 className="text-[34px] font-bold leading-tight tracking-tight text-[#1E1B4B] sm:text-[44px]">

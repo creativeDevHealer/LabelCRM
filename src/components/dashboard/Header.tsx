@@ -34,7 +34,7 @@ export function Header({
     // and post-translation DOM. Main-content translation still works.
     <header
       translate="no"
-      className="relative flex h-[80px] shrink-0 items-center justify-end gap-5 border-b border-[var(--color-border-soft)] bg-white px-6 lg:px-8"
+      className="relative flex h-[80px] shrink-0 items-center justify-end gap-3 border-b border-[var(--color-border-soft)] bg-white px-4 sm:gap-5 sm:px-6 lg:px-8"
     >
       {/* Search bar — absolutely centered in the header so it stays in the
           middle regardless of how much room the profile cluster takes.
@@ -210,7 +210,7 @@ function ProfileMenu({
         aria-expanded={open}
         className="group flex shrink-0 items-center gap-3"
       >
-        <div className="hidden flex-col items-end leading-tight md:flex">
+        <div className="hidden flex-col items-end leading-tight sm:flex">
           <span className="text-[15px] font-semibold text-[var(--color-fg)]">
             {fullName || "—"}
           </span>

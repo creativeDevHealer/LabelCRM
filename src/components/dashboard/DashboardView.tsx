@@ -269,11 +269,11 @@ export function DashboardView({
 
   return (
     <div dir="rtl" className="relative min-h-full bg-[var(--color-bg-soft)]/40">
-      <div className="mx-auto max-w-[1280px] px-6 py-8 sm:px-10 sm:py-10">
+      <div className="mx-auto max-w-[1280px] px-4 py-6 sm:px-10 sm:py-10">
         {/* Greeting row + controls */}
         <div className="mb-8 flex flex-wrap items-start justify-between gap-4">
           <div className="text-right">
-            <h1 className="flex items-center justify-start gap-2 text-[32px] font-bold tracking-tight text-[var(--color-fg)]">
+            <h1 className="flex items-center justify-start gap-2 text-[24px] sm:text-[32px] font-bold tracking-tight text-[var(--color-fg)]">
               <span aria-hidden="true">👋</span>
               <span>{greetingPrefix}, {greetingName}</span>
             </h1>
@@ -281,7 +281,7 @@ export function DashboardView({
               {dateLabel} · הנה מה שקורה בעסק שלך היום.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3 gap-y-2">
             <DateRangePicker
               value={range}
               onChange={handleRangeChange}
@@ -429,7 +429,7 @@ function WidgetRenderer({
 
 function KpisWidget({ kpis }: { kpis: DashboardKpi[] }) {
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
       {kpis.map((kpi) => (
         <KpiCard key={kpi.key} kpi={kpi} />
       ))}
@@ -1181,7 +1181,7 @@ function DateRangePicker({
       {open && (
         <div
           dir="rtl"
-          className="dialog-anim-card absolute left-0 top-full z-40 mt-2 w-[320px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          className="dialog-anim-card absolute left-0 top-full z-40 mt-2 w-[min(320px,calc(100vw-2rem))] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
         >
           <div className="p-3">
             <p className="mb-2 text-[11.5px] font-semibold text-[var(--color-fg-muted)]">

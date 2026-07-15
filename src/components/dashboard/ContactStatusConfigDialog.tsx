@@ -246,7 +246,7 @@ export function ContactStatusConfigDialog({
         className="dialog-anim-card flex w-full max-w-[620px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
         style={{ maxHeight: "calc(100vh - 80px)" }}
       >
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <div>
             <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
               ניהול סטטוסים
@@ -265,7 +265,7 @@ export function ContactStatusConfigDialog({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           <DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd}>
             <SortableContext
               items={statuses.map((s) => s.id)}
@@ -294,7 +294,7 @@ export function ContactStatusConfigDialog({
           </DndContext>
 
           {/* Add-status row */}
-          <div className="mt-4 flex items-center gap-2 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)]/40 px-2 py-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)]/40 px-2 py-2">
             <input
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -303,7 +303,7 @@ export function ContactStatusConfigDialog({
               }}
               placeholder="שם סטטוס חדש"
               disabled={adding}
-              className="h-9 flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-60"
+              className="h-9 min-w-[120px] flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-60"
             />
             <div className="w-[160px] shrink-0">
               <Dropdown
@@ -339,7 +339,7 @@ export function ContactStatusConfigDialog({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-t border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <p className="text-[12px] text-[var(--color-fg-subtle)]">
             השינויים נשמרים אוטומטית
           </p>
@@ -405,7 +405,7 @@ function SortableStatusRow({
       ref={setNodeRef}
       style={style}
       className={[
-        "flex items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-2 py-2",
+        "flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-2 py-2",
         busy ? "opacity-60" : "",
       ].join(" ")}
     >
@@ -445,7 +445,7 @@ function SortableStatusRow({
           }
         }}
         aria-label="שם הסטטוס"
-        className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none focus:border-[var(--color-primary)] disabled:opacity-60"
+        className="h-9 min-w-[120px] flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none focus:border-[var(--color-primary)] disabled:opacity-60"
       />
       <div className="w-[160px] shrink-0">
         <Dropdown

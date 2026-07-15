@@ -139,7 +139,7 @@ export function TranzilaCheckoutModal({
         dir="rtl"
         className={[
           "dialog-anim-card relative flex w-full flex-col overflow-hidden rounded-3xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]",
-          isPopup ? "max-w-[420px]" : "h-[640px] max-h-[90vh] max-w-[520px]",
+          isPopup ? "max-w-[420px]" : "h-[640px] max-h-[85dvh] max-w-[520px]",
         ].join(" ")}
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-5 py-4">

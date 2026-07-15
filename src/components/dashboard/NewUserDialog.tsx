@@ -217,7 +217,7 @@ export function NewUserDialog({
       <div
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card flex w-full max-w-[640px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+        className="dialog-anim-card flex max-h-[92dvh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
           <button
@@ -234,7 +234,7 @@ export function NewUserDialog({
           </h2>
         </div>
 
-        <div className="space-y-5 px-6 py-6">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-6 sm:px-6">
           {/* Avatar upload — clicking anywhere on the square opens the
               picker (the hidden <input> is the label's child). On change
               we upload to Supabase Storage and store the persistent
@@ -293,7 +293,7 @@ export function NewUserDialog({
           {/* Two-column form. Email + Phone are marked required per
               spec 11.2; the asterisk is a visual affordance — the
               actual blocking validation runs in `submit()`. */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="שם מלא">
               <input
                 value={fullName}

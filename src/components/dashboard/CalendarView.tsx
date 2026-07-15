@@ -710,7 +710,7 @@ export function CalendarView({
     // same guard on Tasks/Contacts/Documents for the same reason.
     <div className="flex h-full min-h-0" dir="rtl" translate="no">
       {/* Right rail: mini-calendar + calendar list + Google connect. */}
-      <aside className="w-[340px] shrink-0 border-l border-[var(--color-border-soft)] bg-white p-4">
+      <aside className="hidden w-[340px] shrink-0 border-l border-[var(--color-border-soft)] bg-white p-4 lg:block">
         {/* Create-event CTA — compact white pill hugging its content; sits
             on the RTL start (right) of the sidebar. Source order
             [disc, label]: disc first → RTL start (right), label second →
@@ -884,7 +884,7 @@ export function CalendarView({
             Source-wise that means the right-cluster comes first (lands on
             RTL-start = physical right) and the view-toggle comes second
             (lands on RTL-end = physical left). */}
-        <div className="flex items-center justify-between gap-4 border-b border-[var(--color-border-soft)] bg-white px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border-soft)] bg-white px-4 py-4 sm:gap-4 sm:px-6">
           <div className="flex items-center gap-3">
             <span className="text-[16px] font-bold text-[var(--color-fg)]">
               {headerLabel}
@@ -1295,7 +1295,7 @@ function MonthGrid({
     calendars.find((c) => c.id === id)?.color ?? "#7DD3FC";
 
   return (
-    <div className="grid h-full grid-rows-[auto_1fr]">
+    <div className="grid h-full min-w-[720px] grid-rows-[auto_1fr]">
       <div className="grid grid-cols-7 border-b border-[var(--color-border-soft)] bg-white">
         {WEEKDAYS_HE.map((w) => (
           <div
@@ -1476,7 +1476,13 @@ function TimeGrid({
   }, []);
 
   return (
-    <div ref={rootRef} className="grid grid-cols-[60px_1fr] h-full">
+    <div
+      ref={rootRef}
+      className={[
+        "grid grid-cols-[60px_1fr] h-full",
+        days.length > 1 ? "min-w-[720px]" : "",
+      ].join(" ")}
+    >
       {/* Time-axis. Labels are absolutely positioned at the same y
           coordinates as the hour lines in the day columns, so they read
           right next to each line instead of floating in cell centers.
@@ -2093,7 +2099,7 @@ function EventQuickView({
       role="dialog"
       aria-modal="false"
       dir="rtl"
-      className="dialog-anim-card m-4 ms-0 flex w-[400px] shrink-0 flex-col overflow-y-auto rounded-3xl bg-white p-7 shadow-[0_20px_60px_rgba(15,17,21,0.18)]"
+      className="dialog-anim-card fixed inset-x-4 bottom-4 z-[80] flex max-h-[70vh] flex-col overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.18)] lg:static lg:inset-auto lg:z-auto lg:m-4 lg:ms-0 lg:max-h-none lg:w-[400px] lg:shrink-0 lg:p-7"
     >
         {/* Top bar — video disc (RTL start, right) + close X (RTL end, left).
             Source order [video-disc, close] gives this visual layout.

@@ -129,7 +129,7 @@ export function PipelineConfigDialog({
         className="dialog-anim-card flex w-full max-w-[860px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
         style={{ maxHeight: "calc(100vh - 80px)" }}
       >
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
             הגדרות פרויקט
           </h2>
@@ -155,9 +155,9 @@ export function PipelineConfigDialog({
           </div>
         </div>
 
-        <div className="flex flex-1 min-h-0">
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           {/* Section rail */}
-          <nav className="w-[180px] shrink-0 border-l border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 px-3 py-4">
+          <nav className="w-full shrink-0 border-b border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 px-3 py-2 md:w-[180px] md:border-b-0 md:border-l md:py-4">
             <SectionTab
               active={section === "general"}
               onClick={() => setSection("general")}
@@ -175,7 +175,7 @@ export function PipelineConfigDialog({
             />
           </nav>
 
-          <div className="flex-1 overflow-y-auto px-6 py-5">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
             {section === "general" && (
               <GeneralSection
                 name={name}
@@ -190,7 +190,7 @@ export function PipelineConfigDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <button
             type="button"
             onClick={onClose}

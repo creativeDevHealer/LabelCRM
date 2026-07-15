@@ -1621,7 +1621,7 @@ export function PipelinesView({
   return (
     <div className="flex h-full flex-col">
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-6 pt-8 sm:gap-4 sm:px-8">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
             פרויקטים
@@ -1648,8 +1648,11 @@ export function PipelinesView({
       <div className="border-t border-[var(--color-border-soft)]" />
 
       {/* Fast tabs + search row */}
-      <div className="flex items-center justify-between gap-4 px-8 py-4">
-        <div className="flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
+        <div
+          className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-[var(--color-bg-soft)] p-1"
+          style={{ scrollbarWidth: "none" }}
+        >
           {FAST_TABS.map((tab) => {
             const active = activeTab === tab.value;
             return (
@@ -1658,7 +1661,7 @@ export function PipelinesView({
                 type="button"
                 onClick={() => setActiveTab(tab.value)}
                 className={[
-                  "h-9 rounded-lg px-4 text-[14px] font-medium transition-colors",
+                  "h-9 shrink-0 whitespace-nowrap rounded-lg px-4 text-[14px] font-medium transition-colors",
                   active
                     ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
                     : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
@@ -1670,7 +1673,7 @@ export function PipelinesView({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={toggleToolbar}
@@ -1697,7 +1700,7 @@ export function PipelinesView({
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
-          <label className="flex h-10 w-[260px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+          <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[260px]">
             <SearchIcon
               size={16}
               className="shrink-0 text-[var(--color-fg-muted)]"
@@ -1721,7 +1724,7 @@ export function PipelinesView({
         className={
           toolbarCollapsed
             ? "hidden"
-            : "flex items-center justify-start gap-3 px-8 py-3"
+            : "flex flex-wrap items-center justify-start gap-3 gap-y-2 px-4 py-3 sm:px-8"
         }
       >
         {/* Pipeline picker on the RTL-start (right) side. */}
@@ -1971,7 +1974,10 @@ export function PipelinesView({
       </div>
 
       {/* Bottom segmentation tabs — same pattern as Tasks/Contacts. */}
-      <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
+      <div
+        className="flex items-stretch overflow-x-auto border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]"
+        style={{ scrollbarWidth: "none" }}
+      >
         <button
           type="button"
           onClick={toggleSegments}
@@ -2013,7 +2019,7 @@ export function PipelinesView({
                     setSegMenu({ x: e.clientX, y: e.clientY, index: i });
                   }}
                   className={[
-                    "flex cursor-pointer items-center gap-2 border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
+                    "flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap border-b-[3px] px-10 py-3.5 text-[14px] transition-colors",
                     active
                       ? "border-[var(--color-primary)] bg-white font-bold text-[var(--color-primary-strong)]"
                       : "border-transparent font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
@@ -2042,7 +2048,7 @@ export function PipelinesView({
               type="button"
               onClick={addSegment}
               aria-label="הוסף פילוח"
-              className="grid w-14 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+              className="grid w-14 shrink-0 place-items-center border-b-[3px] border-transparent text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
             >
               <svg
                 width="16"
@@ -2483,7 +2489,7 @@ function HideColumnsButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[80] w-[260px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[80] w-[260px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
               <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
@@ -3115,7 +3121,7 @@ function SortMenuButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[85] w-[220px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[85] w-[220px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             {/* Title header + explicit asc/desc segmented control, mirroring
                 the shared SortPanel chrome used in Contacts/Tasks/Documents.
@@ -3291,7 +3297,7 @@ function StageVisibilityButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[80] w-[260px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[80] w-[260px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
               <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
@@ -3457,7 +3463,7 @@ function GroupMenuButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[85] w-[240px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[85] w-[240px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
               <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
@@ -3741,7 +3747,7 @@ function FilterButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[80] w-[300px] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[80] w-[300px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             {/* All filter UI now lives in the shared FilterChainPanel —
                 operator catalog per column type, range / multi / dynamic-
@@ -3861,7 +3867,7 @@ function PipelinePicker({
             ref={menuRef}
             dir="rtl"
             style={{ top: coords.top, right: coords.right }}
-            className="fixed z-[80] w-[260px] overflow-hidden rounded-2xl bg-white p-2 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="fixed z-[80] w-[260px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white p-2 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
             {pipelines.map((p) => {
               const isActive = p.id === activeId;
@@ -3972,7 +3978,7 @@ function KanbanBoard({
 
   return (
     <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
-      <div className="flex h-full gap-6 px-8 py-6">
+      <div className="flex h-full gap-6 px-4 py-6 sm:px-8">
         {groupedByLifecycle.map(({ category, stages }) => {
           const cfg = LIFECYCLE_CATEGORIES[category];
           return (
@@ -4951,7 +4957,7 @@ function InlineContactCell({
             onMouseEnter={() => setHover(true)}
             onMouseLeave={() => setHover(false)}
             style={{ top: hoverCoords.top, right: hoverCoords.right }}
-            className="pointer-events-auto fixed z-[110] w-[280px] rounded-2xl bg-white p-4 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
+            className="pointer-events-auto fixed z-[110] w-[280px] max-w-[calc(100vw-2rem)] rounded-2xl bg-white p-4 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
           >
             <div className="flex items-center gap-3">
               <span

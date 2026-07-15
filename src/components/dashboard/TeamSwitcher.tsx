@@ -115,7 +115,7 @@ export function TeamSwitcher({
       </button>
 
       {open && (
-        <div className="absolute end-0 top-full z-40 mt-2 w-72 overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_40px_rgba(15,17,21,0.18)]">
+        <div className="absolute end-0 top-full z-40 mt-2 w-72 max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_40px_rgba(15,17,21,0.18)]">
           <div className="border-b border-[var(--color-border-soft)] px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-fg-subtle)]">
             הצוותים שלך
           </div>

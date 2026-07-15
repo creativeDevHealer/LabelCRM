@@ -72,14 +72,14 @@ export function ProfileSecurityTab({
   const doneMessage = hasPassword ? "הסיסמה עודכנה" : "הסיסמה הוגדרה";
 
   return (
-    <div className="space-y-6 p-8">
+    <div className="space-y-6 p-4 sm:p-8">
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           אבטחה והרשאות
         </h2>
       </header>
 
-      <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-6">
+      <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-4 sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-[var(--color-primary-strong)] shadow-[0_2px_8px_rgba(15,17,21,0.06)]">
             <LockGlyph />
@@ -112,7 +112,7 @@ export function ProfileSecurityTab({
               />
             </Field>
           )}
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="סיסמה חדשה">
               <PasswordInput
                 value={next}

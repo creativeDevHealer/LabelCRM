@@ -68,7 +68,7 @@ export function DashboardMeetingModal({
       <div
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card flex w-full max-w-[480px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+        className="dialog-anim-card flex max-h-[92dvh] w-full max-w-[480px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
           <button
@@ -84,7 +84,7 @@ export function DashboardMeetingModal({
           </h2>
         </div>
 
-        <div className="space-y-4 px-6 py-5">
+        <div className="space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
           <div className="flex items-start gap-3">
             <span
               aria-hidden="true"

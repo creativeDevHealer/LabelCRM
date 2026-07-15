@@ -254,7 +254,7 @@ export function AssistantChat({
   const empty = messages.length === 0;
 
   return (
-    <section className="flex min-w-0 flex-1 flex-col gap-4">
+    <section className="flex min-h-[60vh] min-w-0 flex-1 flex-col gap-4 xl:min-h-0">
       {!empty && (
         <div className="flex justify-end px-1">
           <button
@@ -276,7 +276,7 @@ export function AssistantChat({
             onPick={(seed) => void send(seed)}
           />
         ) : (
-          <div className="flex w-full flex-col gap-5 px-10 py-8">
+          <div className="flex w-full flex-col gap-5 px-4 py-6 sm:px-10 sm:py-8">
             {messages.map((m) => (
               <MessageBubble key={m.id} msg={m} />
             ))}
@@ -313,9 +313,9 @@ function EmptyState({
 }) {
   const greeting = greetingForNow();
   return (
-    <div className="flex flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+    <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center sm:px-6 sm:py-10">
       <OrbHero />
-      <h2 className="mt-6 text-[28px] font-bold leading-tight text-[var(--color-fg)]">
+      <h2 className="mt-6 text-[22px] sm:text-[28px] font-bold leading-tight text-[var(--color-fg)]">
         {greeting} {firstName ? `${firstName},` : ""}
         <br />
         במה אוכל לעזור לך היום?
@@ -425,7 +425,7 @@ function MessageBubble({ msg }: { msg: Message }) {
     return (
       <div className="flex items-start justify-start gap-3">
         <SparkleRing />
-        <div className="assistant-markdown rounded-2xl bg-white px-5 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]">
+        <div className="assistant-markdown min-w-0 rounded-2xl bg-white px-4 py-3 text-right text-[14px] font-medium text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)] sm:px-5">
           <ReactMarkdown>{msg.body}</ReactMarkdown>
         </div>
       </div>
@@ -515,7 +515,7 @@ function ChatInput({
   }, [value]);
 
   return (
-    <div className="rounded-3xl bg-white px-5 py-4 shadow-[0_4px_16px_rgba(15,17,21,0.06)]">
+    <div className="rounded-3xl bg-white px-4 py-3 shadow-[0_4px_16px_rgba(15,17,21,0.06)] sm:px-5 sm:py-4">
       <textarea
         ref={ref}
         rows={1}
@@ -531,7 +531,7 @@ function ChatInput({
         placeholder={typingPlaceholder}
         className="block w-full resize-none bg-transparent text-right text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]"
       />
-      <div className="mt-3 flex items-center justify-between">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="inline-flex h-7 items-center gap-1 rounded-full bg-[var(--color-primary-bg)] px-2.5 text-[11px] font-bold text-[var(--color-primary-strong)]">
             PRO

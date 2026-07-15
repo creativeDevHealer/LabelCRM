@@ -58,7 +58,7 @@ export function IntegrationDetailDialog({
       <div
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card relative w-full max-w-[860px] overflow-hidden rounded-3xl bg-white p-8 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+        className="dialog-anim-card relative max-h-[92dvh] w-full max-w-[860px] overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.25)] sm:p-8"
       >
         {/* Title bar — DOM order swapped: title FIRST → sits at the
             visual right (RTL start); close X SECOND → sits at the
@@ -77,7 +77,7 @@ export function IntegrationDetailDialog({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
           {/* DOM order swapped so the columns flip side: integration
               header FIRST → RTL start (visual right); config card
               SECOND → RTL end (visual left). */}
@@ -154,7 +154,7 @@ export function IntegrationDetailDialog({
           </div>
 
           {/* Config card — RTL end (visual left) */}
-          <div className="rounded-3xl bg-[var(--color-bg-soft)]/60 p-6">
+          <div className="rounded-3xl bg-[var(--color-bg-soft)]/60 p-4 sm:p-6">
             <ConfigPane
               integration={integration}
               onConnectionChange={onConnectionChange}

@@ -117,7 +117,7 @@ export function NewPipelineItemDialog({
         onClick={(e) => e.stopPropagation()}
         className="dialog-anim-card flex w-full max-w-[680px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
             פרויקט חדש
           </h2>
@@ -131,7 +131,7 @@ export function NewPipelineItemDialog({
           </button>
         </div>
 
-        <div className="grid max-h-[calc(100vh-200px)] grid-cols-1 gap-4 overflow-y-auto px-6 py-6 md:grid-cols-2">
+        <div className="grid max-h-[calc(100dvh-200px)] grid-cols-1 gap-4 overflow-y-auto px-4 py-6 sm:px-6 md:grid-cols-2">
           <Field label="שם הפרויקט" full>
             <input
               autoFocus
@@ -305,7 +305,7 @@ export function NewPipelineItemDialog({
           ))}
         </div>
 
-        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           {error && (
             <span className="me-auto text-[13px] font-medium text-[#FF2056]">
               {error}

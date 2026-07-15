@@ -114,7 +114,7 @@ export function IntegrationsView({
       <Toaster>
         {toast && <Toast {...toast} onDismiss={dismissToast} />}
       </Toaster>
-      <div className="px-8 pb-4 pt-8 text-right">
+      <div className="px-4 pb-4 pt-8 text-right sm:px-8">
         <h1 className="text-[24px] font-bold text-[var(--color-fg)]">
           אינטגרציות ופלאגינים
         </h1>
@@ -127,7 +127,7 @@ export function IntegrationsView({
           RTL start (visual RIGHT). DOM[0] = "הכל" sits flush against
           the right edge, the rest of the pills flow leftward in order.
           Each pill is `icon + label` reading right-to-left. */}
-      <div className="flex flex-wrap items-center justify-start gap-2.5 border-t border-[var(--color-border-soft)] px-8 py-5">
+      <div className="flex flex-wrap items-center justify-start gap-2.5 border-t border-[var(--color-border-soft)] px-4 py-5 sm:px-8">
         {INTEGRATION_CATEGORIES.map((c) => {
           const active = c.id === filter;
           return (
@@ -153,11 +153,11 @@ export function IntegrationsView({
       </div>
 
       {/* Cards — two sections: available now, then coming soon (Lee §3) */}
-      <div className="scrollbar-modern flex-1 overflow-y-auto px-8 pb-10">
+      <div className="scrollbar-modern flex-1 overflow-y-auto px-4 pb-10 sm:px-8">
         {availableNow.length > 0 && (
           <section>
             <SectionHeading>זמינות עכשיו</SectionHeading>
-            <div className="grid grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {availableNow.map((i) => (
                 <IntegrationCard
                   key={i.id}
@@ -172,7 +172,7 @@ export function IntegrationsView({
         {comingSoon.length > 0 && (
           <section className={availableNow.length > 0 ? "mt-9" : ""}>
             <SectionHeading>בקרוב</SectionHeading>
-            <div className="grid grid-cols-3 gap-5">
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {comingSoon.map((i) => (
                 <IntegrationCard
                   key={i.id}

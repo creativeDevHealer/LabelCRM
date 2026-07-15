@@ -86,7 +86,7 @@ export function BulkActionBar({
     <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
       <div
         dir="rtl"
-        className="pointer-events-auto flex items-center gap-5 rounded-[8px] bg-white px-6 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)]"
+        className="pointer-events-auto flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-3 rounded-[8px] bg-white px-4 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)] sm:gap-5 sm:px-6"
       >
         {/* Counter: check icon + N <noun> / נבחרו לביצוע פעולה */}
         <div className="flex items-center gap-3 pl-10">

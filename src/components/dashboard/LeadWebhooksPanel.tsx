@@ -620,7 +620,7 @@ function MappingReviewDialog({
         className="dialog-anim-card flex max-h-[85vh] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
         {/* Header — title at RTL start (visual right), X at RTL end. */}
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <h2 className="text-[16px] font-bold text-[var(--color-fg)]">
             אישור מיפוי שדות — {webhook.name}
           </h2>
@@ -635,7 +635,7 @@ function MappingReviewDialog({
           </button>
         </div>
 
-        <div className="scrollbar-modern flex-1 overflow-y-auto px-6 py-5">
+        <div className="scrollbar-modern flex-1 overflow-y-auto px-4 py-5 sm:px-6">
           {/* ---------- Success ---------- */}
           {done && (
             <div className="py-6 text-center">
@@ -676,8 +676,9 @@ function MappingReviewDialog({
                 משויך נכון — ואשר כדי להפעיל את ה-Webhook.
               </p>
 
-              {/* Header row */}
-              <div className="mt-4 grid grid-cols-[1.1fr_1fr_1.2fr] gap-2 px-1 text-[11px] font-semibold text-[var(--color-fg-muted)]">
+              {/* Header row — hidden on mobile where each card shows
+                  its own inline labels instead. */}
+              <div className="mt-4 hidden gap-2 px-1 text-[11px] font-semibold text-[var(--color-fg-muted)] sm:grid sm:grid-cols-[1.1fr_1fr_1.2fr]">
                 <span>שדה בטופס</span>
                 <span>ערך לדוגמה</span>
                 <span>ישויך אל</span>
@@ -687,8 +688,11 @@ function MappingReviewDialog({
                 {rows.map((r, idx) => (
                   <li
                     key={r.source}
-                    className="grid grid-cols-[1.1fr_1fr_1.2fr] items-center gap-2 rounded-xl bg-[var(--color-bg-soft)]/60 p-2"
+                    className="grid grid-cols-1 gap-1 rounded-xl bg-[var(--color-bg-soft)]/60 p-2 sm:grid-cols-[1.1fr_1fr_1.2fr] sm:items-center sm:gap-2"
                   >
+                    <span className="text-[10.5px] font-semibold text-[var(--color-fg-muted)] sm:hidden">
+                      שדה בטופס
+                    </span>
                     <span
                       dir="ltr"
                       title={r.source}
@@ -696,12 +700,18 @@ function MappingReviewDialog({
                     >
                       {r.source}
                     </span>
+                    <span className="mt-1 text-[10.5px] font-semibold text-[var(--color-fg-muted)] sm:hidden">
+                      ערך לדוגמה
+                    </span>
                     <span
                       dir="auto"
                       title={r.sample}
                       className="truncate text-[12px] text-[var(--color-fg-muted)]"
                     >
                       {r.sample}
+                    </span>
+                    <span className="mt-1 text-[10.5px] font-semibold text-[var(--color-fg-muted)] sm:hidden">
+                      ישויך אל
                     </span>
                     <Dropdown
                       size="sm"
@@ -727,7 +737,7 @@ function MappingReviewDialog({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-6 py-4">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-4 py-4 sm:px-6">
           <button
             type="button"
             onClick={onClose}

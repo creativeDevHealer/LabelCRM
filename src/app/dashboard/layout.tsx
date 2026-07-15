@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Header } from "@/components/dashboard/Header";
+import { DashboardShell } from "@/components/dashboard/DashboardShell";
 import { BillingGuard } from "@/components/dashboard/BillingGuard";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
@@ -71,22 +72,25 @@ export default async function DashboardLayout({
       className="flex h-dvh overflow-hidden bg-[var(--color-bg-soft)]"
     >
       <PermissionsProvider value={permissions}>
-      <Sidebar userId={userId} showUpgrade={showUpgrade} />
-      <div className="flex flex-1 flex-col overflow-hidden">
-        <Header
-          fullName={fullName}
-          // Role caption + avatar source come from the same profile row
-          // the /dashboard/profile page edits. Falling back to occupation
-          // (set during onboarding, stored as an English slug — resolved
-          // to its Hebrew label) when no explicit role was saved yet.
-          role={
-            profile?.role?.trim() ||
-            occupationLabel(profile?.occupation, profile?.occupation_other) ||
-            undefined
-          }
-          avatarUrl={profile?.avatar_url || null}
-          currentTeamName={currentTeam?.name ?? ""}
-        />
+      <DashboardShell
+        sidebar={<Sidebar userId={userId} showUpgrade={showUpgrade} />}
+        header={
+          <Header
+            fullName={fullName}
+            // Role caption + avatar source come from the same profile row
+            // the /dashboard/profile page edits. Falling back to occupation
+            // (set during onboarding, stored as an English slug — resolved
+            // to its Hebrew label) when no explicit role was saved yet.
+            role={
+              profile?.role?.trim() ||
+              occupationLabel(profile?.occupation, profile?.occupation_other) ||
+              undefined
+            }
+            avatarUrl={profile?.avatar_url || null}
+            currentTeamName={currentTeam?.name ?? ""}
+          />
+        }
+      >
         <BillingGuard subscription={subscription} enforced={enforceBilling} />
         {/* When enforcement is on and access has lapsed we deliberately do NOT
             render protected pages — BillingGuard's paywall overlays the empty
@@ -94,7 +98,7 @@ export default async function DashboardLayout({
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
           {!enforceBilling || hasAccess ? children : null}
         </main>
-      </div>
+      </DashboardShell>
       </PermissionsProvider>
     </div>
   );

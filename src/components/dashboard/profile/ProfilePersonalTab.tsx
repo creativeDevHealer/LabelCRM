@@ -82,18 +82,18 @@ export function ProfilePersonalTab({
   };
 
   return (
-    <div className="space-y-6 p-8">
+    <div className="space-y-6 p-4 sm:p-8">
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           פרטים אישיים
         </h2>
       </header>
 
-      <div className="rounded-2xl border border-[var(--color-border-soft)] p-6">
+      <div className="rounded-2xl border border-[var(--color-border-soft)] p-4 sm:p-6">
         <h3 className="mb-4 text-right text-[15px] font-bold text-[var(--color-fg)]">
           פרטי העסק בסיסיים
         </h3>
-        <div className="grid grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <Field label="שם מלא">
             <input
               value={draft.fullName}

@@ -238,7 +238,7 @@ export function Sidebar({
     <aside
       translate="no"
       className={[
-        "relative flex h-dvh shrink-0 flex-col border-l border-[var(--color-border-soft)] bg-white transition-[width] duration-200 ease-out",
+        "relative flex h-dvh max-w-full shrink-0 flex-col border-l border-[var(--color-border-soft)] bg-white transition-[width] duration-200 ease-out",
         collapsed ? "w-[72px]" : "w-[288px]",
       ].join(" ")}
     >
@@ -248,7 +248,10 @@ export function Sidebar({
         type="button"
         onClick={() => setCollapsed((c) => !c)}
         aria-label={collapsed ? "הרחב תפריט" : "כווץ תפריט"}
-        className="absolute left-0 top-7 z-30 grid h-9 w-9 -translate-x-1/2 place-items-center rounded-full bg-white text-[var(--color-fg)] shadow-[0_2px_8px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-bg-soft)]"
+        // `hidden lg:grid` — below lg the sidebar only ever renders inside
+        // the mobile drawer (always expanded), where a collapse toggle
+        // straddling the panel edge makes no sense.
+        className="absolute left-0 top-7 z-30 hidden h-9 w-9 -translate-x-1/2 place-items-center rounded-full bg-white text-[var(--color-fg)] shadow-[0_2px_8px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-bg-soft)] lg:grid"
       >
         <img
           src={

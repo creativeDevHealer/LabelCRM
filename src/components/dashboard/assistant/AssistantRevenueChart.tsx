@@ -58,7 +58,7 @@ export function AssistantRevenueChart({
       : null;
 
   return (
-    <div className="w-full max-w-[640px] rounded-3xl bg-white p-6 ring-1 ring-[var(--color-border-soft)]">
+    <div className="w-full max-w-[640px] rounded-3xl bg-white p-4 ring-1 ring-[var(--color-border-soft)] sm:p-6">
       <div className="flex items-start justify-between gap-3">
         {growth != null && (
           <span className="inline-flex items-center gap-1 rounded-full bg-[#DEF56A] px-2.5 py-1 text-[12px] font-bold text-[#3C5400]">

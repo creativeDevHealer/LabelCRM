@@ -43,7 +43,7 @@ export function AssistantSidebar({
   // their content's natural height — the internal scroll on each
   // card handles overflow instead of the column scrolling as a whole.
   return (
-    <aside className="flex h-full w-[320px] min-h-0 shrink-0 flex-col gap-4">
+    <aside className="flex w-full min-h-0 shrink-0 flex-col gap-4 sm:grid sm:grid-cols-2 xl:flex xl:h-full xl:w-[320px] xl:flex-col">
       <MeetingsCard events={events} today={today} />
       <TasksCard tasks={tasks} />
     </aside>
@@ -66,7 +66,7 @@ function MeetingsCard({
   const [openEvent, setOpenEvent] = React.useState<CalendarEvent | null>(null);
   const dateLabel = `${pad(today.getDate())}.${pad(today.getMonth() + 1)}.${String(today.getFullYear()).slice(2)}`;
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5">
+    <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
       {/* Date sits above the header row, right-aligned (RTL start)
           per the design — a subtle date stamp anchoring the card. */}
       <p className="text-right text-[12px] font-medium text-[var(--color-fg-subtle)]">
@@ -255,7 +255,7 @@ function TasksCard({ tasks }: { tasks: Task[] }) {
   };
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5">
+    <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
       {/* DOM order swapped: title cluster FIRST → sits at the visual
           right (RTL start); "לכל המשימות" link SECOND → sits at the
           visual left (RTL end). */}

@@ -270,7 +270,7 @@ export function NewDocumentDialog({
         className="dialog-anim-card flex w-full max-w-[1100px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
         {/* Header — title at RTL start (right), X at RTL end (left). */}
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
             הפקת מסמך חדש
           </h2>
@@ -289,9 +289,9 @@ export function NewDocumentDialog({
               second child → RTL end   (left)  = preview
             A 1px divider on the form's inner (physical-left) edge separates
             the two halves. */}
-        <div className="grid max-h-[calc(100vh-200px)] grid-cols-1 gap-0 overflow-y-auto py-6 md:grid-cols-2">
+        <div className="grid max-h-[calc(100dvh-200px)] grid-cols-1 gap-0 overflow-y-auto py-6 md:grid-cols-2">
           {/* Form */}
-          <div className="flex flex-col gap-4 px-6 md:border-l md:border-[var(--color-border-soft)] md:pl-8">
+          <div className="flex flex-col gap-4 px-4 sm:px-6 md:border-l md:border-[var(--color-border-soft)] md:pl-8">
             <Field label="סוג מסמך">
               <Dropdown
                 value="signature"
@@ -461,7 +461,7 @@ export function NewDocumentDialog({
           </div>
 
           {/* Preview pane (RTL end = left). */}
-          <div className="px-6 md:pr-8">
+          <div className="px-4 sm:px-6 md:pr-8">
             <p className="mb-3 text-center text-[14px] font-semibold text-[var(--color-fg)]">
               הגדרת אזור חתימה
             </p>
@@ -481,7 +481,7 @@ export function NewDocumentDialog({
             and Send" is clicked (drafts skip delivery). The "Send" button
             label rewrites to reflect the chosen channel so the user sees
             what's about to happen. */}
-        <div className="flex flex-col gap-3 border-t border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex flex-col gap-3 border-t border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
               אופן השליחה:
@@ -505,8 +505,8 @@ export function NewDocumentDialog({
               );
             })}
           </div>
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => submit(true)}

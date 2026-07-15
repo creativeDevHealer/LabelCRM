@@ -45,16 +45,16 @@ export function SettingsView({
 
   return (
     <div className="flex h-full flex-col bg-white" dir="rtl">
-      <div className="px-8 pb-4 pt-8">
+      <div className="px-4 pb-4 pt-8 sm:px-8">
         <h1 className="text-right text-[24px] font-bold text-[var(--color-fg)]">
           הגדרות מערכת
         </h1>
       </div>
 
-      <div className="flex flex-1 gap-6 overflow-hidden px-8 pb-8">
+      <div className="flex flex-1 flex-col gap-4 overflow-hidden px-4 pb-8 lg:flex-row lg:gap-6 lg:px-8">
         {/* Tab rail — RTL start (visual right) per the design. */}
-        <aside className="w-[280px] shrink-0">
-          <nav className="space-y-2">
+        <aside className="w-full shrink-0 lg:w-[280px]">
+          <nav className="flex gap-2 overflow-x-auto lg:flex-col lg:space-y-2 lg:gap-0">
             {SETTINGS_TABS.map((t) => {
               const active = t.id === activeTab;
               return (
@@ -69,7 +69,7 @@ export function SettingsView({
                     // the right edge with the icon immediately to its
                     // left — same right-aligned rhythm as the rest of
                     // the page.
-                    "flex w-full items-center justify-start gap-2.5 rounded-2xl px-5 py-3 text-right text-[14px] font-semibold transition-colors",
+                    "flex w-auto shrink-0 items-center justify-start gap-2.5 whitespace-nowrap rounded-2xl px-4 py-2.5 text-right text-[14px] font-semibold transition-colors lg:w-full lg:px-5 lg:py-3",
                     active
                       ? "bg-[var(--color-primary)] text-white shadow-[0_4px_16px_rgba(92,77,255,0.22)]"
                       : "bg-white text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",

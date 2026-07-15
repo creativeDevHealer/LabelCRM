@@ -147,8 +147,8 @@ export function BillingGuard({
       dir="rtl"
       className="fixed inset-0 z-[200] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-[560px] rounded-3xl bg-white p-8 shadow-[0_20px_60px_rgba(15,17,21,0.3)]">
-        <h2 className="text-center text-[20px] font-extrabold text-[var(--color-fg)]">
+      <div className="max-h-[92dvh] w-full max-w-[560px] overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.3)] sm:p-8">
+        <h2 className="text-center text-[18px] font-extrabold text-[var(--color-fg)] sm:text-[20px]">
           נדרש מנוי פעיל
         </h2>
         <p className="mt-2 text-center text-[13.5px] text-[var(--color-fg-muted)]">

@@ -186,16 +186,16 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
   };
 
   return (
-    <div className="space-y-6 p-8">
+    <div className="space-y-6 p-4 sm:p-8">
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           הגדרות כלליות
         </h2>
       </header>
 
-      <div className="rounded-2xl border border-[var(--color-border-soft)] p-6">
+      <div className="rounded-2xl border border-[var(--color-border-soft)] p-4 sm:p-6">
         {/* Logo card */}
-        <div className="flex items-center justify-between gap-6 pb-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-6 sm:gap-6">
           <label className="relative flex h-24 w-24 cursor-pointer items-center justify-center rounded-2xl border-2 border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]/50">
             {settings.logoUrl ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -261,7 +261,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
           <h3 className="mb-4 text-right text-[15px] font-bold text-[var(--color-fg)]">
             פרטי העסק בסיסיים
           </h3>
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="שם העסק/החברה" error={visibleError("companyName")}>
               <IconInput
                 value={settings.companyName}

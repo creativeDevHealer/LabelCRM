@@ -974,7 +974,7 @@ export function DocumentsView({
   return (
     <div className="flex h-full flex-col">
       {/* Page header */}
-      <div className="flex items-start justify-between gap-4 px-8 pb-6 pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-3 px-4 pb-6 pt-8 sm:gap-4 sm:px-8">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-[var(--color-fg)]">
             ניהול מסמכים
@@ -998,8 +998,8 @@ export function DocumentsView({
       <div className="border-t border-[var(--color-border-soft)]" />
 
       {/* Status tabs + search */}
-      <div className="flex items-center justify-between gap-4 px-8 py-4">
-        <div className="flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8">
+        <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl bg-[var(--color-bg-soft)] p-1">
           {TABS.map((tab) => {
             const active = activeTab === tab.value;
             return (
@@ -1020,7 +1020,7 @@ export function DocumentsView({
           })}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
           <button
             type="button"
             onClick={toggleToolbar}
@@ -1047,7 +1047,7 @@ export function DocumentsView({
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
-          <label className="flex h-10 w-[280px] items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3">
+          <label className="flex h-10 w-full min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px] sm:flex-none">
             <SearchIcon
               size={16}
               className="shrink-0 text-[var(--color-fg-muted)]"
@@ -1069,10 +1069,10 @@ export function DocumentsView({
         className={
           toolbarCollapsed
             ? "hidden"
-            : "flex items-center justify-between gap-4 px-8 py-4"
+            : "flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8"
         }
       >
-        <div className="flex items-center gap-5">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-5">
           {canEdit && (
             <button
               type="button"
@@ -1095,7 +1095,7 @@ export function DocumentsView({
             </button>
           )}
 
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-5">
             {/* Filter */}
             <ToolbarPopover
               id="filter"
@@ -1534,7 +1534,7 @@ export function DocumentsView({
       </div>
 
       {/* Bottom segmentation tab strip — copied verbatim from Tasks. */}
-      <div className="flex items-stretch border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
+      <div className="flex items-stretch overflow-x-auto border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]">
         <button
           type="button"
           onClick={toggleSegments}

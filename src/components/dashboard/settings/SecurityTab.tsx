@@ -82,7 +82,7 @@ export function SecurityTab({
   const displayValue = revealed ?? latest?.preview ?? "";
 
   return (
-    <div className="space-y-6 p-8">
+    <div className="space-y-6 p-4 sm:p-8">
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           אבטחה והרשאות
@@ -90,7 +90,7 @@ export function SecurityTab({
       </header>
 
       {/* API key card */}
-      <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-6">
+      <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-4 sm:p-6">
         <div className="flex items-start justify-between gap-4">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white text-[var(--color-primary-strong)] shadow-[0_2px_8px_rgba(15,17,21,0.06)]">
             <KeyGlyph />
@@ -109,7 +109,7 @@ export function SecurityTab({
           <p className="mb-2 text-right text-[12.5px] font-medium text-[var(--color-fg-muted)]">
             מפתח API אישי
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void handleCreate()}
@@ -132,7 +132,7 @@ export function SecurityTab({
             </button>
             <div
               dir="ltr"
-              className="flex h-10 flex-1 items-center rounded-xl bg-white px-3 text-[13px] font-mono text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]"
+              className="flex h-10 min-w-[180px] flex-1 items-center overflow-x-auto rounded-xl bg-white px-3 text-[13px] font-mono text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)]"
             >
               {displayValue || "—"}
             </div>
@@ -198,14 +198,14 @@ export function SecurityTab({
       </div>
 
       {/* Activity log card */}
-      <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-6">
+      <div className="rounded-2xl bg-[var(--color-bg-soft)]/50 p-4 sm:p-6">
         {/* Header row — title block on the RTL start (visual right) and
             the search input on the RTL end (visual left). Reading the
             row right-to-left:
               [screen icon] [title + description] … [search 280px]
             Matches the design exactly, with the search living inline
             next to the header instead of taking a full second row. */}
-        <div className="flex items-start justify-between gap-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex flex-1 items-start gap-3 text-right">
             {/* DOM order: icon FIRST → sits at the visual right edge
                 (RTL start); title block SECOND → sits to the icon's
@@ -223,7 +223,7 @@ export function SecurityTab({
             </div>
           </div>
 
-          <label className="flex h-10 w-[280px] shrink-0 items-center gap-2 rounded-xl bg-white px-3 ring-1 ring-[var(--color-border-soft)]">
+          <label className="flex h-10 w-full items-center gap-2 rounded-xl bg-white px-3 ring-1 ring-[var(--color-border-soft)] sm:w-[280px] sm:shrink-0">
             <SearchGlyph />
             <input
               value={activityQuery}
@@ -234,8 +234,8 @@ export function SecurityTab({
           </label>
         </div>
 
-        <div className="mt-4 overflow-hidden rounded-2xl bg-white ring-1 ring-[var(--color-border-soft)]">
-          <table className="w-full border-collapse text-right text-[13px]">
+        <div className="mt-4 overflow-x-auto rounded-2xl bg-white ring-1 ring-[var(--color-border-soft)]">
+          <table className="w-full min-w-[560px] border-collapse text-right text-[13px]">
             <thead className="bg-[var(--color-bg-soft)]/40 text-[var(--color-fg-muted)]">
               <tr>
                 <th className="px-4 py-3 font-semibold">משתמש</th>

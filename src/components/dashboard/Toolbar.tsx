@@ -107,7 +107,7 @@ export function ToolbarPopover({
           role="dialog"
           style={{ width }}
           className={[
-            "absolute right-0 top-full z-50 mt-2 rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]",
+            "absolute right-0 top-full z-50 mt-2 max-w-[calc(100vw-2rem)] rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]",
             scrollable
               ? "flex max-h-[min(70vh,32rem)] flex-col overflow-hidden"
               : "overflow-hidden",

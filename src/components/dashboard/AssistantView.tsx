@@ -33,7 +33,7 @@ export function AssistantView({
   return (
     <div
       dir="rtl"
-      className="flex h-full gap-6 bg-[var(--color-bg-soft)]/40 p-6"
+      className="flex h-full flex-col gap-4 overflow-y-auto bg-[var(--color-bg-soft)]/40 p-4 sm:p-6 xl:flex-row xl:gap-6 xl:overflow-visible"
     >
       <AssistantChat
         firstName={firstName}

@@ -362,9 +362,9 @@ export function NewEventDialog({
       <div
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card flex w-full max-w-[460px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+        className="dialog-anim-card flex max-h-[92dvh] w-full max-w-[460px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
             {isEdit ? "עריכת פגישה" : "אירוע חדש"}
           </h2>
@@ -378,7 +378,7 @@ export function NewEventDialog({
           </button>
         </div>
 
-        <div className="space-y-3 px-6 py-5">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-5 sm:px-6">
           {/* Mode toggle: אירוע ↔ משימה. Sits on the RTL start (visual
               right) per the design. Only rendered when the parent supplied
               an onSaveTask handler; without it the dialog stays event-only
@@ -431,7 +431,7 @@ export function NewEventDialog({
               popover for date+time selection; the end-time keeps its
               own small picker so the user can independently shorten
               or extend the meeting. */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <div className={CLEAN_DATE_PILL_WRAP}>
               <DatePickerField
                 value={
@@ -693,7 +693,7 @@ export function NewEventDialog({
               through `initialLinkedEntity`, so the value still flows
               with the submit payload — it just isn't editable inside
               this dialog anymore). */}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             {mode === "event" && (
               <Dropdown
                 value={availability}
@@ -736,7 +736,7 @@ export function NewEventDialog({
         {/* Footer per design: black rounded submit on the LTR start
             (visual left), "ביטול" as a centered text link next to it,
             error inline at the visual right when present. */}
-        <div className="flex items-center gap-4 px-6 pb-5 pt-2">
+        <div className="flex items-center gap-4 px-4 pb-5 pt-2 sm:px-6">
           {error && (
             <span className="text-[13px] font-medium text-[#FF2056]">
               {error}
@@ -935,10 +935,10 @@ function CustomRecurrenceDialog({
       <div
         dir="rtl"
         onMouseDown={(e) => e.stopPropagation()}
-        className="dialog-anim-card w-[440px] max-w-[92vw] overflow-hidden rounded-3xl bg-white shadow-[0_24px_60px_rgba(15,17,21,0.28)]"
+        className="dialog-anim-card flex max-h-[92dvh] w-[440px] max-w-[92vw] flex-col overflow-hidden rounded-3xl bg-white shadow-[0_24px_60px_rgba(15,17,21,0.28)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-5">
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-5 sm:px-6">
           <h2 className="text-[16px] font-bold text-[var(--color-fg)]">
             תדירות מותאמת אישית
           </h2>
@@ -953,13 +953,13 @@ function CustomRecurrenceDialog({
         </div>
 
         {/* Body */}
-        <div className="space-y-5 px-6 py-5">
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-5 sm:px-6">
           {/* Repeat every N {unit} */}
           <div className="flex items-center justify-between gap-4">
             <span className="text-[13px] font-semibold text-[var(--color-fg)]">
               חזרה כל:
             </span>
-            <div className="flex flex-1 items-center justify-end gap-2">
+            <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
               <SpinnerNumber
                 value={draftInterval}
                 onChange={(n) => setDraftInterval(n)}
@@ -988,7 +988,7 @@ function CustomRecurrenceDialog({
               {/* DOM order matches the design: Sunday (א) first → Saturday
                   (ש) last. With RTL flex, DOM[0] sits at the visual
                   right (א) and DOM[6] at the visual left (ש). */}
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex flex-wrap items-center justify-end gap-2">
                 {HEBREW_DAY_SHORT.map((label, idx) => {
                   const active = draftDays.includes(idx);
                   return (
@@ -1094,7 +1094,7 @@ function CustomRecurrenceDialog({
 
         {/* Footer — primary "סיום" on the visual left, secondary "ביטול"
             to its right. Reading right-to-left: ביטול → סיום. */}
-        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
           <button
             type="button"
             onClick={onCancel}
