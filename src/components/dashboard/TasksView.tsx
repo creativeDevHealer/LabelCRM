@@ -388,6 +388,7 @@ export function TasksView({
   pipelines = [],
   opportunities = [],
   currentUser = "אני",
+  assigneeAvatars = {},
 }: {
   initialTasks?: Task[];
   linkableContacts?: CrmContact[];
@@ -396,6 +397,10 @@ export function TasksView({
   /** Real PipelineItem rows surfaced as @-mention candidates. */
   opportunities?: PipelineItem[];
   currentUser?: string;
+  /** Team-roster full name → avatar public URL. Drives the small round
+   *  avatar next to the assignee name on kanban cards (Lee §5). Tasks
+   *  store `assignee` as free text, so the lookup is by exact name. */
+  assigneeAvatars?: Record<string, string>;
 }) {
   // Local aliases let the rest of this file — copied verbatim from
   // ContactsView — keep using the original variable names.
@@ -589,6 +594,10 @@ export function TasksView({
     key;
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
+  // Kanban per-column quick add — holds the column's status while the
+  // shared TaskFormDialog is open so the new task lands in that column.
+  const [kanbanAddStatus, setKanbanAddStatus] =
+    React.useState<ContactStatus | null>(null);
   const [openContact, setOpenContact] = React.useState<Contact | null>(null);
   // Auto-open the task drawer when arriving via an @mention link from
   // another view: the URL carries `?openTask=<id>`. We resolve the id
@@ -1377,6 +1386,41 @@ export function TasksView({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Kanban / list toggle pill — lives up here next to the search
+              (same position as the Contacts page) so switching views does
+              not require expanding the collapsible toolbar. */}
+          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
+            <button
+              type="button"
+              onClick={() => switchView("kanban")}
+              aria-pressed={view === "kanban"}
+              aria-label="תצוגת כרטיסיה"
+              title="תצוגת כרטיסיה"
+              className={[
+                "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                view === "kanban"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <KanbanGlyph />
+            </button>
+            <button
+              type="button"
+              onClick={() => switchView("list")}
+              aria-pressed={view === "list"}
+              aria-label="תצוגת רשימה"
+              title="תצוגת רשימה"
+              className={[
+                "grid h-8 w-8 place-items-center rounded-full transition-colors",
+                view === "list"
+                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
+                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
+            >
+              <ListGlyph />
+            </button>
+          </div>
           <button
             type="button"
             onClick={toggleToolbar}
@@ -1634,40 +1678,6 @@ export function TasksView({
           </ToolbarPopover>
           )}
           </div>
-
-          {/* Kanban / list toggle pill — same control as PipelinesView. */}
-          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
-            <button
-              type="button"
-              onClick={() => switchView("kanban")}
-              aria-pressed={view === "kanban"}
-              aria-label="תצוגת כרטיסיה"
-              title="תצוגת כרטיסיה"
-              className={[
-                "grid h-8 w-8 place-items-center rounded-full transition-colors",
-                view === "kanban"
-                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
-                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-              ].join(" ")}
-            >
-              <KanbanGlyph />
-            </button>
-            <button
-              type="button"
-              onClick={() => switchView("list")}
-              aria-pressed={view === "list"}
-              aria-label="תצוגת רשימה"
-              title="תצוגת רשימה"
-              className={[
-                "grid h-8 w-8 place-items-center rounded-full transition-colors",
-                view === "list"
-                  ? "bg-white text-[var(--color-fg)] shadow-[0_1px_2px_rgba(15,17,21,0.06)]"
-                  : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-              ].join(" ")}
-            >
-              <ListGlyph />
-            </button>
-          </div>
         </div>
         <div className="flex items-center gap-1">
         {view === "list" && (
@@ -1737,6 +1747,8 @@ export function TasksView({
           canEdit={canEdit}
           onOpen={(t) => setOpenContact(t)}
           onMove={moveTaskToStatus}
+          onAdd={setKanbanAddStatus}
+          assigneeAvatars={assigneeAvatars}
         />
       ) : (
       <div
@@ -2176,15 +2188,25 @@ export function TasksView({
         />
       )}
 
-      {newContactOpen && (
+      {(newContactOpen || kanbanAddStatus !== null) && (
         <TaskFormDialog
           linkableContacts={linkableContacts}
           linkableTasks={contacts}
           customFields={customFields}
-          onClose={() => setNewContactOpen(false)}
+          // Kanban per-column add presets the new task's status to the
+          // column the "+" was clicked in; the toolbar entry point keeps
+          // the dialog's default status.
+          defaults={
+            kanbanAddStatus !== null ? { status: kanbanAddStatus } : undefined
+          }
+          onClose={() => {
+            setNewContactOpen(false);
+            setKanbanAddStatus(null);
+          }}
           onSave={async (c) => {
             await addContact(c);
             setNewContactOpen(false);
+            setKanbanAddStatus(null);
           }}
         />
       )}
@@ -2395,7 +2417,7 @@ export function TaskFormDialog({
   // setter — so the selector could never update the state. Pull the
   // setter out and wire it through.
   const [status, setStatus] = React.useState<ContactStatus>(
-    initial?.status ?? "פתוח",
+    initial?.status ?? defaults?.status ?? "פתוח",
   );
   const dateTriggerRef = React.useRef<HTMLButtonElement>(null);
   const [datePickerOpen, setDatePickerOpen] = React.useState(false);
@@ -5374,11 +5396,15 @@ function TaskKanbanBoard({
   canEdit,
   onOpen,
   onMove,
+  onAdd,
+  assigneeAvatars = {},
 }: {
   tasks: Task[];
   canEdit: boolean;
   onOpen: (task: Task) => void;
   onMove: (id: string, status: ContactStatus) => void;
+  onAdd: (status: ContactStatus) => void;
+  assigneeAvatars?: Record<string, string>;
 }) {
   const columns = React.useMemo(() => {
     const keys: string[] = [...TASK_STATUSES];
@@ -5407,6 +5433,8 @@ function TaskKanbanBoard({
             canEdit={canEdit}
             onOpen={onOpen}
             onDrop={(id) => onMove(id, status as ContactStatus)}
+            onAdd={() => onAdd(status as ContactStatus)}
+            assigneeAvatars={assigneeAvatars}
           />
         ))}
       </div>
@@ -5420,14 +5448,20 @@ function TaskKanbanColumn({
   canEdit,
   onOpen,
   onDrop,
+  onAdd,
+  assigneeAvatars = {},
 }: {
   status: string;
   tasks: Task[];
   canEdit: boolean;
   onOpen: (task: Task) => void;
   onDrop: (id: string) => void;
+  onAdd: () => void;
+  assigneeAvatars?: Record<string, string>;
 }) {
   const [over, setOver] = React.useState(false);
+  // Per-column collapse — same affordance as the projects board.
+  const [collapsed, setCollapsed] = React.useState(false);
   const cfg = STATUS_CONFIG[status as ContactStatus] ?? UNKNOWN_STATUS_STYLE;
 
   return (
@@ -5446,27 +5480,74 @@ function TaskKanbanColumn({
         if (id) onDrop(id);
       }}
       className={[
-        "flex w-[280px] shrink-0 flex-col gap-3 rounded-2xl bg-white p-3 ring-1 transition-shadow",
+        "flex shrink-0 flex-col rounded-2xl bg-white p-3 ring-1 transition-[width,box-shadow]",
+        collapsed ? "w-[64px] gap-4" : "w-[280px] gap-3",
         over
           ? "ring-2 ring-[var(--color-primary)]"
           : "ring-[var(--color-border-soft)]",
       ].join(" ")}
     >
-      <div className="flex items-center gap-2 px-1">
-        <span
-          className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
-          style={{ backgroundColor: cfg.bg, color: cfg.fg }}
-        >
+      {collapsed ? (
+        /* Collapsed — expand-arrows on top, count above a vertical label,
+           exactly like PipelinesView's KanbanColumn. */
+        <div className="flex flex-col items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-label="הרחב עמודה"
+            title="הרחב עמודה"
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <DiagonalOutGlyph />
+          </button>
+          <div className="flex w-7 flex-col items-stretch">
+            <span
+              className="grid h-7 place-items-center rounded-full text-[12px] font-bold"
+              style={{ backgroundColor: cfg.bg, color: cfg.fg }}
+            >
+              {tasks.length}
+            </span>
+            <span
+              className="inline-flex items-center justify-center rounded-full px-1 py-2.5 text-[12px] font-semibold"
+              style={{
+                backgroundColor: cfg.bg,
+                color: cfg.fg,
+                writingMode: "vertical-rl",
+                textOrientation: "mixed",
+              }}
+            >
+              {status}
+            </span>
+          </div>
+        </div>
+      ) : (
+      <>
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div className="inline-flex items-center gap-2">
           <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 shrink-0 rounded-full"
-            style={{ backgroundColor: cfg.dot }}
-          />
-          {status}
-        </span>
-        <span className="grid h-7 min-w-7 place-items-center rounded-full bg-[var(--color-bg-soft)] px-2 text-[12px] font-bold text-[var(--color-fg-muted)]">
-          {tasks.length}
-        </span>
+            className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[12px] font-semibold"
+            style={{ backgroundColor: cfg.bg, color: cfg.fg }}
+          >
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 rounded-full"
+              style={{ backgroundColor: cfg.dot }}
+            />
+            {status}
+          </span>
+          <span className="grid h-7 min-w-7 place-items-center rounded-full bg-[var(--color-bg-soft)] px-2 text-[12px] font-bold text-[var(--color-fg-muted)]">
+            {tasks.length}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          aria-label="כווץ עמודה"
+          title="כווץ עמודה"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+        >
+          <DiagonalInGlyph />
+        </button>
       </div>
 
       <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1 pb-1">
@@ -5476,15 +5557,93 @@ function TaskKanbanColumn({
             task={t}
             canEdit={canEdit}
             onOpen={() => onOpen(t)}
+            avatarUrl={assigneeAvatars[t.assignee]}
           />
         ))}
-        {tasks.length === 0 && (
+        {tasks.length === 0 && !canEdit && (
           <p className="rounded-xl border border-dashed border-[var(--color-border)] py-6 text-center text-[12px] text-[var(--color-fg-subtle)]">
             אין משימות
           </p>
         )}
+        {/* Add-task affordance — mirrors PipelinesView's KanbanColumn:
+            a dashed pill below the last card (or a taller empty-state
+            block when the column is empty) that opens the shared
+            TaskFormDialog preset to this column's status. */}
+        {canEdit && (
+          <button
+            type="button"
+            onClick={onAdd}
+            className={[
+              "group/empty flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-fg-subtle)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-bg)] hover:text-[var(--color-primary-strong)]",
+              tasks.length === 0 ? "flex-col py-6" : "py-2.5",
+            ].join(" ")}
+          >
+            <span
+              aria-hidden="true"
+              className="grid h-6 w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors group-hover/empty:bg-[var(--color-primary)] group-hover/empty:text-white"
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              >
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </span>
+            <span className="font-medium">הוסף משימה</span>
+          </button>
+        )}
       </div>
+      </>
+      )}
     </div>
+  );
+}
+
+/* Collapse/expand glyphs — same marks the projects board uses. */
+function DiagonalOutGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="15 3 21 3 21 9" />
+      <line x1="14" y1="10" x2="21" y2="3" />
+      <polyline points="9 21 3 21 3 15" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+    </svg>
+  );
+}
+
+function DiagonalInGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="4 14 10 14 10 20" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+      <polyline points="20 10 14 10 14 4" />
+      <line x1="14" y1="10" x2="21" y2="3" />
+    </svg>
   );
 }
 
@@ -5492,10 +5651,14 @@ function TaskKanbanCard({
   task,
   canEdit,
   onOpen,
+  avatarUrl,
 }: {
   task: Task;
   canEdit: boolean;
   onOpen: () => void;
+  /** Assignee's avatar public URL from the team roster (by exact name
+   *  match); undefined → initials circle fallback. */
+  avatarUrl?: string;
 }) {
   // Suppress the click that follows a drop so the drawer doesn't open
   // after dragging — same trick as PipelinesView's KanbanCard.
@@ -5550,11 +5713,49 @@ function TaskKanbanCard({
         )}
       </div>
       {task.assignee && (
-        <p className="mt-2 truncate text-[12px] text-[var(--color-fg-muted)]">
-          {task.assignee}
-        </p>
+        <div className="mt-2 flex items-center gap-1.5">
+          <AssigneeAvatar name={task.assignee} url={avatarUrl} />
+          <p className="min-w-0 truncate text-[12px] text-[var(--color-fg-muted)]">
+            {task.assignee}
+          </p>
+        </div>
       )}
     </article>
+  );
+}
+
+/** 20px round avatar next to the assignee name on kanban cards. Roster
+ *  avatar URLs are already full public URLs (uploadTeamMemberAvatar
+ *  resolves the storage path via getPublicUrl before persisting — same
+ *  contract UsersView's Avatar relies on), so the <img> consumes the
+ *  value directly. No roster match → initials circle fallback. */
+function AssigneeAvatar({ name, url }: { name: string; url?: string }) {
+  if (url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={url}
+        alt={name}
+        width={20}
+        height={20}
+        className="h-5 w-5 shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((w) => w[0] ?? "")
+    .join("")
+    .toUpperCase();
+  return (
+    <span
+      aria-hidden="true"
+      className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[9px] font-bold text-[var(--color-primary-strong)]"
+    >
+      {initials || "?"}
+    </span>
   );
 }
 

@@ -57,7 +57,10 @@ export type IntegrationSetup =
 
 export type CatalogEntry = {
   id: string;
+  /** Primary title — Hebrew-first (Lee brief §2). */
   name: string;
+  /** English brand name, rendered under/beside the Hebrew title. */
+  brandName?: string;
   /** Short blurb shown under the title in the card. */
   description: string;
   /** Longer description for the detail modal. */
@@ -87,7 +90,8 @@ export type CatalogEntry = {
 export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
   {
     id: "facebook-lead-forms",
-    name: "Facebook Lead Forms",
+    name: "טופסי לידים של פייסבוק",
+    brandName: "Facebook Lead Forms",
     description:
       "קליטת לידים ישירות מטפסי הלידים של פייסבוק אל תוך הפייפליין.",
     longDescription:
@@ -107,8 +111,34 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     },
   },
   {
+    // Lee brief §8 — generic AI-mapped webhooks for landing pages. One
+    // webhook per landing page; the first test lead teaches the AI the
+    // form's field layout.
+    id: "lead-webhooks",
+    name: "חיבור דפי נחיתה",
+    brandName: "Landing Page Webhooks",
+    description:
+      "קליטת לידים מכל דף נחיתה — וורדפרס, אלמנטור, Wix ועוד — בעזרת Webhook חכם.",
+    longDescription:
+      "צור כתובת Webhook, הדבק אותה בדף הנחיתה שלך ושלח ליד בדיקה אחד. ה-AI מזהה אוטומטית את שדות הטופס (שם, טלפון, אימייל וכו׳), ומרגע האישור כל ליד חדש הופך לאיש קשר במערכת — בלי שורת קוד.",
+    category: "leads",
+    iconBg: "#FFFFFF",
+    iconText: "🔗",
+    verified: true,
+    features: [
+      "עובד עם כל פלטפורמת דפי נחיתה",
+      "זיהוי שדות אוטומטי עם AI",
+      "כמה Webhooks לכמה קמפיינים",
+    ],
+    setup: {
+      type: "custom",
+      providerLabel: "Label Webhooks",
+    },
+  },
+  {
     id: "zapier",
-    name: "Zappier",
+    name: "אוטומציות וחיבורים",
+    brandName: "Zapier",
     description:
       "קליטת לידים ישירות מהקמפיינים אל תוך הפייפליין.",
     category: "automation",
@@ -121,7 +151,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     // pastes their Green API instance credentials and scans a QR; the
     // connected number powers the broadcast module.
     id: "whatsapp-green",
-    name: "WhatsApp (Green API)",
+    name: "WhatsApp – חיבור לא רשמי",
+    brandName: "Green API",
     description:
       "חיבור מספר הוואטסאפ שלך לשליחת תפוצות ללקוחות דרך Green API.",
     longDescription:
@@ -144,7 +175,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     // Dev Corrections §9.1 — Gmail OAuth; the connected address is the
     // sender for email broadcasts.
     id: "gmail",
-    name: "Gmail",
+    name: "תפוצות מייל",
+    brandName: "Gmail",
     description:
       "חיבור חשבון Gmail לשליחת תפוצות מייל מהכתובת שלך.",
     longDescription:
@@ -161,7 +193,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
   },
   {
     id: "make",
-    name: "Make",
+    name: "אוטומציות מתקדמות",
+    brandName: "Make",
     description:
       "חיבור ליותר מ-1000 אפליקציות באמצעות Webhooks.",
     longDescription:
@@ -187,7 +220,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
   },
   {
     id: "voicenter",
-    name: "Voicenter",
+    name: "טלפוניה ומוקד",
+    brandName: "Voicenter",
     description:
       "הקפצת פרטי לקוח בשיחה נכנסת וחיוג בלחיצת כפתור.",
     category: "telephony",
@@ -197,7 +231,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
   },
   {
     id: "morning",
-    name: "Morning (מורנינג)",
+    name: "חשבוניות וקבלות",
+    brandName: "Morning (מורנינג)",
     description:
       "הפקת חשבוניות וקבלות אוטומטית למערכת הנהלת חשבונות.",
     category: "accounting",
@@ -207,7 +242,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
   },
   {
     id: "icount",
-    name: "iCount",
+    name: "חשבוניות וקבלות",
+    brandName: "iCount",
     description:
       "הפקת חשבוניות וקבלות אוטומטית למערכת הנהלת חשבונות.",
     category: "accounting",
@@ -218,7 +254,8 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
   {
     // Spec 9.1 — full bi-directional sync between CRM and Google Calendar.
     id: "google-calendar",
-    name: "Google Calendar",
+    name: "יומן גוגל",
+    brandName: "Google Calendar",
     description: "סנכרון פגישות דו-כיווני עם יומן Google.",
     longDescription:
       "חיבור ל-Google Calendar מסנכרן אוטומטית את כל הפגישות בשני הכיוונים. אירועים שנוצרים ב-CRM מופיעים ביומן Google, ולהפך — אירועים מ-Google נטענים אוטומטית ב-CRM. בסנכרון הראשוני נטענים כל האירועים מהיומן הראשי.",

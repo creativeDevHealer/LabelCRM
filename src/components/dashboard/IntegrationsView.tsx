@@ -37,12 +37,19 @@ export function IntegrationsView({
 
   // Pick up redirect params from OAuth callbacks. Both Facebook
   // (`?fb=connected|error`) and Google Calendar (`?gcal=connected|error`)
-  // bounce here after the user finishes their consent flow.
+  // bounce here after the user finishes their consent flow. `?open=<id>`
+  // deep-links straight into an integration's detail dialog (used by
+  // the contacts page's "connect a lead source" links).
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const fb = params.get("fb");
     const gcal = params.get("gcal");
+    const open = params.get("open");
+    if (open) {
+      const match = initial.find((i) => i.id === open && !i.comingSoon);
+      if (match) setActive(match);
+    }
     if (fb === "connected") {
       showToast({ message: "חיבור Facebook הושלם", variant: "success" });
     } else if (fb === "error") {
@@ -63,9 +70,11 @@ export function IntegrationsView({
         variant: "error",
       });
     }
-    if (fb || gcal) {
+    if (fb || gcal || open) {
       const url = new URL(window.location.href);
-      ["fb", "gcal", "reason"].forEach((k) => url.searchParams.delete(k));
+      ["fb", "gcal", "reason", "open"].forEach((k) =>
+        url.searchParams.delete(k),
+      );
       window.history.replaceState({}, "", url.toString());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -77,6 +86,18 @@ export function IntegrationsView({
         ? items
         : items.filter((i) => i.category === filter),
     [items, filter],
+  );
+
+  // Lee §3 — the grid is split into "available now" / "coming soon"
+  // sections. The category filter applies within each; an empty
+  // section is hidden entirely.
+  const availableNow = React.useMemo(
+    () => visible.filter((i) => !i.comingSoon),
+    [visible],
+  );
+  const comingSoon = React.useMemo(
+    () => visible.filter((i) => i.comingSoon),
+    [visible],
   );
 
   // After a successful connect/disconnect, replace the integration in
@@ -131,25 +152,43 @@ export function IntegrationsView({
         })}
       </div>
 
-      {/* Cards grid */}
+      {/* Cards — two sections: available now, then coming soon (Lee §3) */}
       <div className="scrollbar-modern flex-1 overflow-y-auto px-8 pb-10">
-        <div className="grid grid-cols-3 gap-5">
-          {visible.map((i) => (
-            <IntegrationCard
-              key={i.id}
-              integration={i}
-              onClick={() => {
-                if (i.comingSoon) return;
-                setActive(i);
-              }}
-            />
-          ))}
-          {visible.length === 0 && (
-            <div className="col-span-3 py-12 text-center text-[14px] text-[var(--color-fg-muted)]">
-              אין אינטגרציות בקטגוריה זו
+        {availableNow.length > 0 && (
+          <section>
+            <SectionHeading>זמינות עכשיו</SectionHeading>
+            <div className="grid grid-cols-3 gap-5">
+              {availableNow.map((i) => (
+                <IntegrationCard
+                  key={i.id}
+                  integration={i}
+                  onClick={() => setActive(i)}
+                />
+              ))}
             </div>
-          )}
-        </div>
+          </section>
+        )}
+
+        {comingSoon.length > 0 && (
+          <section className={availableNow.length > 0 ? "mt-9" : ""}>
+            <SectionHeading>בקרוב</SectionHeading>
+            <div className="grid grid-cols-3 gap-5">
+              {comingSoon.map((i) => (
+                <IntegrationCard
+                  key={i.id}
+                  integration={i}
+                  onClick={() => undefined}
+                />
+              ))}
+            </div>
+          </section>
+        )}
+
+        {visible.length === 0 && (
+          <div className="py-12 text-center text-[14px] text-[var(--color-fg-muted)]">
+            אין אינטגרציות בקטגוריה זו
+          </div>
+        )}
       </div>
 
       {active && (
@@ -159,6 +198,22 @@ export function IntegrationsView({
           onConnectionChange={handleConnectionChange}
         />
       )}
+    </div>
+  );
+}
+
+/** Section separator heading — label at the RTL start with a soft rule
+ *  filling the remaining row width. */
+function SectionHeading({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mb-4 flex items-center gap-3">
+      <h2 className="shrink-0 text-[15px] font-bold text-[var(--color-fg)]">
+        {children}
+      </h2>
+      <span
+        aria-hidden="true"
+        className="h-px flex-1 bg-[var(--color-border-soft)]"
+      />
     </div>
   );
 }
@@ -218,6 +273,16 @@ function IntegrationCard({
         <h3 className="text-[18px] font-bold text-[var(--color-fg)]">
           {integration.name}
         </h3>
+        {/* English brand under the Hebrew title (Lee §2) — small muted
+            LTR line, right-aligned so it hugs the RTL title above. */}
+        {integration.brandName && (
+          <p
+            dir="ltr"
+            className="mt-0.5 text-right text-[11.5px] text-[var(--color-fg-muted)]"
+          >
+            {integration.brandName}
+          </p>
+        )}
         <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
           {integration.description}
         </p>

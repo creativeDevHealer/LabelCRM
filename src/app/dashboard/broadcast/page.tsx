@@ -21,6 +21,7 @@ export default async function BroadcastPage() {
     <BroadcastView
       gmailConnected={gmail?.state === "connected"}
       gmailEmail={gmailEmail}
+      qaBypass={process.env.BROADCAST_QA_BYPASS === "1"}
     />
   );
 }

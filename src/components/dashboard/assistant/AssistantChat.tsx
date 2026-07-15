@@ -137,6 +137,10 @@ function turnsFromToolResults(turns: ChatTurn[]): Message[] {
   return bubbles;
 }
 
+/** Window event the assistant sidebar fires to prefill the composer
+ *  (e.g. the per-task "עזרה מה-AI" wand). detail = the prompt string. */
+export const ASSISTANT_PREFILL_EVENT = "labelcrm:assistant-prefill";
+
 /** Quick-action pills along the empty state. Each `seed` is the user
  *  prompt that gets inserted into the chat when the chip is clicked. */
 const QUICK_ACTIONS: { label: string; seed: string; icon: "calendar" | "mail" | "plus" | "sparkle" }[] = [
@@ -160,6 +164,18 @@ export function AssistantChat({
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement>(null);
+
+  // Same-page prefill channel — the sidebar's per-task AI button fires
+  // this event to drop a prompt into the composer. Prefill, never
+  // auto-send, matching the `?q=` and voice flows.
+  React.useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const detail = (e as CustomEvent<string>).detail;
+      if (typeof detail === "string" && detail.trim()) setInput(detail);
+    };
+    window.addEventListener(ASSISTANT_PREFILL_EVENT, onPrefill);
+    return () => window.removeEventListener(ASSISTANT_PREFILL_EVENT, onPrefill);
+  }, []);
 
   // Seed the composer from a `?q=` param (e.g. the calendar's "דבר עם AI
   // על הפגישה" button deep-links here with a prep question). We prefill —

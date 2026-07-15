@@ -33,6 +33,7 @@ import {
   type PaidPlanId,
 } from "@/lib/tranzila/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
+import { notifyNewSubscriber } from "@/lib/marketing/subscribe-webhook";
 
 export type TranzilaProvisionResult =
   | { outcome: "complete" }
@@ -193,6 +194,19 @@ export async function applyTranzilaCheckoutResult(
       console.error(`tranzila-${via}: trial upsert failed`, error.message);
       return { outcome: "db_error", message: error.message };
     }
+    // Marketing hook (Make.com) — best-effort, never blocks provisioning.
+    // The idempotency guard above (session already complete → early return)
+    // means this fires exactly once per checkout.
+    await notifyNewSubscriber({
+      userId,
+      plan,
+      cadence,
+      mode: "trial",
+      amount: chargeAmount,
+      currency: "ILS",
+      trialEndsAt,
+      via,
+    });
     return { outcome: "complete" };
   }
 
@@ -235,5 +249,17 @@ export async function applyTranzilaCheckoutResult(
   } catch (err) {
     console.warn(`tranzila-${via}: tax invoice issue failed`, sessionId, err);
   }
+  // Marketing hook (Make.com) — best-effort; fires once per checkout via
+  // the session idempotency guard above.
+  await notifyNewSubscriber({
+    userId,
+    plan,
+    cadence,
+    mode: "immediate",
+    amount: chargeAmount,
+    currency: "ILS",
+    trialEndsAt: null,
+    via,
+  });
   return { outcome: "complete" };
 }

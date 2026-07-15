@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { createPortal } from "react-dom";
 import {
   DndContext,
@@ -375,6 +376,7 @@ export function ContactsView({
   pipelines = [],
   opportunities = [],
   tasks = [],
+  meetingCounts = {},
   userId = "",
 }: {
   initialContacts?: Contact[];
@@ -387,6 +389,8 @@ export function ContactsView({
   opportunities?: PipelineItem[];
   /** Real Task rows surfaced as @-mention candidates. */
   tasks?: Task[];
+  /** Lee §6 — meetings per contact id, for the kanban card relation chips. */
+  meetingCounts?: Record<string, number>;
   userId?: string;
 }) {
   const canEdit = useCanEdit("contacts");
@@ -401,6 +405,8 @@ export function ContactsView({
   const [statusDefs, setStatusDefs] =
     React.useState<ContactStatusDef[]>(initialStatuses);
   const [statusConfigOpen, setStatusConfigOpen] = React.useState(false);
+  // Lee §9 — "connect a lead source" quick-action dialog.
+  const [leadSourceOpen, setLeadSourceOpen] = React.useState(false);
   const statusNames = React.useMemo<string[]>(
     () =>
       statusDefs.length
@@ -423,6 +429,26 @@ export function ContactsView({
     () => statusNames.map((name) => ({ value: name, label: name })),
     [statusNames],
   );
+  // Lee §6 — per-contact relation counts for the kanban card chips: open
+  // tasks (anything not הושלם/בוטל), linked projects (pipeline items), and
+  // meetings (counted server-side, passed in as a prop).
+  const relationCounts = React.useMemo(() => {
+    const map: Record<string, ContactRelationCounts> = {};
+    const at = (id: string) =>
+      (map[id] ??= { tasks: 0, projects: 0, meetings: 0 });
+    for (const t of tasks) {
+      if (!t.linkedContactId) continue;
+      if (t.status === "הושלם" || t.status === "בוטל") continue;
+      at(t.linkedContactId).tasks += 1;
+    }
+    for (const o of opportunities) {
+      if (o.contactId) at(o.contactId).projects += 1;
+    }
+    for (const [id, count] of Object.entries(meetingCounts)) {
+      if (count > 0) at(id).meetings = count;
+    }
+    return map;
+  }, [tasks, opportunities, meetingCounts]);
   const [activeTab, setActiveTab] = React.useState<Tab>("הכל");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
@@ -460,6 +486,14 @@ export function ContactsView({
 
   const switchView = (next: ViewMode) => {
     setView(next);
+    // Kanban has no selection affordance — leaving a live selection behind
+    // a hidden button would strand the bulk-action bar. Same reset
+    // TasksView does.
+    if (next === "kanban") {
+      setOpenTool(null);
+      setSelectionMode(false);
+      setSelected(new Set());
+    }
     try {
       localStorage.setItem(VIEW_STORAGE_KEY, next);
     } catch {
@@ -599,6 +633,10 @@ export function ContactsView({
   };
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
+  // Kanban per-column add: which column's status the new-contact dialog
+  // should stamp on save (null = dialog closed / opened without preset).
+  const [kanbanAddStatus, setKanbanAddStatus] =
+    React.useState<ContactStatus | null>(null);
   const [openContact, setOpenContact] = React.useState<Contact | null>(null);
   // Auto-open the drawer when arriving via an `@mention` link from
   // another view: the URL carries `?openContact=<id>`. We resolve the id
@@ -1461,7 +1499,9 @@ export function ContactsView({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Table / kanban toggle pill — mirrors PipelinesView. */}
+          {/* Table / kanban toggle pill — lives in the tabs row (Lee §4) so
+              switching views never requires expanding the toolbar. Same
+              control PipelinesView/TasksView render. */}
           <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
             <button
               type="button"
@@ -1500,11 +1540,25 @@ export function ContactsView({
             <button
               type="button"
               onClick={() => setStatusConfigOpen(true)}
-              aria-label="ניהול סטטוסים"
-              title="ניהול סטטוסים"
-              className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+              title="יצירה, שינוי סדר ומחיקה של סטטוסים"
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
               <StatusSettingsGlyph />
+              <span>ניהול סטטוסים</span>
+            </button>
+          )}
+          {/* Lee §9 — quick entry point for wiring a lead source (Facebook
+              lead forms / landing-page webhooks) without hunting through
+              the integrations page. */}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setLeadSourceOpen(true)}
+              title="חיבור מקור לידים חדש"
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <PlugGlyph />
+              <span>חיבור מקור לידים</span>
             </button>
           )}
           <button
@@ -1559,7 +1613,9 @@ export function ContactsView({
         }
       >
         <div className="flex items-center gap-5">
-          {canEdit && (
+          {/* Selection mode is a grid affordance — hidden in kanban like
+              Tasks/Pipelines so the toolbars read identically. */}
+          {canEdit && view === "table" && (
           <button
             type="button"
             onClick={() => {
@@ -1627,11 +1683,8 @@ export function ContactsView({
             />
           </ToolbarPopover>
 
-          {/* Table-only tools — sort / group / hide-columns operate on the
-              grid, so they're hidden in kanban view (columns = statuses). */}
-          {view === "table" && (
-          <>
-          {/* Sort */}
+          {/* Sort — stays available in kanban too (cards sort within their
+              column), matching Pipelines/Tasks. */}
           <ToolbarPopover
             id="sort"
             openTool={openTool}
@@ -1654,6 +1707,10 @@ export function ContactsView({
             />
           </ToolbarPopover>
 
+          {/* Table-only tools — group / hide-columns operate on the grid,
+              so they're hidden in kanban view (columns = statuses). */}
+          {view === "table" && (
+          <>
           {/* Group */}
           <ToolbarPopover
             id="group"
@@ -1805,6 +1862,7 @@ export function ContactsView({
           </div>
         </div>
         <div className="flex items-center gap-1">
+        {view === "table" && (
         <button
           type="button"
           onClick={toggleWrap}
@@ -1834,6 +1892,7 @@ export function ContactsView({
             <path d="m13 15-2.5 3 2.5 3" />
           </svg>
         </button>
+        )}
         {(canEdit || canExport) && (
           <button
             type="button"
@@ -1869,9 +1928,13 @@ export function ContactsView({
             contacts={filtered}
             statuses={statusNames}
             colorsOf={colorsOfStatus}
+            relationCounts={relationCounts}
             canEdit={canEdit}
             onOpen={setOpenContact}
             onMove={handleKanbanMove}
+            // Per-column add — opens the full new-contact dialog with the
+            // column's status preset (applied on save).
+            onAdd={setKanbanAddStatus}
           />
         </div>
       ) : (
@@ -2259,7 +2322,7 @@ export function ContactsView({
         />
       )}
 
-      {newContactOpen && (
+      {(newContactOpen || kanbanAddStatus !== null) && (
         <NewContactDialog
           // Inherit the type from the active quick-filter tab so a contact
           // created from the "Suppliers" view is already a supplier.
@@ -2267,10 +2330,18 @@ export function ContactsView({
             activeTab === "הכל" ? undefined : TAB_TYPE[activeTab]
           }
           customFields={customFields}
-          onClose={() => setNewContactOpen(false)}
-          onSave={async (c, files) => {
-            await addContact(c, files);
+          onClose={() => {
             setNewContactOpen(false);
+            setKanbanAddStatus(null);
+          }}
+          onSave={async (c, files) => {
+            // Kanban per-column add — stamp the originating column's status.
+            await addContact(
+              kanbanAddStatus ? { ...c, status: kanbanAddStatus } : c,
+              files,
+            );
+            setNewContactOpen(false);
+            setKanbanAddStatus(null);
           }}
         />
       )}
@@ -2373,6 +2444,11 @@ export function ContactsView({
         />
       )}
 
+      {/* Lee §9 — lead-source connection chooser. */}
+      {leadSourceOpen && (
+        <LeadSourceConnectDialog onClose={() => setLeadSourceOpen(false)} />
+      )}
+
       {namePrompt && (
         <div
           role="dialog"
@@ -2463,17 +2539,22 @@ function ContactsKanbanBoard({
   contacts,
   statuses,
   colorsOf,
+  relationCounts,
   canEdit,
   onOpen,
   onMove,
+  onAdd,
 }: {
   contacts: Contact[];
   /** Configured status names, in configured order — the column source. */
   statuses: string[];
   colorsOf: (status: string) => StatusColors;
+  /** Lee §6 — per-contact task/project/meeting counts for the card chips. */
+  relationCounts?: Record<string, ContactRelationCounts>;
   canEdit: boolean;
   onOpen: (c: Contact) => void;
   onMove: (id: string, status: ContactStatus) => void;
+  onAdd: (status: ContactStatus) => void;
 }) {
   // Distance constraint keeps plain clicks (open drawer) from starting a drag.
   const sensors = useSensors(
@@ -2527,8 +2608,10 @@ function ContactsKanbanBoard({
               status={status}
               colors={colorsOf(status)}
               contacts={byStatus.get(status) ?? []}
+              relationCounts={relationCounts}
               canEdit={canEdit}
               onOpen={onOpen}
+              onAdd={() => onAdd(status as ContactStatus)}
             />
           ))}
         </div>
@@ -2536,7 +2619,10 @@ function ContactsKanbanBoard({
       <DragOverlay dropAnimation={null}>
         {activeContact && (
           <article className="cursor-grabbing rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 text-right shadow-[0_12px_32px_rgba(15,17,21,0.16)]">
-            <ContactsKanbanCardBody contact={activeContact} />
+            <ContactsKanbanCardBody
+              contact={activeContact}
+              counts={relationCounts?.[activeContact.id]}
+            />
           </article>
         )}
       </DragOverlay>
@@ -2548,44 +2634,98 @@ function ContactsKanbanColumn({
   status,
   colors,
   contacts,
+  relationCounts,
   canEdit,
   onOpen,
+  onAdd,
 }: {
   status: string;
   colors: StatusColors;
   contacts: Contact[];
+  relationCounts?: Record<string, ContactRelationCounts>;
   canEdit: boolean;
   onOpen: (c: Contact) => void;
+  onAdd: () => void;
 }) {
   const { isOver, setNodeRef } = useDroppable({
     id: status,
     disabled: !canEdit,
   });
-
+  // Per-column collapse — same affordance as the projects board: the
+  // column shrinks to a slim bar with a vertical label. Drops still land
+  // (the droppable ref is the outer shell).
+  const [collapsed, setCollapsed] = React.useState(false);
   return (
     <div
       ref={setNodeRef}
       className={[
-        "flex w-[270px] shrink-0 flex-col gap-3 rounded-2xl bg-white p-3 ring-1 transition-shadow",
+        "flex shrink-0 flex-col rounded-2xl bg-white p-3 ring-1 transition-[width,box-shadow]",
+        collapsed ? "w-[64px] gap-4" : "w-[270px] gap-3",
         isOver
           ? "ring-2 ring-[var(--color-primary)]"
           : "ring-[var(--color-border-soft)]",
       ].join(" ")}
     >
+      {collapsed ? (
+        /* Collapsed — expand-arrows on top, then count above a vertical
+           label (writing-mode) exactly like PipelinesView's KanbanColumn. */
+        <div className="flex flex-col items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-label="הרחב עמודה"
+            title="הרחב עמודה"
+            className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <DiagonalOutGlyph />
+          </button>
+          <div className="flex w-7 flex-col items-stretch">
+            <span
+              className="grid h-7 place-items-center rounded-full text-[12px] font-bold"
+              style={{ backgroundColor: colors.bg, color: colors.fg }}
+            >
+              {contacts.length}
+            </span>
+            <span
+              className="inline-flex items-center justify-center rounded-full px-1 py-2.5 text-[12px] font-semibold"
+              style={{
+                backgroundColor: colors.bg,
+                color: colors.fg,
+                writingMode: "vertical-rl",
+                textOrientation: "mixed",
+              }}
+            >
+              {status}
+            </span>
+          </div>
+        </div>
+      ) : (
+      <>
       {/* Header — status pill + count badge, reusing the table's pill colors. */}
-      <div className="flex items-center px-1">
-        <span
-          className="inline-flex h-7 items-center rounded-full px-3 text-[12px] font-semibold"
-          style={{ backgroundColor: colors.bg, color: colors.fg }}
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div className="inline-flex items-center">
+          <span
+            className="inline-flex h-7 items-center rounded-full px-3 text-[12px] font-semibold"
+            style={{ backgroundColor: colors.bg, color: colors.fg }}
+          >
+            {status}
+          </span>
+          <span
+            className="grid h-7 min-w-7 place-items-center rounded-full px-2 text-[12px] font-bold"
+            style={{ backgroundColor: colors.bg, color: colors.fg }}
+          >
+            {contacts.length}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCollapsed(true)}
+          aria-label="כווץ עמודה"
+          title="כווץ עמודה"
+          className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
         >
-          {status}
-        </span>
-        <span
-          className="grid h-7 min-w-7 place-items-center rounded-full px-2 text-[12px] font-bold"
-          style={{ backgroundColor: colors.bg, color: colors.fg }}
-        >
-          {contacts.length}
-        </span>
+          <DiagonalInGlyph />
+        </button>
       </div>
 
       <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pb-1">
@@ -2593,26 +2733,106 @@ function ContactsKanbanColumn({
           <ContactsKanbanCard
             key={c.id}
             contact={c}
+            counts={relationCounts?.[c.id]}
             canEdit={canEdit}
             onOpen={() => onOpen(c)}
           />
         ))}
-        {contacts.length === 0 && (
+        {contacts.length === 0 && !canEdit && (
           <div className="grid flex-1 place-items-center rounded-xl border border-dashed border-[var(--color-border)] py-6 text-[12px] text-[var(--color-fg-subtle)]">
             אין אנשי קשר
           </div>
         )}
+        {/* Add-contact affordance — mirrors PipelinesView's KanbanColumn:
+            a dashed pill below the last card (or a taller empty-state
+            block when the column is empty). Opens the full new-contact
+            dialog preset to this column's status. */}
+        {canEdit && (
+            <button
+              type="button"
+              onClick={onAdd}
+              className={[
+                "group/empty flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-fg-subtle)] transition-colors hover:border-[var(--color-primary)] hover:bg-[var(--color-primary-bg)] hover:text-[var(--color-primary-strong)]",
+                contacts.length === 0 ? "flex-col py-6" : "py-2.5",
+              ].join(" ")}
+            >
+              <span
+                aria-hidden="true"
+                className="grid h-6 w-6 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] transition-colors group-hover/empty:bg-[var(--color-primary)] group-hover/empty:text-white"
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+              </span>
+              <span className="font-medium">הוסף איש קשר</span>
+            </button>
+        )}
       </div>
+      </>
+      )}
     </div>
+  );
+}
+
+/* Collapse/expand glyphs — same marks the projects board uses. */
+function DiagonalOutGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="15 3 21 3 21 9" />
+      <line x1="14" y1="10" x2="21" y2="3" />
+      <polyline points="9 21 3 21 3 15" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+    </svg>
+  );
+}
+
+function DiagonalInGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <polyline points="4 14 10 14 10 20" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+      <polyline points="20 10 14 10 14 4" />
+      <line x1="14" y1="10" x2="21" y2="3" />
+    </svg>
   );
 }
 
 function ContactsKanbanCard({
   contact,
+  counts,
   canEdit,
   onOpen,
 }: {
   contact: Contact;
+  counts?: ContactRelationCounts;
   canEdit: boolean;
   onOpen: () => void;
 }) {
@@ -2646,13 +2866,28 @@ function ContactsKanbanCard({
         isDragging ? "opacity-40" : "",
       ].join(" ")}
     >
-      <ContactsKanbanCardBody contact={contact} />
+      <ContactsKanbanCardBody contact={contact} counts={counts} />
     </article>
   );
 }
 
-function ContactsKanbanCardBody({ contact }: { contact: Contact }) {
+function ContactsKanbanCardBody({
+  contact,
+  counts,
+}: {
+  contact: Contact;
+  counts?: ContactRelationCounts;
+}) {
   const secondary = contact.phone || contact.email;
+  // Lee §6 — relation chips: only chips with a positive count render; when
+  // every count is zero the row disappears entirely.
+  const chips = counts
+    ? ([
+        { key: "tasks", count: counts.tasks, label: "משימות פתוחות", icon: <CardTasksGlyph /> },
+        { key: "projects", count: counts.projects, label: "פרויקטים", icon: <CardProjectsGlyph /> },
+        { key: "meetings", count: counts.meetings, label: "פגישות", icon: <CardMeetingsGlyph /> },
+      ] as const).filter((chip) => chip.count > 0)
+    : [];
   return (
     <>
       <h4 className="line-clamp-2 text-[14px] font-bold text-[var(--color-fg)]">
@@ -2668,7 +2903,192 @@ function ContactsKanbanCardBody({ contact }: { contact: Contact }) {
           <span dir="ltr">{secondary}</span>
         </div>
       )}
+      {chips.length > 0 && (
+        <div className="mt-1.5 flex items-center gap-2">
+          {chips.map((chip) => (
+            <span
+              key={chip.key}
+              title={chip.label}
+              className="inline-flex items-center gap-1 text-[11px] text-[var(--color-fg-muted)]"
+            >
+              {chip.icon}
+              {chip.count}
+            </span>
+          ))}
+        </div>
+      )}
     </>
+  );
+}
+
+/** Lee §6 — per-contact counts shown as chips on the kanban card. */
+type ContactRelationCounts = {
+  tasks: number;
+  projects: number;
+  meetings: number;
+};
+
+/* Tiny 12px chip glyphs for the kanban card relation indicators. */
+function CardTasksGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <path d="m8.5 12.5 2.5 2.5 5-5.5" />
+    </svg>
+  );
+}
+
+function CardProjectsGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m12 2 9 5-9 5-9-5 9-5z" />
+      <path d="m3 12.5 9 5 9-5" />
+      <path d="m3 17 9 5 9-5" />
+    </svg>
+  );
+}
+
+function CardMeetingsGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="17" rx="3" />
+      <path d="M3 9.5h18M8 2v4M16 2v4" />
+    </svg>
+  );
+}
+
+/** Lee §9 — plug/link glyph for the lead-source quick action. */
+function PlugGlyph() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
+/** Lee §9 — "מאיפה מגיעים הלידים שלך?" chooser. Two tiles that deep-link
+ *  into the integrations page (?open= preselects the integration there).
+ *  Same dialog chrome as InviteMemberDialog. */
+function LeadSourceConnectDialog({ onClose }: { onClose: () => void }) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const options = [
+    {
+      href: "/dashboard/integrations?open=facebook-lead-forms",
+      title: "טופסי לידים של פייסבוק",
+      desc: "קליטת לידים אוטומטית מקמפיינים בפייסבוק",
+    },
+    {
+      href: "/dashboard/integrations?open=lead-webhooks",
+      title: "דפי נחיתה (Webhook חכם)",
+      desc: "חיבור כל דף נחיתה בעזרת Webhook עם זיהוי שדות AI",
+    },
+  ];
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+    >
+      <div
+        dir="rtl"
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card flex w-full max-w-[480px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="סגור"
+            className="grid h-9 w-9 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              aria-hidden="true"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+          <h2 className="text-[17px] font-bold text-[var(--color-fg)]">
+            מאיפה מגיעים הלידים שלך?
+          </h2>
+        </div>
+
+        <div className="flex flex-col gap-3 px-6 py-5">
+          {options.map((opt) => (
+            <Link
+              key={opt.href}
+              href={opt.href}
+              className="block rounded-2xl p-4 text-right ring-1 ring-[var(--color-border-soft)] transition-shadow hover:ring-[var(--color-primary)]"
+            >
+              <div className="text-[14px] font-bold text-[var(--color-fg)]">
+                {opt.title}
+              </div>
+              <p className="mt-1 text-[12px] text-[var(--color-fg-muted)]">
+                {opt.desc}
+              </p>
+            </Link>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -2705,11 +3125,48 @@ function Field({
   );
 }
 
-function SectionTitle({ children }: { children: React.ReactNode }) {
+/** Collapsible form section (NewContactDialog). The body stays MOUNTED
+ *  when collapsed (hidden via CSS) so field values are never lost by
+ *  toggling — the same rule the UTM section always followed. */
+function CollapsibleSection({
+  title,
+  defaultOpen = true,
+  children,
+}: {
+  title: React.ReactNode;
+  defaultOpen?: boolean;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(defaultOpen);
   return (
-    <h3 className="mb-4 text-[16px] font-bold text-[var(--color-fg)]">
-      {children}
-    </h3>
+    <section>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between"
+      >
+        <h3 className="text-[16px] font-bold text-[var(--color-fg)]">
+          {title}
+        </h3>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          className="text-[var(--color-fg-muted)] transition-transform"
+          style={{ transform: open ? "rotate(180deg)" : undefined }}
+        >
+          <path d="m6 9 6 6 6-6" />
+        </svg>
+      </button>
+      <div className={open ? "mt-4" : "hidden"}>{children}</div>
+    </section>
   );
 }
 
@@ -2751,9 +3208,6 @@ function NewContactDialog({
   }));
   const setExtended = (key: keyof typeof extendedInfo, value: string) =>
     setExtendedInfo((prev) => ({ ...prev, [key]: value }));
-  // Persist UTM values across collapses by keeping the section mounted and
-  // only toggling visibility (the corrections doc flagged values being lost).
-  const [utmOpen, setUtmOpen] = React.useState(true);
   const [utm, setUtm] = React.useState<ContactUtm>(
     () => initial?.utm ?? { ...EMPTY_UTM },
   );
@@ -2870,8 +3324,7 @@ function NewContactDialog({
         {/* Scrollable body */}
         <div className="scrollbar-modern flex-1 space-y-8 overflow-y-auto px-6 py-6">
           {/* General */}
-          <section>
-            <SectionTitle>פרטים כלליים</SectionTitle>
+          <CollapsibleSection title="פרטים כלליים">
             <div className="grid grid-cols-2 gap-4">
               <Field label="שם מלא" required error={touched.fullName ? errors.fullName : ""}>
                 <input
@@ -2938,11 +3391,10 @@ function NewContactDialog({
                 ))}
               </div>
             </div>
-          </section>
+          </CollapsibleSection>
 
           {/* Address */}
-          <section>
-            <SectionTitle>פרטי הכתובת</SectionTitle>
+          <CollapsibleSection title="פרטי הכתובת">
             <div className="grid grid-cols-2 gap-4">
               <Field label="עיר / ישוב">
                 <input
@@ -2977,11 +3429,10 @@ function NewContactDialog({
                 />
               </Field>
             </div>
-          </section>
+          </CollapsibleSection>
 
           {/* Financial */}
-          <section>
-            <SectionTitle>הגדרות מערכת פיננסיות</SectionTitle>
+          <CollapsibleSection title="הגדרות מערכת פיננסיות">
             <label className="mb-2 block text-right text-[13px] font-medium text-[var(--color-fg)]">
               פרטי חשבון בנק
             </label>
@@ -3005,41 +3456,12 @@ function NewContactDialog({
                 placeholder="חשבון 123465"
               />
             </div>
-          </section>
+          </CollapsibleSection>
 
-          {/* UTM — collapsible, but ALWAYS mounted so collapsing does not
-              clear values (per dev punch-list). */}
-          <section>
-            <button
-              type="button"
-              onClick={() => setUtmOpen((o) => !o)}
-              className="flex w-full items-center justify-between"
-            >
-              <h3 className="text-[16px] font-bold text-[var(--color-fg)]">
-                מידע שיווקי ומקורות הגעה (UTM)
-              </h3>
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-                className="text-[var(--color-fg-muted)] transition-transform"
-                style={{ transform: utmOpen ? "rotate(180deg)" : undefined }}
-              >
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </button>
-            <div
-              className={[
-                "mt-4 grid grid-cols-3 gap-3",
-                utmOpen ? "" : "hidden",
-              ].join(" ")}
-            >
+          {/* UTM — like every section, stays MOUNTED when collapsed so
+              collapsing does not clear values (per dev punch-list). */}
+          <CollapsibleSection title="מידע שיווקי ומקורות הגעה (UTM)">
+            <div className="grid grid-cols-3 gap-3">
               <Field label="Platform (פלטפורמה)">
                 <input
                   className={inputCls}
@@ -3131,11 +3553,10 @@ function NewContactDialog({
                 />
               </Field>
             </div>
-          </section>
+          </CollapsibleSection>
 
           {/* Custom */}
-          <section>
-            <SectionTitle>שדות מותאמים אישית</SectionTitle>
+          <CollapsibleSection title="שדות מותאמים אישית">
             <div className="grid grid-cols-2 gap-4">
               <Field label="תאריך יום הולדת">
                 <DatePickerTrigger
@@ -3177,7 +3598,7 @@ function NewContactDialog({
                 </Field>
               ))}
             </div>
-          </section>
+          </CollapsibleSection>
         </div>
 
         {/* Footer */}

@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
 import localFont from "next/font/local";
+import { GoogleTagManager } from "@next/third-parties/google";
 import "./globals.css";
 import { NoImageDrag } from "@/components/NoImageDrag";
+
+// Google Tag Manager container (client marketing setup). Configurable so
+// staging/dev can run without firing tags; unset = GTM not rendered.
+const GTM_ID = process.env.NEXT_PUBLIC_GTM_ID;
 
 const talent = localFont({
   src: [
@@ -40,6 +45,10 @@ export default function RootLayout({
       className={`${talent.variable} h-full antialiased`}
       suppressHydrationWarning
     >
+      {/* Renders the GTM loader script AND the <noscript> iframe fallback
+          (the two snippets from the client's brief) in the Next-sanctioned
+          way — after hydration, without blocking first paint. */}
+      {GTM_ID && <GoogleTagManager gtmId={GTM_ID} />}
       <body className="min-h-full" suppressHydrationWarning>
         <NoImageDrag />
         {children}

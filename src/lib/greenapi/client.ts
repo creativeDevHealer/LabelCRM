@@ -76,6 +76,75 @@ export function phoneToChatId(rawPhone: string): string | null {
   return `${intl}@c.us`;
 }
 
+/* ---------------------------------------------------------------------------
+ * Partner API (Lee brief §1) — with a Green API PARTNER account, Label
+ * creates instances programmatically so the user never touches
+ * credentials: click Connect → QR → scan → done. Requires the
+ * GREEN_API_PARTNER_TOKEN env var; without it the UI falls back to the
+ * manual instance-id/token form.
+ * ------------------------------------------------------------------------- */
+
+export function isGreenApiPartnerConfigured(): boolean {
+  return !!process.env.GREEN_API_PARTNER_TOKEN?.trim();
+}
+
+/** Create a fresh instance under the partner account. Returns the
+ *  credentials the rest of the client operates on. */
+export async function createPartnerInstance(
+  name: string,
+): Promise<{ cfg?: GreenApiConfig; error?: string }> {
+  const partnerToken = process.env.GREEN_API_PARTNER_TOKEN?.trim();
+  if (!partnerToken) return { error: "partner token not configured" };
+  try {
+    const resp = await fetch(
+      `https://api.green-api.com/partner/createInstance/${encodeURIComponent(partnerToken)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      },
+    );
+    if (!resp.ok) {
+      return { error: `partner createInstance ${resp.status}: ${await resp.text()}` };
+    }
+    const json = (await resp.json()) as {
+      idInstance?: number | string;
+      apiTokenInstance?: string;
+    };
+    if (!json.idInstance || !json.apiTokenInstance) {
+      return { error: "partner createInstance: malformed response" };
+    }
+    return {
+      cfg: {
+        instance_id: String(json.idInstance),
+        api_token: json.apiTokenInstance,
+      },
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** Delete a partner-created instance (best-effort, on disconnect). */
+export async function deletePartnerInstance(
+  instanceId: string,
+): Promise<void> {
+  const partnerToken = process.env.GREEN_API_PARTNER_TOKEN?.trim();
+  if (!partnerToken) return;
+  try {
+    await fetch(
+      `https://api.green-api.com/partner/deleteInstanceAccount/${encodeURIComponent(partnerToken)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idInstance: Number(instanceId) }),
+      },
+    );
+  } catch {
+    /* best-effort */
+  }
+}
+
 export async function sendWhatsAppMessage(
   cfg: GreenApiConfig,
   opts: { phone: string; message: string },

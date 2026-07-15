@@ -3,11 +3,12 @@
 /* eslint-disable @next/next/no-img-element */
 
 import * as React from "react";
-import { ButtonSpinner } from "@/components/ui/Spinner";
+import { ButtonSpinner, Spinner } from "@/components/ui/Spinner";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import type { Broadcast, BroadcastChannel } from "@/lib/db/broadcasts";
 import {
   saveWhatsAppCredentialsAction,
+  connectWhatsAppAction,
   whatsAppStatusAction,
   disconnectWhatsAppAction,
   listBroadcastContactsAction,
@@ -78,9 +79,13 @@ function estimateSeconds(
 export function BroadcastView({
   gmailConnected,
   gmailEmail,
+  qaBypass = false,
 }: {
   gmailConnected: boolean;
   gmailEmail: string;
+  /** Lee §1 QA — allow continuing past step 1 without a connected channel
+   *  (send stays server-validated). Enabled via BROADCAST_QA_BYPASS=1. */
+  qaBypass?: boolean;
 }) {
   const { toast, showToast, dismissToast } = useToast();
 
@@ -94,6 +99,12 @@ export function BroadcastView({
   const [apiToken, setApiToken] = React.useState("");
   const [savingCreds, setSavingCreds] = React.useState(false);
   const [credsError, setCredsError] = React.useState<string | null>(null);
+
+  // Lee §1 — one-click partner connect: true from the button click until the
+  // QR arrives (fresh instances boot for ~10-30s), bounded by a ~90s timeout.
+  const [connectingWa, setConnectingWa] = React.useState(false);
+  const [connectError, setConnectError] = React.useState<string | null>(null);
+  const connectStartedAt = React.useRef<number | null>(null);
 
   // Recipients
   const [contacts, setContacts] = React.useState<BroadcastContact[]>([]);
@@ -171,6 +182,25 @@ export function BroadcastView({
       window.clearInterval(id);
     };
   }, [waPollActive]);
+
+  // Lee §1 — resolve the "מכין את החיבור" phase: stop once the QR is ready
+  // (or the scan already completed), or give up after ~90s of polling.
+  React.useEffect(() => {
+    if (!connectingWa || !wa) return;
+    if (wa.state === "authorized" || (wa.state === "notAuthorized" && wa.qr)) {
+      setConnectingWa(false);
+      connectStartedAt.current = null;
+      return;
+    }
+    if (
+      connectStartedAt.current !== null &&
+      Date.now() - connectStartedAt.current > 90_000
+    ) {
+      setConnectingWa(false);
+      connectStartedAt.current = null;
+      setConnectError("הכנת החיבור מתעכבת — נסה שוב בעוד רגע");
+    }
+  }, [connectingWa, wa]);
 
   /* ------------------- active broadcast polling (§8.9) ------------------ */
 
@@ -282,15 +312,39 @@ export function BroadcastView({
     if (res.status) setWa(res.status);
   }
 
+  // Lee §1 — one-click connect (partner mode): mint the instance server-side,
+  // then let the 4s status poll surface the QR once the instance boots.
+  async function connectWa() {
+    setConnectError(null);
+    setConnectingWa(true);
+    connectStartedAt.current = Date.now();
+    const res = await connectWhatsAppAction();
+    if (res.error) {
+      setConnectingWa(false);
+      connectStartedAt.current = null;
+      setConnectError(res.error);
+      return;
+    }
+    if (res.status) setWa(res.status);
+  }
+
   async function disconnectWa() {
     const res = await disconnectWhatsAppAction();
     if (res.error) {
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    setWa({ configured: false, state: "disconnected", qr: null });
+    setWa((prev) => ({
+      configured: false,
+      state: "disconnected",
+      qr: null,
+      partnerMode: prev?.partnerMode ?? false,
+    }));
     setInstanceId("");
     setApiToken("");
+    setConnectingWa(false);
+    setConnectError(null);
+    connectStartedAt.current = null;
     showToast("חיבור ה-WhatsApp נותק");
   }
 
@@ -361,9 +415,16 @@ export function BroadcastView({
 
   /* ------------------------------- render ------------------------------- */
 
+  // Lee §1 QA — bypass only relaxes the step-1 connection requirement; the
+  // §8.11 running-broadcast block and server-side send validation still hold.
+  const bypassingConnection =
+    qaBypass && step === 1 && !!channel && !channelConnected(channel);
+
   const canContinue =
     step === 1
-      ? !!channel && channelConnected(channel) && !runningByChannel[channel]
+      ? !!channel &&
+        (channelConnected(channel) || qaBypass) &&
+        !runningByChannel[channel]
       : step === 2
         ? selectedContacts.length > 0
         : step === 3
@@ -467,6 +528,9 @@ export function BroadcastView({
                     credsError={credsError}
                     onSaveCreds={saveCreds}
                     onDisconnectWa={disconnectWa}
+                    connectingWa={connectingWa}
+                    connectError={connectError}
+                    onConnectWa={connectWa}
                   />
                 )}
 
@@ -532,14 +596,21 @@ export function BroadcastView({
                 )}
 
                 {step < 4 ? (
-                  <button
-                    type="button"
-                    onClick={() => setStep((s) => (s + 1) as Step)}
-                    disabled={!canContinue}
-                    className="rounded-full bg-[var(--color-primary)] px-5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    המשך
-                  </button>
+                  <div className="flex items-center gap-3">
+                    {bypassingConnection && (
+                      <span className="rounded-full bg-[#FFF7E5] px-2.5 py-1 text-[11px] font-semibold text-[#92600A]">
+                        מצב בדיקות — ללא חיבור
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setStep((s) => (s + 1) as Step)}
+                      disabled={!canContinue}
+                      className="rounded-full bg-[var(--color-primary)] px-5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      המשך
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -586,6 +657,9 @@ function StepChannel({
   credsError,
   onSaveCreds,
   onDisconnectWa,
+  connectingWa,
+  connectError,
+  onConnectWa,
 }: {
   channel: BroadcastChannel | null;
   onSelect: (c: BroadcastChannel) => void;
@@ -601,6 +675,9 @@ function StepChannel({
   credsError: string | null;
   onSaveCreds: () => void;
   onDisconnectWa: () => void;
+  connectingWa: boolean;
+  connectError: string | null;
+  onConnectWa: () => void;
 }) {
   const waConnected = wa?.state === "authorized";
 
@@ -641,7 +718,78 @@ function StepChannel({
             חיבור WhatsApp
           </h3>
 
-          {!wa?.configured ||
+          {/* Lee §1 — partner mode: one-click connect instead of manual
+              Instance ID / API Token credentials. */}
+          {wa?.partnerMode ? (
+            wa.state === "notAuthorized" && wa.qr ? (
+              <div className="mt-3 flex flex-col items-center gap-3 text-center">
+                <p className="text-[13px] text-[var(--color-fg-muted)]">
+                  סרוק עם WhatsApp בטלפון: הגדרות ← מכשירים מקושרים ← קישור
+                  מכשיר
+                </p>
+                <img
+                  src={`data:image/png;base64,${wa.qr}`}
+                  alt="WhatsApp QR"
+                  className="h-56 w-56 rounded-xl border border-[var(--color-border-soft)] bg-white p-2"
+                />
+                <p className="text-[12px] text-[var(--color-fg-muted)]">
+                  ממתין לסריקה… הסטטוס מתעדכן אוטומטית
+                </p>
+                <button
+                  type="button"
+                  onClick={onDisconnectWa}
+                  className="text-[12px] font-semibold text-[var(--color-fg-muted)] underline hover:text-[var(--color-fg)]"
+                >
+                  ביטול והתחלה מחדש
+                </button>
+              </div>
+            ) : connectingWa ||
+              (wa.configured && wa.state !== "blocked") ? (
+              <div className="mt-3 flex flex-col items-center gap-3 py-4 text-center">
+                <Spinner size={24} label="מכין את החיבור" />
+                <p className="text-[14px] font-semibold text-[var(--color-fg)]">
+                  מכין את החיבור...
+                </p>
+                <p className="text-[12px] text-[var(--color-fg-muted)]">
+                  יצירת החיבור עשויה לקחת עד כדקה — קוד ה-QR יופיע כאן
+                  אוטומטית
+                </p>
+              </div>
+            ) : (
+              <div className="mt-3 flex flex-col gap-3">
+                <p className="text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                  לחיצה אחת יוצרת את החיבור — לאחר מכן פשוט סרוק קוד QR
+                  מהטלפון.
+                </p>
+                {wa.state === "blocked" && (
+                  <p className="rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
+                    החיבור הקודם נחסם ב-Green API — נתק ונסה להתחבר מחדש.
+                  </p>
+                )}
+                {connectError && (
+                  <p className="rounded-lg bg-[#FFE0E2] px-3 py-2 text-[12px] font-medium text-[var(--color-fg)]">
+                    {connectError}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  onClick={onConnectWa}
+                  className="w-full rounded-xl bg-[var(--color-primary)] px-6 py-3 text-[15px] font-bold text-white transition-colors hover:bg-[var(--color-primary-strong)]"
+                >
+                  חיבור WhatsApp
+                </button>
+                {wa.configured && (
+                  <button
+                    type="button"
+                    onClick={onDisconnectWa}
+                    className="self-center text-[12px] font-semibold text-[var(--color-fg-muted)] underline hover:text-[var(--color-fg)]"
+                  >
+                    ניתוק החיבור הקיים
+                  </button>
+                )}
+              </div>
+            )
+          ) : !wa?.configured ||
           wa.state === "disconnected" ||
           wa.state === "blocked" ||
           wa.state === "unknown" ? (
@@ -708,6 +856,10 @@ function StepChannel({
                   <ButtonSpinner loading={savingCreds} />
                 </button>
               </div>
+              <p className="text-[12px] text-[var(--color-fg-muted)]">
+                חיבור בלחיצה אחת (ללא הזנת פרטים) זמין עם חשבון שותף של Green
+                API.
+              </p>
             </div>
           ) : (
             /* configured, waiting for scan / starting */

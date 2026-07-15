@@ -115,6 +115,25 @@ export async function listContacts(): Promise<Contact[]> {
   return (data as ContactRow[]).map(rowToContact);
 }
 
+/** Lee brief §6 — meetings-per-contact counts for the kanban card
+ *  indicators (tasks/projects counts derive client-side from data the
+ *  contacts page already loads). */
+export async function getContactMeetingCounts(): Promise<Record<string, number>> {
+  if (!(await crmReadAllowed())) return {};
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return {};
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("contact_meetings")
+    .select("contact_id")
+    .eq("team_id", teamId);
+  const counts: Record<string, number> = {};
+  for (const row of (data ?? []) as { contact_id: string }[]) {
+    counts[row.contact_id] = (counts[row.contact_id] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export async function createContact(
   input: ContactInput,
 ): Promise<{ data?: Contact; error?: string }> {

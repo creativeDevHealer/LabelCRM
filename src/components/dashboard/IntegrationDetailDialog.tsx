@@ -1,12 +1,14 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   connectIntegrationAction,
   disconnectIntegrationAction,
 } from "@/app/dashboard/integrations/actions";
 import type { Integration } from "@/lib/db/integrations-catalog";
 import { BrandIcon } from "@/components/dashboard/IntegrationBrandIcons";
+import { LeadWebhooksPanel } from "@/components/dashboard/LeadWebhooksPanel";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 
@@ -100,6 +102,17 @@ export function IntegrationDetailDialog({
                 <h3 className="text-[22px] font-bold text-[var(--color-fg)]">
                   {integration.name}
                 </h3>
+                {/* English brand under the Hebrew title (Lee §2) —
+                    small muted LTR line, right-aligned to sit under
+                    the RTL title. */}
+                {integration.brandName && (
+                  <p
+                    dir="ltr"
+                    className="mt-0.5 text-right text-[11.5px] text-[var(--color-fg-muted)]"
+                  >
+                    {integration.brandName}
+                  </p>
+                )}
                 {integration.verified && (
                   <p className="mt-1 inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--color-primary-strong)]">
                     <VerifiedGlyph />
@@ -239,6 +252,35 @@ function ConfigPane({
         onDisconnect={handleDisconnect}
       />
     );
+  }
+
+  // ---------- Custom (bespoke per-integration panels) ----------
+  if (integration.setup?.type === "custom") {
+    // Lee §8 — landing-page lead webhooks get a full management panel.
+    if (integration.id === "lead-webhooks") {
+      return <LeadWebhooksPanel />;
+    }
+    // WhatsApp via Green API — the actual connect flow (credentials +
+    // QR scan) lives on the broadcast screen; point the user there.
+    if (integration.id === "whatsapp-green") {
+      return (
+        <div className="text-right">
+          <h4 className="text-[16px] font-bold text-[var(--color-fg)]">
+            {heading}
+          </h4>
+          <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+            החיבור מתבצע ממסך התפוצות — שם מזינים את פרטי ה-Instance של
+            Green API וסורקים את קוד ה-QR.
+          </p>
+          <Link
+            href="/dashboard/broadcast"
+            className="mt-5 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+          >
+            למסך התפוצות
+          </Link>
+        </div>
+      );
+    }
   }
 
   // ---------- Manual / fallback ----------

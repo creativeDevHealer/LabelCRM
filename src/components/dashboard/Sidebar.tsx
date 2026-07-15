@@ -55,7 +55,6 @@ const SECONDARY_GROUP: NavItem[] = [
   // Dev Corrections §8/§9 — WhatsApp/Email broadcasts. Rendered via
   // MaskedIcon, so the paper-plane "send" asset recolors like the rest.
   { label: "תפוצות", href: "/dashboard/broadcast", icon: "/assets/send.svg" },
-  { label: "ניהול משתמשים", href: "/dashboard/users", icon: `${ICON_BASE}/user-setting.svg` },
   // Spec 8 / 10.1 — WhatsApp module is HIDDEN from the sidebar until
   // a backend path is picked (Baileys vs Trengo vs popup). The
   // `/dashboard/whatsapp` route + WhatsAppView scaffold remain in the
@@ -77,6 +76,11 @@ const HREF_MODULE: Record<string, PermissionModule> = {
 
 const FOOTER_GROUP: NavItem[] = [
   { label: "אינטגרציות", href: "/dashboard/integrations", icon: `${ICON_BASE}/plugin.svg` },
+  // Lee brief §11 — user management sits between integrations and
+  // settings (configured less often than integrations, more often than
+  // advanced settings). Moving it here also takes it out of the
+  // reorderable group; stale saved orders referencing it are ignored.
+  { label: "ניהול משתמשים", href: "/dashboard/users", icon: `${ICON_BASE}/user-setting.svg` },
   { label: "הגדרות מערכת", href: "/dashboard/settings", icon: `${ICON_BASE}/setting.svg` },
 ];
 

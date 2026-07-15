@@ -25,8 +25,11 @@ import {
   disconnectUserIntegration,
 } from "@/lib/db/integrations";
 import {
+  createPartnerInstance,
+  deletePartnerInstance,
   getInstanceState,
   getQrCode,
+  isGreenApiPartnerConfigured,
   type GreenApiConfig,
   type GreenApiState,
 } from "@/lib/greenapi/client";
@@ -40,6 +43,9 @@ export type WhatsAppStatus = {
   state: GreenApiState | "disconnected";
   /** Base64 PNG while a QR scan is pending. */
   qr: string | null;
+  /** True when the one-click QR flow is available (partner token set) —
+   *  the UI then hides the manual credentials form entirely. */
+  partnerMode: boolean;
 };
 
 async function loadGreenApiConfig(): Promise<GreenApiConfig | null> {
@@ -77,10 +83,41 @@ export async function saveWhatsAppCredentialsAction(input: {
   return { status: await whatsAppStatusAction() };
 }
 
+/** Lee brief §1 — one-click connect: with a partner token configured we
+ *  mint the Green API instance server-side, so the user's whole flow is
+ *  Connect → scan QR. Reuses an existing instance if one is saved. */
+export async function connectWhatsAppAction(): Promise<{
+  status?: WhatsAppStatus;
+  error?: string;
+}> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  if (!isGreenApiPartnerConfigured()) {
+    return { error: "חיבור בלחיצה אינו מוגדר בשרת (חסר GREEN_API_PARTNER_TOKEN)" };
+  }
+  const existing = await loadGreenApiConfig();
+  if (!existing) {
+    const created = await createPartnerInstance(`labelcrm-${Date.now()}`);
+    if (created.error || !created.cfg) {
+      return { error: `יצירת חיבור נכשלה: ${created.error}` };
+    }
+    const res = await upsertUserIntegration({
+      integrationId: "whatsapp-green",
+      state: "waiting",
+      config: { ...created.cfg, partner_created: true },
+    });
+    if (res.error) return { error: res.error };
+    // Fresh instances take a moment to boot before the QR is available.
+  }
+  return { status: await whatsAppStatusAction() };
+}
+
 /** Poll connection state; returns the QR while a scan is pending. */
 export async function whatsAppStatusAction(): Promise<WhatsAppStatus> {
+  const partnerMode = isGreenApiPartnerConfigured();
   const cfg = await loadGreenApiConfig();
-  if (!cfg) return { configured: false, state: "disconnected", qr: null };
+  if (!cfg)
+    return { configured: false, state: "disconnected", qr: null, partnerMode };
   const state = await getInstanceState(cfg);
   let qr: string | null = null;
   if (state === "notAuthorized") qr = await getQrCode(cfg);
@@ -93,10 +130,20 @@ export async function whatsAppStatusAction(): Promise<WhatsAppStatus> {
       config: cfg,
     });
   }
-  return { configured: true, state, qr };
+  return { configured: true, state, qr, partnerMode };
 }
 
 export async function disconnectWhatsAppAction(): Promise<{ error?: string }> {
+  // Partner-created instances are deleted at Green API too so they don't
+  // accumulate billing under the partner account.
+  const integrations = await listUserIntegrations();
+  const row = integrations.find((i) => i.integrationId === "whatsapp-green");
+  const cfg = row?.config as
+    | (Partial<GreenApiConfig> & { partner_created?: boolean })
+    | undefined;
+  if (cfg?.partner_created && cfg.instance_id) {
+    await deletePartnerInstance(cfg.instance_id);
+  }
   const res = await disconnectUserIntegration("whatsapp-green");
   revalidatePath("/dashboard/integrations");
   return res;
