@@ -36,14 +36,16 @@ export default async function DashboardLayout({
   const { enforced: enforceBilling, hasAccess, subscription } =
     await resolveBillingGate();
 
-  // Dev Corrections §16 — hide the sidebar upgrade upsell while the user is
-  // in trial or has an active paid subscription. resolveBillingGate() only
-  // resolves the subscription when enforcement is on, so fetch it directly.
+  // Dev Corrections §16 + client request (2026-07-17): the sidebar upgrade
+  // upsell is fully hidden for now. The card/pill components and the
+  // trial/subscription logic below are kept so re-enabling is a one-line
+  // change (drop the `&& false`).
   const currentSubscription = await getCurrentSubscription();
-  const showUpgrade = !(
-    currentSubscription?.trialActive ||
-    subscriptionGrantsAccess(currentSubscription)
-  );
+  const showUpgrade =
+    !(
+      currentSubscription?.trialActive ||
+      subscriptionGrantsAccess(currentSubscription)
+    ) && false;
 
   // Name fallback chain: profiles.full_name (set during onboarding) →
   // OAuth metadata (Google etc. store the display name here) → email.

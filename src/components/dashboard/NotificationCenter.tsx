@@ -182,7 +182,10 @@ export function NotificationCenter({
       role="dialog"
       aria-label="התראות"
       dir="rtl"
-      className="dialog-anim-card absolute left-0 top-full z-[60] mt-3 flex max-h-[640px] w-[380px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)]"
+      // On phones the 380px panel can't anchor to the bell without spilling
+      // off-screen — pin it across the viewport just under the 80px header;
+      // ≥sm restores the anchored dropdown.
+      className="dialog-anim-card fixed inset-x-3 top-[88px] z-[60] flex max-h-[70dvh] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)] sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-3 sm:max-h-[640px] sm:w-[380px]"
     >
       {settingsOpen ? (
         <PreferencesView

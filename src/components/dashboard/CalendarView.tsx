@@ -1295,14 +1295,18 @@ function MonthGrid({
     calendars.find((c) => c.id === id)?.color ?? "#7DD3FC";
 
   return (
-    <div className="grid h-full min-w-[720px] grid-rows-[auto_1fr]">
+    // Mobile-first month view: the 7-column grid compresses to the viewport
+    // (Google-Calendar style) — event chips collapse to colored dots and
+    // weekday names to initials; ≥sm restores the full desktop grid.
+    <div className="grid h-full min-w-0 grid-rows-[auto_1fr] sm:min-w-[720px]">
       <div className="grid grid-cols-7 border-b border-[var(--color-border-soft)] bg-white">
-        {WEEKDAYS_HE.map((w) => (
+        {WEEKDAYS_HE.map((w, i) => (
           <div
             key={w}
-            className="px-3 py-2 text-center text-[12px] font-medium text-[var(--color-fg-muted)]"
+            className="px-1 py-2 text-center text-[12px] font-medium text-[var(--color-fg-muted)] sm:px-3"
           >
-            {w}
+            <span className="sm:hidden">{WEEKDAYS_HE_SHORT[i]}</span>
+            <span className="hidden sm:inline">{w}</span>
           </div>
         ))}
       </div>
@@ -1318,15 +1322,15 @@ function MonthGrid({
               type="button"
               onClick={() => onPickDay(d)}
               className={[
-                "flex flex-col items-stretch border border-[var(--color-border-soft)] p-2 text-right transition-colors hover:bg-[var(--color-bg-soft)]/50",
+                "flex min-w-0 flex-col items-stretch border border-[var(--color-border-soft)] p-1 text-right transition-colors hover:bg-[var(--color-bg-soft)]/50 sm:p-2",
                 isThisMonth ? "bg-white" : "bg-[var(--color-bg-soft)]/30",
               ].join(" ")}
             >
               <span
                 className={[
-                  "self-start text-[13px] font-semibold",
+                  "self-start text-[12px] font-semibold sm:text-[13px]",
                   isToday
-                    ? "grid h-7 w-7 place-items-center rounded-full bg-[var(--color-primary)] text-white"
+                    ? "grid h-6 w-6 place-items-center rounded-full bg-[var(--color-primary)] text-white sm:h-7 sm:w-7"
                     : isThisMonth
                       ? "text-[var(--color-fg)]"
                       : "text-[var(--color-fg-subtle)]",
@@ -1334,7 +1338,24 @@ function MonthGrid({
               >
                 {d.getDate()}
               </span>
-              <span className="mt-1 flex flex-col gap-0.5">
+              {/* Phones: dots only — cells are ~55px wide, chips can't fit.
+                  Tapping the day opens it, which is the touch affordance. */}
+              <span className="mt-1 flex flex-wrap items-center gap-0.5 sm:hidden">
+                {dayEvents.map((e) => (
+                  <span
+                    key={e.id}
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: calColor(e.calendarId) }}
+                  />
+                ))}
+                {overflow > 0 && (
+                  <span className="text-[9px] leading-none text-[var(--color-fg-muted)]">
+                    +{overflow}
+                  </span>
+                )}
+              </span>
+              <span className="mt-1 hidden flex-col gap-0.5 sm:flex">
                 {dayEvents.map((e) => (
                   // Chip stays as the click target. A small arrow-out
                   // glyph at the visual left telegraphs "click to open"
