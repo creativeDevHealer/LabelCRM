@@ -70,7 +70,14 @@ import {
 } from "@/app/dashboard/contacts/actions";
 import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
 import type { ContactStatusDef } from "@/app/dashboard/contacts/status-actions";
+import {
+  listContactGroupsAction,
+  addContactsToGroupAction,
+} from "@/app/dashboard/contacts/group-actions";
+import type { ContactGroup } from "@/lib/db/contact-groups-types";
 import { ContactStatusConfigDialog } from "@/components/dashboard/ContactStatusConfigDialog";
+import { ContactGroupsDialog } from "@/components/dashboard/ContactGroupsDialog";
+import { AddToGroupMenu } from "@/components/dashboard/AddToGroupMenu";
 import { ContactDrawerPanel } from "@/components/dashboard/ContactDrawerPanel";
 import {
   InlineEditCell,
@@ -407,6 +414,19 @@ export function ContactsView({
   const [statusConfigOpen, setStatusConfigOpen] = React.useState(false);
   // Lee §9 — "connect a lead source" quick-action dialog.
   const [leadSourceOpen, setLeadSourceOpen] = React.useState(false);
+  // Contact groups / segments — reusable broadcast recipient lists.
+  const [groups, setGroups] = React.useState<ContactGroup[]>([]);
+  const [groupsOpen, setGroupsOpen] = React.useState(false);
+  const [addingToGroup, setAddingToGroup] = React.useState(false);
+  React.useEffect(() => {
+    let cancelled = false;
+    void listContactGroupsAction().then((g) => {
+      if (!cancelled) setGroups(g);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const statusNames = React.useMemo<string[]>(
     () =>
       statusDefs.length
@@ -965,6 +985,28 @@ export function ContactsView({
   };
 
   const clearSelection = () => setSelected(new Set());
+
+  // Add the current selection to a static group, then refresh member counts.
+  const addSelectedToGroup = async (groupId: string) => {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    setAddingToGroup(true);
+    try {
+      const res = await addContactsToGroupAction(groupId, ids);
+      if (res.error) {
+        setErrorToast(res.error);
+        return;
+      }
+      const group = groups.find((g) => g.id === groupId);
+      showToast(
+        `נוספו ${res.added ?? ids.length} אנשי קשר לקבוצה${group ? ` "${group.name}"` : ""}`,
+      );
+      setGroups(await listContactGroupsAction());
+      clearSelection();
+    } finally {
+      setAddingToGroup(false);
+    }
+  };
 
   const deleteContactsById = (ids: string[]) => {
     if (ids.length === 0) return;
@@ -1548,6 +1590,18 @@ export function ContactsView({
             >
               <StatusSettingsGlyph />
               <span>ניהול סטטוסים</span>
+            </button>
+          )}
+          {/* Contact groups / segments manager — reusable broadcast lists. */}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setGroupsOpen(true)}
+              title="יצירה וניהול של קבוצות אנשי קשר לתפוצות"
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <GroupsGlyph />
+              <span>ניהול קבוצות</span>
             </button>
           )}
           {/* Lee §9 — quick entry point for wiring a lead source (Facebook
@@ -2455,6 +2509,16 @@ export function ContactsView({
         <LeadSourceConnectDialog onClose={() => setLeadSourceOpen(false)} />
       )}
 
+      {/* Contact groups / segments manager. */}
+      {groupsOpen && (
+        <ContactGroupsDialog
+          initialGroups={groups}
+          statusOptions={statusNames}
+          onClose={() => setGroupsOpen(false)}
+          onChanged={setGroups}
+        />
+      )}
+
       {namePrompt && (
         <div
           role="dialog"
@@ -2519,6 +2583,16 @@ export function ContactsView({
           dot: colorsOfStatus(name).dot,
         }))}
         onStatusChange={(v) => setStatusForSelected(v as ContactStatus)}
+        extras={
+          canEdit ? (
+            <AddToGroupMenu
+              groups={groups}
+              busy={addingToGroup}
+              onAdd={(groupId) => void addSelectedToGroup(groupId)}
+              onManage={() => setGroupsOpen(true)}
+            />
+          ) : undefined
+        }
       />
 
       {/* Project-wide toast — see src/components/ui/Toast.tsx. */}
@@ -2885,15 +2959,15 @@ function ContactsKanbanCardBody({
   counts?: ContactRelationCounts;
 }) {
   const secondary = contact.phone || contact.email;
-  // Lee §6 — relation chips: only chips with a positive count render; when
-  // every count is zero the row disappears entirely.
-  const chips = counts
-    ? ([
-        { key: "tasks", count: counts.tasks, label: "משימות פתוחות", icon: <CardTasksGlyph /> },
-        { key: "projects", count: counts.projects, label: "פרויקטים", icon: <CardProjectsGlyph /> },
-        { key: "meetings", count: counts.meetings, label: "פגישות", icon: <CardMeetingsGlyph /> },
-      ] as const).filter((chip) => chip.count > 0)
-    : [];
+  // Lee §6 — relation chips: all three (tasks / projects / meetings) always
+  // render for consistent scanning; chips with a zero count are dimmed so an
+  // actively-connected contact still stands out at a glance.
+  const c = counts ?? { tasks: 0, projects: 0, meetings: 0 };
+  const chips = [
+    { key: "tasks", count: c.tasks, label: "משימות פתוחות", icon: <CardTasksGlyph /> },
+    { key: "projects", count: c.projects, label: "פרויקטים", icon: <CardProjectsGlyph /> },
+    { key: "meetings", count: c.meetings, label: "פגישות", icon: <CardMeetingsGlyph /> },
+  ] as const;
   return (
     <>
       <h4 className="line-clamp-2 text-[14px] font-bold text-[var(--color-fg)]">
@@ -2909,20 +2983,23 @@ function ContactsKanbanCardBody({
           <span dir="ltr">{secondary}</span>
         </div>
       )}
-      {chips.length > 0 && (
-        <div className="mt-1.5 flex items-center gap-2">
-          {chips.map((chip) => (
-            <span
-              key={chip.key}
-              title={chip.label}
-              className="inline-flex items-center gap-1 text-[11px] text-[var(--color-fg-muted)]"
-            >
-              {chip.icon}
-              {chip.count}
-            </span>
-          ))}
-        </div>
-      )}
+      <div className="mt-1.5 flex items-center gap-2.5">
+        {chips.map((chip) => (
+          <span
+            key={chip.key}
+            title={`${chip.label}: ${chip.count}`}
+            className={[
+              "inline-flex items-center gap-1 text-[11px] tabular-nums",
+              chip.count > 0
+                ? "font-medium text-[var(--color-fg-muted)]"
+                : "text-[var(--color-fg-subtle)] opacity-55",
+            ].join(" ")}
+          >
+            {chip.icon}
+            {chip.count}
+          </span>
+        ))}
+      </div>
     </>
   );
 }
@@ -3009,6 +3086,26 @@ function PlugGlyph() {
     >
       <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
       <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+    </svg>
+  );
+}
+
+function GroupsGlyph() {
+  return (
+    <svg
+      width="15"
+      height="15"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
     </svg>
   );
 }

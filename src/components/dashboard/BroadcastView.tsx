@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import { ButtonSpinner, Spinner } from "@/components/ui/Spinner";
+import { Skeleton } from "@/components/ui/Skeleton";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import type { Broadcast, BroadcastChannel } from "@/lib/db/broadcasts";
 import {
@@ -20,6 +21,13 @@ import {
   type WhatsAppStatus,
   type BroadcastContact,
 } from "@/app/dashboard/broadcast/actions";
+import {
+  listContactGroupsAction,
+  listContactStatusesAction,
+  resolveGroupContactsAction,
+} from "@/app/dashboard/contacts/group-actions";
+import type { ContactGroup } from "@/lib/db/contact-groups-types";
+import { CONTACT_TYPES } from "@/lib/db/contact-types";
 
 /* ===========================================================================
  * BroadcastView — Dev Corrections §8 (WhatsApp) + §9 (Email) broadcast
@@ -76,6 +84,58 @@ function estimateSeconds(
   return (batches - 1) * delaySeconds + batches * 5;
 }
 
+/** Loading placeholder that mirrors the wizard card (stepper + channel
+ *  cards + footer) so the layout doesn't flash in on first load. */
+function BroadcastSkeleton() {
+  return (
+    <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white">
+      {/* Stepper */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <React.Fragment key={i}>
+            {i > 0 && (
+              <span className="h-px w-6 bg-[var(--color-border-soft)]" />
+            )}
+            <div className="flex items-center gap-2">
+              <Skeleton variant="circle" width={28} height={28} />
+              <Skeleton width={54} height={12} />
+            </div>
+          </React.Fragment>
+        ))}
+      </div>
+
+      {/* Body — question line + two channel cards */}
+      <div className="px-4 py-6 sm:px-6">
+        <div className="mb-6 flex justify-start">
+          <Skeleton width={200} height={14} />
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          {Array.from({ length: 2 }).map((_, i) => (
+            <div
+              key={i}
+              className="rounded-2xl border border-[var(--color-border-soft)] p-5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <Skeleton variant="rect" width={72} height={22} />
+                <Skeleton width={100} height={16} />
+              </div>
+              <div className="mt-4 flex justify-start">
+                <Skeleton width="85%" height={12} />
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Footer — continue button */}
+      <div className="flex items-center justify-between gap-3 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-4 py-4 sm:px-6">
+        <span aria-hidden="true" />
+        <Skeleton variant="rect" width={96} height={40} />
+      </div>
+    </div>
+  );
+}
+
 export function BroadcastView({
   gmailConnected,
   gmailEmail,
@@ -110,6 +170,12 @@ export function BroadcastView({
   const [contacts, setContacts] = React.useState<BroadcastContact[]>([]);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [search, setSearch] = React.useState("");
+  // Segment/group selection — filter by type/status, or pull a whole group.
+  const [typeFilter, setTypeFilter] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState("");
+  const [groups, setGroups] = React.useState<ContactGroup[]>([]);
+  const [statusOptions, setStatusOptions] = React.useState<string[]>([]);
+  const [groupBusy, setGroupBusy] = React.useState(false);
 
   // Composer
   const [subject, setSubject] = React.useState("");
@@ -135,17 +201,22 @@ export function BroadcastView({
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [status, list, runningWa, runningEmail, past] = await Promise.all([
-        whatsAppStatusAction(),
-        listBroadcastContactsAction(),
-        getRunningBroadcastAction("whatsapp"),
-        getRunningBroadcastAction("email"),
-        listBroadcastsAction(),
-      ]);
+      const [status, list, runningWa, runningEmail, past, grps, statuses] =
+        await Promise.all([
+          whatsAppStatusAction(),
+          listBroadcastContactsAction(),
+          getRunningBroadcastAction("whatsapp"),
+          getRunningBroadcastAction("email"),
+          listBroadcastsAction(),
+          listContactGroupsAction(),
+          listContactStatusesAction(),
+        ]);
       if (cancelled) return;
       setWa(status);
       setContacts(list);
       setHistory(past);
+      setGroups(grps);
+      setStatusOptions(statuses.map((s) => s.name));
       const map: Partial<Record<BroadcastChannel, Broadcast>> = {};
       if (runningWa) map.whatsapp = runningWa;
       if (runningEmail) map.email = runningEmail;
@@ -244,14 +315,17 @@ export function BroadcastView({
 
   const filteredContacts = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter(
-      (c) =>
+    return contacts.filter((c) => {
+      if (typeFilter && c.type !== typeFilter) return false;
+      if (statusFilter && c.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
         c.name.toLowerCase().includes(q) ||
         c.phone.toLowerCase().includes(q) ||
-        c.email.toLowerCase().includes(q),
-    );
-  }, [contacts, search]);
+        c.email.toLowerCase().includes(q)
+      );
+    });
+  }, [contacts, search, typeFilter, statusFilter]);
 
   const eligibleFiltered = filteredContacts.filter(isEligible);
   const skippedCount = contacts.length - contacts.filter(isEligible).length;
@@ -284,6 +358,31 @@ export function BroadcastView({
       return next;
     });
   };
+
+  // Pull a whole group/segment into the selection. Membership is resolved
+  // server-side (static list or dynamic rule), then filtered to recipients
+  // eligible for the current channel (phone / email present).
+  async function selectGroup(groupId: string) {
+    if (!groupId || !channel) return;
+    setGroupBusy(true);
+    const members = await resolveGroupContactsAction(groupId);
+    setGroupBusy(false);
+    const eligibleIds = members
+      .filter((m) => (channel === "whatsapp" ? m.phone.trim() : m.email.trim()))
+      .map((m) => m.id);
+    const group = groups.find((g) => g.id === groupId);
+    if (eligibleIds.length === 0) {
+      showToast({
+        message: `אין נמענים כשירים בקבוצה${group ? ` "${group.name}"` : ""}`,
+        variant: "error",
+      });
+      return;
+    }
+    setSelected((prev) => new Set([...prev, ...eligibleIds]));
+    showToast(
+      `נוספו ${eligibleIds.length} נמענים${group ? ` מהקבוצה "${group.name}"` : ""}`,
+    );
+  }
 
   // §8.8 — live ETA, recomputed on every change.
   const etaSec = estimateSeconds(
@@ -462,9 +561,7 @@ export function BroadcastView({
       <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex w-full max-w-[860px] flex-col gap-6">
           {loading ? (
-            <div className="grid h-48 place-items-center text-[14px] text-[var(--color-fg-muted)]">
-              טוען…
-            </div>
+            <BroadcastSkeleton />
           ) : active ? (
             <ActiveBroadcastPanel
               broadcast={active}
@@ -545,6 +642,14 @@ export function BroadcastView({
                     onToggleAll={toggleAll}
                     search={search}
                     onSearch={setSearch}
+                    typeFilter={typeFilter}
+                    onTypeFilter={setTypeFilter}
+                    statusFilter={statusFilter}
+                    onStatusFilter={setStatusFilter}
+                    statusOptions={statusOptions}
+                    groups={groups}
+                    onSelectGroup={selectGroup}
+                    groupBusy={groupBusy}
                     selectedCount={selectedContacts.length}
                     skippedCount={skippedCount}
                   />
@@ -915,17 +1020,18 @@ function StepChannel({
         </div>
       )}
 
-      {/* Gmail connect */}
+      {/* Google connect — one Google connection powers email sending
+          (and calendar sync). Routes through the unified Google OAuth. */}
       {channel === "email" && !gmailConnected && (
         <div className="flex items-center justify-between rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-5 py-4">
           <p className="text-[13px] text-[var(--color-fg-muted)]">
-            כדי לשלוח תפוצת מייל יש לחבר חשבון Gmail.
+            כדי לשלוח תפוצת מייל יש לחבר חשבון Google.
           </p>
           <a
-            href="/api/integrations/gmail/connect?from=/dashboard/broadcast"
+            href="/api/integrations/google-calendar/connect?from=/dashboard/broadcast"
             className="shrink-0 rounded-full bg-[var(--color-primary)] px-5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)]"
           >
-            חיבור Gmail
+            חיבור Google
           </a>
         </div>
       )}
@@ -934,7 +1040,7 @@ function StepChannel({
         <div className="flex items-center gap-2 rounded-2xl border border-[var(--color-border-soft)] bg-[#F0FDF4] px-5 py-4">
           <span className="h-2.5 w-2.5 rounded-full bg-[#16A34A]" />
           <span className="text-[14px] font-semibold text-[#166534]">
-            Gmail מחובר{gmailEmail ? ` (${gmailEmail})` : ""} ומוכן לשליחה
+            Google מחובר{gmailEmail ? ` (${gmailEmail})` : ""} ומוכן לשליחה
           </span>
         </div>
       )}
@@ -1005,6 +1111,9 @@ function ChannelCard({
  * Step 2 — recipients (§8.3 / §9.2)
  * ========================================================================= */
 
+const SELECT_CLS =
+  "rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]";
+
 function StepRecipients({
   channel,
   contacts,
@@ -1015,6 +1124,14 @@ function StepRecipients({
   onToggleAll,
   search,
   onSearch,
+  typeFilter,
+  onTypeFilter,
+  statusFilter,
+  onStatusFilter,
+  statusOptions,
+  groups,
+  onSelectGroup,
+  groupBusy,
   selectedCount,
   skippedCount,
 }: {
@@ -1027,6 +1144,14 @@ function StepRecipients({
   onToggleAll: () => void;
   search: string;
   onSearch: (v: string) => void;
+  typeFilter: string;
+  onTypeFilter: (v: string) => void;
+  statusFilter: string;
+  onStatusFilter: (v: string) => void;
+  statusOptions: string[];
+  groups: ContactGroup[];
+  onSelectGroup: (groupId: string) => void;
+  groupBusy: boolean;
   selectedCount: number;
   skippedCount: number;
 }) {
@@ -1034,7 +1159,7 @@ function StepRecipients({
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[14px] text-[var(--color-fg-muted)]">
-          בחר את אנשי הקשר שיקבלו את ההודעה
+          בחר קבוצה, סנן לפי סוג/סטטוס, או בחר אנשי קשר ידנית
         </p>
         <input
           value={search}
@@ -1042,6 +1167,75 @@ function StepRecipients({
           placeholder="חיפוש לפי שם, טלפון או אימייל…"
           className="w-64 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]"
         />
+      </div>
+
+      {/* Segment controls — a whole group in one action, plus type/status
+          filters that scope the "select all" below. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <select
+          aria-label="בחר קבוצה"
+          value=""
+          disabled={groupBusy || groups.length === 0}
+          onChange={(e) => {
+            if (e.target.value) onSelectGroup(e.target.value);
+            e.target.value = "";
+          }}
+          className={SELECT_CLS}
+        >
+          <option value="">
+            {groupBusy
+              ? "טוען קבוצה…"
+              : groups.length === 0
+                ? "אין קבוצות שמורות"
+                : "➕ הוסף קבוצה לבחירה…"}
+          </option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name} ({g.memberCount})
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="סנן לפי סוג"
+          value={typeFilter}
+          onChange={(e) => onTypeFilter(e.target.value)}
+          className={SELECT_CLS}
+        >
+          <option value="">כל הסוגים</option>
+          {CONTACT_TYPES.map((t) => (
+            <option key={t.value} value={t.value}>
+              {t.label}
+            </option>
+          ))}
+        </select>
+
+        <select
+          aria-label="סנן לפי סטטוס"
+          value={statusFilter}
+          onChange={(e) => onStatusFilter(e.target.value)}
+          className={SELECT_CLS}
+        >
+          <option value="">כל הסטטוסים</option>
+          {statusOptions.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+
+        {(typeFilter || statusFilter) && (
+          <button
+            type="button"
+            onClick={() => {
+              onTypeFilter("");
+              onStatusFilter("");
+            }}
+            className="rounded-full px-3 py-1.5 text-[12px] font-medium text-[var(--color-primary)] hover:underline"
+          >
+            נקה סינון
+          </button>
+        )}
       </div>
 
       <div className="overflow-hidden rounded-xl border border-[var(--color-border-soft)]">

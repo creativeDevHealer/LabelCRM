@@ -88,6 +88,25 @@ export function CalendarView({
   // `?new=1&linkedContactName=<name>`.
   const [newEventLinkedName, setNewEventLinkedName] = React.useState<string>("");
 
+  // Deep-link: open a specific event's drawer when arriving via
+  // `?openEvent=<id>` (e.g. from the assistant's "פגישות להיום" widget or
+  // any "open this meeting" link). Mirrors TasksView's `?openTask` handling.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const targetId = params.get("openEvent");
+    if (!targetId) return;
+    const match = events.find((e) => e.id === targetId);
+    if (match) {
+      setOpenEvent(match);
+      setCursor(startOfDay(new Date(match.startsAt)));
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.delete("openEvent");
+    window.history.replaceState({}, "", url.toString());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   /* ---- Spec 9.1 — Google Calendar connection state + sync ---- */
   const [gcalStatus, setGcalStatus] = React.useState<{
     connected: boolean;
@@ -819,7 +838,7 @@ export function CalendarView({
               onClick={handleGcalConnect}
               className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
-              <span>חבר Google Calendar</span>
+              <span>חבר Google</span>
               <GoogleGlyph />
             </button>
           ) : (
@@ -2004,18 +2023,23 @@ function WarningGlyph({
  * so the surface stays as clean as the design while the destructive action
  * is still available without bouncing through edit mode.
  * ========================================================================= */
-function EventQuickView({
+export function EventQuickView({
   event,
   calendar,
   onClose,
   onDelete,
   onEdit,
+  presentation = "panel",
 }: {
   event: CalendarEvent;
   calendar: Calendar | null;
   onClose: () => void;
   onDelete: () => void;
   onEdit?: () => void;
+  /** "panel" (default) = inline side panel for the calendar layout.
+   *  "modal" = centered overlay with a backdrop, for reuse outside the
+   *  calendar (e.g. the assistant page) where there's no grid row to sit in. */
+  presentation?: "panel" | "modal";
 }) {
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2109,18 +2133,20 @@ function EventQuickView({
     window.location.assign(`/dashboard/assistant?q=${encodeURIComponent(q)}`);
   };
 
-  return (
-    // Direct flex child of the grid+panel row. Default `align-items: stretch`
-    // makes the aside fill the row's height (matching the calendar grid's
-    // height), and `overflow-y-auto` lets long content scroll inside the
-    // card without pushing the layout. `m-4 ms-0` adds breathing room on
-    // the top/bottom/RTL-end (left) edges while staying flush to the grid
-    // on the RTL-start (right) edge.
+  // Panel: a direct flex child of the calendar's grid+panel row (fills the
+  // row height, scrolls internally). Modal: a self-contained centered card
+  // rendered inside a backdrop, for reuse where there's no grid row.
+  const asideClass =
+    presentation === "modal"
+      ? "dialog-anim-card relative z-[101] flex max-h-[85vh] w-full max-w-[440px] flex-col overflow-y-auto rounded-3xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+      : "dialog-anim-card fixed inset-x-4 bottom-4 z-[80] flex max-h-[70vh] flex-col overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.18)] lg:static lg:inset-auto lg:z-auto lg:m-4 lg:ms-0 lg:max-h-none lg:w-[400px] lg:shrink-0 lg:p-7";
+
+  const body = (
     <aside
       role="dialog"
-      aria-modal="false"
+      aria-modal={presentation === "modal"}
       dir="rtl"
-      className="dialog-anim-card fixed inset-x-4 bottom-4 z-[80] flex max-h-[70vh] flex-col overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.18)] lg:static lg:inset-auto lg:z-auto lg:m-4 lg:ms-0 lg:max-h-none lg:w-[400px] lg:shrink-0 lg:p-7"
+      className={asideClass}
     >
         {/* Top bar — video disc (RTL start, right) + close X (RTL end, left).
             Source order [video-disc, close] gives this visual layout.
@@ -2342,6 +2368,21 @@ function EventQuickView({
         </button>
     </aside>
   );
+
+  if (presentation === "modal") {
+    return (
+      <div
+        dir="rtl"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+        className="dialog-anim-backdrop fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-black/40 p-4 backdrop-blur-sm sm:items-center"
+      >
+        {body}
+      </div>
+    );
+  }
+  return body;
 }
 
 /** Icon-disc + label/value pair, RTL-aligned. */

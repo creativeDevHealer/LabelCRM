@@ -172,26 +172,6 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     },
   },
   {
-    // Dev Corrections §9.1 — Gmail OAuth; the connected address is the
-    // sender for email broadcasts.
-    id: "gmail",
-    name: "תפוצות מייל",
-    brandName: "Gmail",
-    description:
-      "חיבור חשבון Gmail לשליחת תפוצות מייל מהכתובת שלך.",
-    longDescription:
-      "התחברות רשמית (OAuth) לחשבון Google שלך. הכתובת המחוברת משמשת ככתובת השולח בתפוצות המייל שנשלחות ממסך התפוצות.",
-    category: "comms",
-    iconBg: "#FFFFFF",
-    iconText: "G",
-    verified: true,
-    features: ["חיבור OAuth רשמי", "שליחה מהכתובת שלך", "תפוצות במנות"],
-    setup: {
-      type: "oauth",
-      providerLabel: "Google",
-    },
-  },
-  {
     id: "make",
     name: "אוטומציות מתקדמות",
     brandName: "Make",
@@ -252,21 +232,23 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     comingSoon: true,
   },
   {
-    // Spec 9.1 — full bi-directional sync between CRM and Google Calendar.
+    // One Google connection powers both calendar sync (Spec 9.1) and Gmail
+    // email broadcasts (§9.1) — a single OAuth grant covering both scopes.
     id: "google-calendar",
-    name: "יומן גוגל",
-    brandName: "Google Calendar",
-    description: "סנכרון פגישות דו-כיווני עם יומן Google.",
+    name: "Google",
+    brandName: "Google",
+    description:
+      "חיבור אחד ל-Google — סנכרון יומן ושליחת תפוצות מייל מהכתובת שלך.",
     longDescription:
-      "חיבור ל-Google Calendar מסנכרן אוטומטית את כל הפגישות בשני הכיוונים. אירועים שנוצרים ב-CRM מופיעים ביומן Google, ולהפך — אירועים מ-Google נטענים אוטומטית ב-CRM. בסנכרון הראשוני נטענים כל האירועים מהיומן הראשי.",
+      "התחברות רשמית (OAuth) אחת לחשבון Google שלך מפעילה שני דברים: (1) סנכרון פגישות דו-כיווני עם יומן Google — אירועים שנוצרים ב-CRM מופיעים ביומן ולהפך; (2) שליחת תפוצות מייל ממסך התפוצות, כאשר הכתובת המחוברת משמשת ככתובת השולח. אין צורך לחבר את Gmail בנפרד.",
     category: "calendar",
     iconBg: "#FFFFFF",
     iconText: "G",
     verified: true,
     features: [
-      "סנכרון דו-כיווני בזמן אמת",
-      "טעינה ראשונית של כל האירועים מהיומן",
-      "עדכון אוטומטי כששינוי באחד הצדדים",
+      "סנכרון יומן דו-כיווני בזמן אמת",
+      "שליחת תפוצות מייל מכתובת ה-Gmail שלך",
+      "חיבור אחד — יומן ומייל יחד",
     ],
     setup: {
       type: "oauth",

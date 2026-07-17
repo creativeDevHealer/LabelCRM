@@ -14,10 +14,14 @@ import {
   type LeadWebhook,
   type WebhookFieldMapping,
 } from "@/lib/db/lead-webhooks";
-import { getChatModel, getOpenAI, isOpenAiConfigured } from "@/lib/ai/openai-client";
+import {
+  proposeMappingFromSample,
+  type MappingProposal,
+} from "@/lib/leads/analyze-mapping";
 import { resolveSiteUrl } from "@/lib/tranzila/config";
 
 export type { LeadWebhook, WebhookFieldMapping } from "@/lib/db/lead-webhooks";
+export type { MappingProposal } from "@/lib/leads/analyze-mapping";
 
 export async function listLeadWebhooksAction(): Promise<{
   webhooks: LeadWebhook[];
@@ -102,20 +106,10 @@ export async function approveLeadWebhookMappingAction(
 
 /* ---------------------------------------------------------------------------
  * AI analysis — propose a mapping from the captured sample payload.
+ * The intake route pre-computes this on arrival (analysis is stored on the
+ * webhook); this action is the on-demand fallback used by the review dialog
+ * when no stored proposal exists yet.
  * ------------------------------------------------------------------------- */
-
-export type MappingProposal = {
-  fields: Array<{
-    source: string;
-    /** Proposed target (fullName/firstName/lastName/phone/email/company/
-     *  custom:<slug>/ignore). */
-    target: string;
-    /** The sample value, for display. */
-    sample: string;
-    /** For custom targets — a suggested Hebrew label for the new field. */
-    customLabel?: string;
-  }>;
-};
 
 export async function analyzeLeadWebhookSampleAction(input: {
   webhookId: string;
@@ -133,85 +127,10 @@ export async function analyzeLeadWebhookSampleAction(input: {
     return { error: "עדיין לא התקבל ליד לדוגמה — שלח ליד בדיקה מדף הנחיתה" };
   }
 
-  // Flatten one nesting level, mirroring the ingestion endpoint.
-  const flat: Record<string, string> = {};
-  for (const [k, v] of Object.entries(hook.samplePayload)) {
-    if (v == null) continue;
-    if (typeof v === "object" && !Array.isArray(v)) {
-      for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) {
-        if (v2 == null || typeof v2 === "object") continue;
-        flat[`${k}.${k2}`] = String(v2);
-      }
-    } else if (!Array.isArray(v)) {
-      flat[k] = String(v);
-    }
-  }
-  const keys = Object.entries(flat).slice(0, 40);
-  if (keys.length === 0) return { error: "המטען שהתקבל ריק" };
-
-  // Heuristic fallback when OpenAI isn't configured.
-  const heuristic = (): MappingProposal => ({
-    fields: keys.map(([source, sample]) => {
-      const k = source.toLowerCase();
-      let target = "ignore";
-      if (/full.?name|^name$|שם מלא/.test(k)) target = "fullName";
-      else if (/first|פרטי/.test(k)) target = "firstName";
-      else if (/last|surname|משפחה/.test(k)) target = "lastName";
-      else if (/phone|tel|mobile|טלפון|נייד/.test(k)) target = "phone";
-      else if (/mail|אימייל|מייל/.test(k)) target = "email";
-      else if (/company|business|חברה|עסק/.test(k)) target = "company";
-      return { source, target, sample };
-    }),
-  });
-
-  if (!isOpenAiConfigured()) return { proposal: heuristic() };
-
-  try {
-    const openai = getOpenAI();
-    const completion = await openai.chat.completions.create({
-      model: getChatModel(),
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            `You map landing-page form payloads to CRM contact fields. ` +
-            `Built-in targets: fullName, firstName, lastName, phone, email, company. ` +
-            `Existing custom fields (target "custom:<id>"): ${JSON.stringify(input.existingCustomFields)}. ` +
-            `For meaningful unknown fields propose target "custom:<new-ascii-slug>" plus a short Hebrew customLabel. ` +
-            `For technical/tracking keys (ids, timestamps, tokens, page urls) use "ignore". ` +
-            `Reply JSON: {"fields":[{"source":string,"target":string,"customLabel":string?}]} — one entry per input key, source EXACTLY as given.`,
-        },
-        {
-          role: "user",
-          content: JSON.stringify(Object.fromEntries(keys)),
-        },
-      ],
-    });
-    const raw = completion.choices[0]?.message?.content ?? "";
-    const parsed = JSON.parse(raw) as {
-      fields?: Array<{ source?: string; target?: string; customLabel?: string }>;
-    };
-    const bySource = new Map(
-      (parsed.fields ?? [])
-        .filter((f) => f.source && f.target)
-        .map((f) => [f.source as string, f]),
-    );
-    return {
-      proposal: {
-        fields: keys.map(([source, sample]) => {
-          const ai = bySource.get(source);
-          return {
-            source,
-            target: ai?.target ?? "ignore",
-            sample,
-            customLabel: ai?.customLabel,
-          };
-        }),
-      },
-    };
-  } catch {
-    // Model hiccup → fall back to the heuristic so the flow never blocks.
-    return { proposal: heuristic() };
-  }
+  const proposal = await proposeMappingFromSample(
+    hook.samplePayload,
+    input.existingCustomFields,
+  );
+  if (proposal.fields.length === 0) return { error: "המטען שהתקבל ריק" };
+  return { proposal };
 }

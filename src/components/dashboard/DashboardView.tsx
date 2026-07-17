@@ -20,14 +20,28 @@ import {
   refreshDashboardAction,
   saveDashboardLayoutAction,
 } from "@/app/dashboard/dashboard-actions";
-import { DashboardTaskModal } from "@/components/dashboard/DashboardTaskModal";
-import { DashboardMeetingModal } from "@/components/dashboard/DashboardMeetingModal";
-// Shared create-task dialog — the same modal the Tasks Board, contact
-// drawer, and pipeline drawer use, so the create flow stays consistent
-// everywhere a task can be born (spec 15).
-import { TaskFormDialog } from "@/components/dashboard/TasksView";
-import { createTaskAction } from "@/app/dashboard/tasks/actions";
-import type { TaskInput } from "@/lib/db/task-types";
+// Shared task drawer + create dialog — clicking a widget row opens the full
+// editable drawer IN PLACE (same as the Tasks page / assistant), and
+// "+ משימה חדשה" creates in place (spec 15).
+import { TaskDrawer, TaskFormDialog } from "@/components/dashboard/TasksView";
+import { EventQuickView } from "@/components/dashboard/CalendarView";
+import { NewEventDialog } from "@/components/dashboard/NewEventDialog";
+import {
+  createTaskAction,
+  deleteTasksAction,
+  listTasksAction,
+  updateTaskAction,
+} from "@/app/dashboard/tasks/actions";
+import { listContactsAction } from "@/app/dashboard/contacts/actions";
+import {
+  deleteCalendarEventAction,
+  listCalendarEventsAction,
+  listCalendarsAction,
+  updateCalendarEventAction,
+} from "@/app/dashboard/calendar/actions";
+import type { Task, TaskInput } from "@/lib/db/task-types";
+import type { Calendar, CalendarEvent } from "@/lib/db/calendar-types";
+import type { Contact as CrmContact } from "@/lib/db/contact-types";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 
 /* ===========================================================================
@@ -88,7 +102,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   },
   {
     key: "active_pipeline",
-    label: "עסקאות פעילות (Pipeline)",
+    label: "עסקאות פעילות",
     description: "עסקאות פתוחות במצטבר",
     span: "half",
   },
@@ -130,14 +144,22 @@ export function DashboardView({
   const [hidden, setHidden] = React.useState<Set<WidgetKey>>(new Set());
   const [customizeOpen, setCustomizeOpen] = React.useState(false);
 
-  // Spec 14 — in-place review modals. Clicking a row in the urgent-tasks
-  // / upcoming-meetings widgets opens a read-only modal instead of
-  // navigating away from the dashboard.
-  const [openTask, setOpenTask] = React.useState<DashboardUrgentTask | null>(
+  // Spec 14 — clicking a widget row opens the full editable drawer IN PLACE
+  // (same as the Tasks page / assistant). The snapshot rows are light, so the
+  // full Task / CalendarEvent is resolved by id on click.
+  const [drawerTask, setDrawerTask] = React.useState<Task | null>(null);
+  const [drawerEvent, setDrawerEvent] = React.useState<CalendarEvent | null>(
     null,
   );
-  const [openMeeting, setOpenMeeting] =
-    React.useState<DashboardUpcomingMeeting | null>(null);
+  const [editingEvent, setEditingEvent] = React.useState<CalendarEvent | null>(
+    null,
+  );
+  const [calendars, setCalendars] = React.useState<Calendar[]>([]);
+  const [linkableContacts, setLinkableContacts] = React.useState<CrmContact[]>(
+    [],
+  );
+  const [allTasks, setAllTasks] = React.useState<Task[]>([]);
+  const undoRef = React.useRef<(() => void) | null>(null);
 
   // Spec 15 — "+ משימה חדשה" opens the shared TaskFormDialog in place.
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
@@ -262,6 +284,86 @@ export function DashboardView({
     [range, showToast],
   );
 
+  const refreshSnapshot = React.useCallback(async () => {
+    try {
+      setSnapshot(await refreshDashboardAction(range));
+    } catch {
+      /* best-effort — the mutation itself already succeeded */
+    }
+  }, [range]);
+
+  // Resolve the full Task by id and open the editable drawer in place.
+  const openTaskDrawer = React.useCallback(
+    (t: DashboardUrgentTask) => {
+      void (async () => {
+        const [tasks, contacts] = await Promise.all([
+          listTasksAction(),
+          linkableContacts.length
+            ? Promise.resolve(linkableContacts)
+            : listContactsAction(),
+        ]);
+        setAllTasks(tasks);
+        if (!linkableContacts.length) setLinkableContacts(contacts);
+        const full = tasks.find((x) => x.id === t.id);
+        if (full) setDrawerTask(full);
+        else showToast({ message: "המשימה לא נמצאה", variant: "error" });
+      })();
+    },
+    [linkableContacts, showToast],
+  );
+
+  // Resolve the full CalendarEvent by id and open its drawer in place.
+  const openMeetingDrawer = React.useCallback(
+    (m: DashboardUpcomingMeeting) => {
+      void (async () => {
+        const [events, cals] = await Promise.all([
+          listCalendarEventsAction(),
+          calendars.length ? Promise.resolve(calendars) : listCalendarsAction(),
+        ]);
+        if (!calendars.length) setCalendars(cals);
+        const full = events.find((x) => x.id === m.id);
+        if (full) setDrawerEvent(full);
+        else showToast({ message: "הפגישה לא נמצאה", variant: "error" });
+      })();
+    },
+    [calendars, showToast],
+  );
+
+  const saveDrawerTask = async (patch: TaskInput) => {
+    if (!drawerTask) return;
+    const res = await updateTaskAction(drawerTask.id, patch);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    setDrawerTask((prev) => (prev ? { ...prev, ...patch } : prev));
+    void refreshSnapshot();
+  };
+
+  const deleteDrawerTask = async () => {
+    if (!drawerTask) return;
+    const res = await deleteTasksAction([drawerTask.id]);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    setDrawerTask(null);
+    showToast("המשימה נמחקה");
+    void refreshSnapshot();
+  };
+
+  const deleteDrawerEvent = async () => {
+    if (!drawerEvent) return;
+    const res = await deleteCalendarEventAction(drawerEvent.id);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    setDrawerEvent(null);
+    showToast("הפגישה נמחקה");
+    void refreshSnapshot();
+  };
+
   const greetingPrefix = getGreetingPrefix();
   const dateLabel = formatTodayHebrew();
 
@@ -312,8 +414,8 @@ export function DashboardView({
                 <WidgetRenderer
                   widget={key}
                   snapshot={snapshot}
-                  onOpenTask={setOpenTask}
-                  onOpenMeeting={setOpenMeeting}
+                  onOpenTask={openTaskDrawer}
+                  onOpenMeeting={openMeetingDrawer}
                   onNewTask={() => setNewTaskOpen(true)}
                 />
               </div>
@@ -338,16 +440,72 @@ export function DashboardView({
         onChangeHidden={persistHidden}
       />
 
-      {/* Spec 14.1 — read-only task review modal */}
-      {openTask && (
-        <DashboardTaskModal task={openTask} onClose={() => setOpenTask(null)} />
+      {/* Spec 14.1 — full editable task drawer, in place. */}
+      {drawerTask && (
+        <TaskDrawer
+          contact={drawerTask}
+          linkableContacts={linkableContacts}
+          allTasks={allTasks}
+          undoRef={undoRef}
+          onSuccessToast={(m) => showToast(m)}
+          onErrorToast={(m) => showToast({ message: m, variant: "error" })}
+          onClose={() => setDrawerTask(null)}
+          onDelete={() => void deleteDrawerTask()}
+          onSave={(patch) => void saveDrawerTask(patch)}
+        />
       )}
 
-      {/* Spec 14.2 — read-only meeting review modal */}
-      {openMeeting && (
-        <DashboardMeetingModal
-          meeting={openMeeting}
-          onClose={() => setOpenMeeting(null)}
+      {/* Spec 14.2 — meeting detail drawer (view + edit + delete), in place. */}
+      {drawerEvent && (
+        <EventQuickView
+          event={drawerEvent}
+          calendar={null}
+          presentation="modal"
+          onClose={() => setDrawerEvent(null)}
+          onDelete={() => void deleteDrawerEvent()}
+          onEdit={() => {
+            setEditingEvent(drawerEvent);
+            setDrawerEvent(null);
+          }}
+        />
+      )}
+
+      {editingEvent && (
+        <NewEventDialog
+          calendars={calendars}
+          initial={{ start: new Date(editingEvent.startsAt) }}
+          editingEventId={editingEvent.id}
+          initialValues={{
+            title: editingEvent.title,
+            description: editingEvent.description,
+            location: editingEvent.location,
+            linkedEntity: editingEvent.linkedEntity,
+            calendarId: editingEvent.calendarId,
+            startsAt: editingEvent.startsAt,
+            endsAt: editingEvent.endsAt,
+            allDay: editingEvent.allDay,
+            reminderMinutes: editingEvent.reminderMinutes,
+            recurrence: editingEvent.recurrence,
+            recurrenceRule: editingEvent.recurrenceRule,
+            availability: editingEvent.availability,
+            meetLink: editingEvent.meetLink,
+            participants: editingEvent.participants,
+          }}
+          onClose={() => setEditingEvent(null)}
+          onSave={async (input) => {
+            const { addMeet, ...eventInput } = input;
+            const res = await updateCalendarEventAction(
+              editingEvent.id,
+              eventInput,
+              { addMeet },
+            );
+            if (res.error || !res.data) {
+              return { error: res.error ?? "עדכון הפגישה נכשל" };
+            }
+            setEditingEvent(null);
+            showToast("הפגישה עודכנה");
+            void refreshSnapshot();
+          }}
         />
       )}
 

@@ -16,6 +16,14 @@ import {
 import { Dropdown, type DropdownOption } from "@/components/ui/Dropdown";
 import { ButtonSpinner, Spinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
+import {
+  fetchContactsViewPreferences,
+  mergeCustomFieldDefs,
+  readCachedContactsViewPreferences,
+  resolveContactsViewUserId,
+  saveContactsViewPreferences,
+  type CustomFieldDef,
+} from "@/lib/contacts-view-prefs";
 
 /* ===========================================================================
  * LeadWebhooksPanel — Lee brief §8. Rendered inside the
@@ -408,6 +416,26 @@ function WebhookRow({
         </span>
       </button>
 
+      {/* Connected landing-page URL — shown once a lead reveals it (item 7). */}
+      {webhook.sourceUrl && (
+        <div className="mt-2 flex items-center gap-1.5 px-0.5 text-[11px] text-[var(--color-fg-muted)]">
+          <span className="shrink-0 text-[var(--color-fg-subtle)]">
+            <GlobeGlyph />
+          </span>
+          <span className="shrink-0">מקור:</span>
+          <a
+            href={webhook.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            dir="ltr"
+            title={webhook.sourceUrl}
+            className="min-w-0 flex-1 truncate text-left text-[var(--color-primary-strong)] hover:underline"
+          >
+            {webhook.sourceUrl}
+          </a>
+        </div>
+      )}
+
       {/* Awaiting-sample hint + refresh */}
       {webhook.status === "awaiting_sample" && (
         <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-[#FFF4C8]/50 px-2.5 py-2">
@@ -526,6 +554,28 @@ const BASE_TARGET_OPTIONS: DropdownOption[] = [
 
 type MappingRow = MappingProposal["fields"][number];
 
+/** Local flatten mirroring the server — reconstructs sample values from the
+ *  stored payload when a proposal was already computed on arrival. */
+function flattenLocal(
+  payload: Record<string, unknown>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (v == null) continue;
+    if (typeof v === "object" && !Array.isArray(v)) {
+      for (const [k2, v2] of Object.entries(v as Record<string, unknown>)) {
+        if (v2 == null || typeof v2 === "object") continue;
+        out[`${k}.${k2}`] = String(v2);
+      }
+    } else if (!Array.isArray(v)) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+const NEW_FIELD = "__new__";
+
 function MappingReviewDialog({
   webhook,
   onClose,
@@ -536,6 +586,9 @@ function MappingReviewDialog({
   onActivated: (next: LeadWebhook) => void;
 }) {
   const [rows, setRows] = React.useState<MappingRow[] | null>(null);
+  const [existingDefs, setExistingDefs] = React.useState<CustomFieldDef[]>([]);
+  const [columnOrder, setColumnOrder] = React.useState<string[] | undefined>();
+  const [userId, setUserId] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
   const [approving, setApproving] = React.useState(false);
   const [done, setDone] = React.useState(false);
@@ -543,12 +596,36 @@ function MappingReviewDialog({
   React.useEffect(() => {
     let cancelled = false;
     void (async () => {
-      // Contact custom-field defs are per-user view prefs — v1 skips
-      // creating defs; a `custom:<slug>` proposal is approved as-is and
-      // values land in the contact's custom_fields jsonb.
+      const uid = await resolveContactsViewUserId();
+      if (cancelled) return;
+      setUserId(uid);
+      const prefs =
+        readCachedContactsViewPreferences(uid) ??
+        (await fetchContactsViewPreferences(uid));
+      if (cancelled) return;
+      const defs = prefs?.customFields ?? [];
+      setExistingDefs(defs);
+      setColumnOrder(prefs?.columnOrder);
+
+      // Prefer the proposal already computed the moment the lead arrived
+      // (item 10) — the review is then instant, no spinner.
+      const stored = webhook.fieldMapping?.fields;
+      if (stored && stored.length) {
+        const flat = flattenLocal(webhook.samplePayload ?? {});
+        setRows(
+          stored.map((f) => ({
+            source: f.source,
+            target: f.target,
+            sample: flat[f.source] ?? "",
+            customLabel: f.customLabel,
+          })),
+        );
+        return;
+      }
+      // Fallback — analyze on demand (older webhooks / arrival analysis failed).
       const res = await analyzeLeadWebhookSampleAction({
         webhookId: webhook.id,
-        existingCustomFields: [],
+        existingCustomFields: defs.map((d) => ({ id: d.id, label: d.label })),
       });
       if (cancelled) return;
       if (res.error || !res.proposal) {
@@ -560,39 +637,97 @@ function MappingReviewDialog({
     return () => {
       cancelled = true;
     };
-  }, [webhook.id]);
+  }, [webhook.id, webhook.fieldMapping, webhook.samplePayload]);
 
-  // Custom targets the AI proposed — offered in EVERY row's dropdown so
-  // the user can reassign a value to any detected custom field.
-  const customOptions = React.useMemo<DropdownOption[]>(() => {
-    const seen = new Map<string, string>();
-    for (const r of rows ?? []) {
-      if (r.target.startsWith("custom:") && !seen.has(r.target)) {
-        seen.set(
-          r.target,
-          r.customLabel ?? r.target.slice("custom:".length),
-        );
-      }
-    }
-    return Array.from(seen, ([value, label]) => ({
-      value,
-      label: `שדה מותאם: ${label}`,
-    }));
-  }, [rows]);
-
-  const options = React.useMemo<DropdownOption[]>(
-    () => [
-      ...BASE_TARGET_OPTIONS,
-      ...customOptions,
-      { value: "ignore", label: "התעלם" },
-    ],
-    [customOptions],
+  const existingIds = React.useMemo(
+    () => new Set(existingDefs.map((d) => d.id)),
+    [existingDefs],
   );
+  // A custom target the user is creating fresh (not an existing definition).
+  const isNewCustom = React.useCallback(
+    (target: string) =>
+      target.startsWith("custom:") && !existingIds.has(target.slice(7)),
+    [existingIds],
+  );
+
+  // Dropdown options: built-in fields + existing custom fields + any new
+  // custom fields already placed on rows + "create new" + ignore.
+  const options = React.useMemo<DropdownOption[]>(() => {
+    const opts: DropdownOption[] = [...BASE_TARGET_OPTIONS];
+    const seen = new Set<string>();
+    for (const d of existingDefs) {
+      const value = `custom:${d.id}`;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      opts.push({ value, label: `שדה קיים: ${d.label}` });
+    }
+    for (const r of rows ?? []) {
+      if (!r.target.startsWith("custom:") || seen.has(r.target)) continue;
+      seen.add(r.target);
+      opts.push({
+        value: r.target,
+        label: `שדה חדש: ${r.customLabel?.trim() || r.source}`,
+      });
+    }
+    opts.push({ value: NEW_FIELD, label: "➕ צור שדה חדש" });
+    opts.push({ value: "ignore", label: "התעלם" });
+    return opts;
+  }, [existingDefs, rows]);
+
+  const setRowTarget = (idx: number, v: string) =>
+    setRows((prev) =>
+      prev
+        ? prev.map((row, i) => {
+            if (i !== idx) return row;
+            if (v === NEW_FIELD) {
+              // Fresh custom field — random ascii id, blank label to fill in.
+              const id = `f${Math.random().toString(36).slice(2, 8)}`;
+              return { ...row, target: `custom:${id}`, customLabel: "" };
+            }
+            return { ...row, target: v };
+          })
+        : prev,
+    );
+
+  const setRowLabel = (idx: number, label: string) =>
+    setRows((prev) =>
+      prev
+        ? prev.map((row, i) =>
+            i === idx ? { ...row, customLabel: label } : row,
+          )
+        : prev,
+    );
 
   const approve = async () => {
     if (!rows) return;
     setApproving(true);
     setError(null);
+
+    // Persist any brand-new custom-field definitions so the contacts grid
+    // shows the new column with the chosen name (item 13). The field id ==
+    // the mapping's `custom:<id>` slug, which is also the key the ingestion
+    // endpoint writes into the contact's custom_fields.
+    const newDefs: CustomFieldDef[] = [];
+    const seenNew = new Set<string>();
+    for (const r of rows) {
+      if (!isNewCustom(r.target)) continue;
+      const id = r.target.slice("custom:".length);
+      if (seenNew.has(id)) continue;
+      seenNew.add(id);
+      newDefs.push({
+        id,
+        label: r.customLabel?.trim() || r.source,
+        type: "text",
+      });
+    }
+    if (newDefs.length) {
+      const merged = mergeCustomFieldDefs(existingDefs, newDefs);
+      await saveContactsViewPreferences(userId, {
+        customFields: merged,
+        columnOrder,
+      });
+    }
+
     const res = await approveLeadWebhookMappingAction(webhook.id, {
       fields: rows.map((r) => ({ source: r.source, target: r.target })),
     });
@@ -672,8 +807,9 @@ function MappingReviewDialog({
           {!done && rows !== null && (
             <>
               <p className="text-[12.5px] leading-relaxed text-[var(--color-fg-muted)]">
-                ה-AI זיהה את השדות הבאים מתוך ליד הבדיקה. בדוק שכל שדה
-                משויך נכון — ואשר כדי להפעיל את ה-Webhook.
+                ה-AI זיהה את השדות הבאים מתוך ליד הבדיקה. שייך כל שדה לשדה
+                קיים ב-CRM, בחר &quot;➕ צור שדה חדש&quot; כדי ליצור שדה מותאם,
+                או &quot;התעלם&quot; — ואשר כדי להפעיל את ה-Webhook.
               </p>
 
               {/* Header row — hidden on mobile where each card shows
@@ -713,22 +849,25 @@ function MappingReviewDialog({
                     <span className="mt-1 text-[10.5px] font-semibold text-[var(--color-fg-muted)] sm:hidden">
                       ישויך אל
                     </span>
-                    <Dropdown
-                      size="sm"
-                      value={r.target}
-                      onChange={(v) =>
-                        setRows((prev) =>
-                          prev
-                            ? prev.map((row, i) =>
-                                i === idx ? { ...row, target: v } : row,
-                              )
-                            : prev,
-                        )
-                      }
-                      options={options}
-                      ariaLabel={`שיוך עבור ${r.source}`}
-                      className="bg-white ring-1 ring-[var(--color-border-soft)]"
-                    />
+                    <div className="flex flex-col gap-1">
+                      <Dropdown
+                        size="sm"
+                        value={r.target}
+                        onChange={(v) => setRowTarget(idx, v)}
+                        options={options}
+                        ariaLabel={`שיוך עבור ${r.source}`}
+                        className="bg-white ring-1 ring-[var(--color-border-soft)]"
+                      />
+                      {isNewCustom(r.target) && (
+                        <input
+                          value={r.customLabel ?? ""}
+                          onChange={(e) => setRowLabel(idx, e.target.value)}
+                          placeholder="שם השדה החדש"
+                          dir="auto"
+                          className="h-8 rounded-lg bg-white px-2 text-[12px] outline-none ring-1 ring-[var(--color-primary)] placeholder:text-[var(--color-fg-subtle)]"
+                        />
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>
@@ -835,6 +974,15 @@ function XGlyph() {
   return (
     <svg {...glyphProps(16)} strokeWidth="2">
       <path d="M18 6 6 18M6 6l12 12" />
+    </svg>
+  );
+}
+
+function GlobeGlyph() {
+  return (
+    <svg {...glyphProps(12)}>
+      <circle cx="12" cy="12" r="10" />
+      <path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20" />
     </svg>
   );
 }

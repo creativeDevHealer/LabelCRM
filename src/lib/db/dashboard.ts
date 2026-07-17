@@ -343,7 +343,7 @@ function buildKpis(
   return [
     {
       key: "open_pipeline",
-      label: "עסקאות פתוחות (Pipeline)",
+      label: "עסקאות פתוחות",
       display: openCount.toString(),
       trendLabel: "ללא שינוי",
       trendKind: "flat",

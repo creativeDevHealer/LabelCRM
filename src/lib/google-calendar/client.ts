@@ -33,6 +33,9 @@ const SCOPES = [
   // into the CRM's calendar_events table flagged `is_task: true` so
   // the grid can show the same circle-icon style.
   "https://www.googleapis.com/auth/tasks",
+  // Unified "Google" connection — the same grant also covers Gmail send
+  // so a single connect powers email broadcasts (no separate Gmail card).
+  "https://www.googleapis.com/auth/gmail.send",
   // openid + email so we get the connected account's address back
   // (handy for UI: "מחובר ל-someone@gmail.com").
   "openid",

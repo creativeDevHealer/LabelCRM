@@ -6,13 +6,22 @@ import {
   createContacts,
   updateContact,
   deleteContacts,
+  listContacts,
   setContactsStatus,
   type Contact,
   type ContactInput,
   type ContactStatus,
 } from "@/lib/db/contacts";
 import { importedRowToContactInput } from "@/lib/db/contact-types";
-import { billingGateError } from "@/lib/billing/access";
+import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+
+/** All team contacts — client-callable (e.g. the task drawer's linked-contact
+ *  picker when opened outside the contacts/tasks pages, like the assistant). */
+export async function listContactsAction(): Promise<Contact[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
+  return listContacts();
+}
 
 // Each action verifies auth/ownership inside the data layer (RLS + the
 // getUserId guard), then revalidates the contacts route so a hard navigation

@@ -16,9 +16,13 @@ export type LeadWebhookStatus =
   | "paused";
 
 /** target: fullName | firstName | lastName | phone | email | company |
- *  custom:<fieldId> | ignore */
+ *  custom:<fieldId> | ignore.
+ *  `customLabel` is carried only on a stored AI *proposal* (status
+ *  awaiting_mapping) so the review dialog can show a suggested Hebrew name;
+ *  it's dropped once the mapping is approved. The ingestion endpoint reads
+ *  only source/target. */
 export type WebhookFieldMapping = {
-  fields: Array<{ source: string; target: string }>;
+  fields: Array<{ source: string; target: string; customLabel?: string }>;
 };
 
 export type LeadWebhook = {

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
 import { SearchIcon } from "@/components/icons";
 import { globalSearchAction } from "@/app/dashboard/search/actions";
@@ -15,6 +16,7 @@ const GROUP_ORDER: { key: keyof Omit<SearchResults, "total">; label: string }[] 
     { key: "contacts", label: "אנשי קשר" },
     { key: "pipeline", label: "פייפליין" },
     { key: "tasks", label: "משימות" },
+    { key: "events", label: "פגישות" },
     { key: "documents", label: "מסמכים" },
   ];
 
@@ -35,7 +37,17 @@ export function GlobalSearch() {
 
   const inputRef = React.useRef<HTMLInputElement>(null);
   const wrapperRef = React.useRef<HTMLDivElement>(null);
+  const labelRef = React.useRef<HTMLLabelElement>(null);
+  const dropdownRef = React.useRef<HTMLDivElement>(null);
   const reqId = React.useRef(0);
+  // The dropdown renders in a portal (below) so no ancestor `overflow-hidden`
+  // (the app shell clips its content column) can hide it. We track the input's
+  // on-screen box to anchor the fixed-position panel under it.
+  const [anchor, setAnchor] = React.useState<{
+    top: number;
+    left: number;
+    width: number;
+  } | null>(null);
 
   React.useEffect(() => {
     const isMac =
@@ -63,17 +75,37 @@ export function GlobalSearch() {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  // Close on outside click.
+  // Close on outside click. The dropdown lives in a portal, so it's checked
+  // separately from the input wrapper (a click inside it must NOT close).
   React.useEffect(() => {
     if (!open) return;
     const onPointer = (e: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
+      const t = e.target as Node;
+      if (wrapperRef.current?.contains(t)) return;
+      if (dropdownRef.current?.contains(t)) return;
+      setOpen(false);
     };
     document.addEventListener("mousedown", onPointer);
     return () => document.removeEventListener("mousedown", onPointer);
   }, [open]);
+
+  // Keep the portal dropdown anchored under the input as the layout shifts.
+  React.useEffect(() => {
+    if (!(open && query.trim().length >= 2)) return;
+    const update = () => {
+      const el = labelRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      setAnchor({ top: r.bottom + 8, left: r.left, width: r.width });
+    };
+    update();
+    window.addEventListener("resize", update);
+    window.addEventListener("scroll", update, true);
+    return () => {
+      window.removeEventListener("resize", update);
+      window.removeEventListener("scroll", update, true);
+    };
+  }, [open, query]);
 
   // Debounced search.
   React.useEffect(() => {
@@ -134,7 +166,10 @@ export function GlobalSearch() {
       // regaining the full 520px design width at lg.
       className="absolute left-1/2 top-1/2 hidden w-full max-w-[320px] -translate-x-1/2 -translate-y-1/2 md:block lg:max-w-[520px]"
     >
-      <label className="flex h-11 w-full items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4">
+      <label
+        ref={labelRef}
+        className="flex h-11 w-full items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4"
+      >
         <SearchIcon
           size={18}
           className="shrink-0 text-[var(--color-fg-muted)]"
@@ -155,10 +190,21 @@ export function GlobalSearch() {
         </div>
       </label>
 
-      {showDropdown && (
+      {showDropdown &&
+        anchor &&
+        createPortal(
         <div
+          ref={dropdownRef}
           role="listbox"
-          className="absolute inset-x-0 top-full z-50 mt-2 max-h-[70vh] overflow-y-auto rounded-2xl bg-white p-2 shadow-[0_16px_48px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          dir="rtl"
+          style={{
+            position: "fixed",
+            top: anchor.top,
+            left: anchor.left,
+            width: anchor.width,
+            zIndex: 60,
+          }}
+          className="max-h-[70vh] overflow-y-auto rounded-2xl bg-white p-2 shadow-[0_16px_48px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
         >
           {loading && !results && (
             <div className="px-3 py-6 text-center text-[13px] text-[var(--color-fg-muted)]">
@@ -214,8 +260,9 @@ export function GlobalSearch() {
                 </div>
               );
             })}
-        </div>
-      )}
+        </div>,
+          document.body,
+        )}
     </div>
   );
 }
@@ -246,6 +293,12 @@ function ResultIcon({ type }: { type: SearchResultType }) {
       <>
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
         <path d="M14 2v6h6" />
+      </>
+    ),
+    event: (
+      <>
+        <rect x="3" y="4" width="18" height="18" rx="2" />
+        <path d="M16 2v4M8 2v4M3 10h18" />
       </>
     ),
   };

@@ -474,8 +474,9 @@ function OAuthPane({
       <h4 className="text-[16px] font-bold text-[var(--color-fg)]">{heading}</h4>
 
       <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-        החיבור מתבצע באמצעות חשבון {provider} שלך. אנו נבקש הרשאות
-        קריאה לטפסי הלידים בלבד — שום פרסום או שינוי אינו מותר.
+        {integration.id === "google-calendar"
+          ? `החיבור מתבצע באמצעות חשבון ${provider} שלך. חיבור אחד מפעיל סנכרון יומן דו-כיווני ושליחת תפוצות מייל מהכתובת שלך.`
+          : `החיבור מתבצע באמצעות חשבון ${provider} שלך. אנו נבקש הרשאות קריאה לטפסי הלידים בלבד — שום פרסום או שינוי אינו מותר.`}
       </p>
 
       <button

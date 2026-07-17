@@ -5,19 +5,28 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { CalendarEvent } from "@/lib/db/calendar-types";
 import type { Task, TaskInput } from "@/lib/db/task-types";
-import type {
-  DashboardUpcomingMeeting,
-  DashboardUrgentTask,
-} from "@/lib/db/dashboard";
-// Shared create-task dialog — same modal the dashboard widget uses, so
-// "+ משימה חדשה" creates in place instead of navigating away (spec 15).
-import { TaskFormDialog } from "@/components/dashboard/TasksView";
-// Read-only review modals — same ones the dashboard widgets open, so a
-// row click here previews the task / meeting without navigating away
-// (Lee §7).
-import { DashboardTaskModal } from "@/components/dashboard/DashboardTaskModal";
-import { DashboardMeetingModal } from "@/components/dashboard/DashboardMeetingModal";
-import { createTaskAction } from "@/app/dashboard/tasks/actions";
+import type { Contact as CrmContact } from "@/lib/db/contact-types";
+import { listContactsAction } from "@/app/dashboard/contacts/actions";
+// Shared task drawer + create dialog — same components the Tasks page uses,
+// so a row click opens the full editable drawer IN PLACE (no navigation),
+// and "+ משימה חדשה" creates in place too (spec 15).
+import { TaskDrawer, TaskFormDialog } from "@/components/dashboard/TasksView";
+// Calendar's event detail view + editor — reused so a meeting opens (and
+// edits) its drawer in place as well.
+import { EventQuickView } from "@/components/dashboard/CalendarView";
+import { NewEventDialog } from "@/components/dashboard/NewEventDialog";
+import type { Calendar } from "@/lib/db/calendar-types";
+import {
+  createTaskAction,
+  deleteTasksAction,
+  updateTaskAction,
+} from "@/app/dashboard/tasks/actions";
+import {
+  deleteCalendarEventAction,
+  listCalendarsAction,
+  updateCalendarEventAction,
+} from "@/app/dashboard/calendar/actions";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { ASSISTANT_PREFILL_EVENT } from "@/components/dashboard/assistant/AssistantChat";
 
 /**
@@ -30,6 +39,8 @@ import { ASSISTANT_PREFILL_EVENT } from "@/components/dashboard/assistant/Assist
  * Both cards link off to their respective full surface (calendar / tasks)
  * via small subtle "מעבר ליומן" / "לכל המשימות" affordances.
  */
+type ShowToast = ReturnType<typeof useToast>["showToast"];
+
 export function AssistantSidebar({
   events,
   tasks,
@@ -38,14 +49,18 @@ export function AssistantSidebar({
   tasks: Task[];
 }) {
   const today = new Date();
+  const { toast, showToast, dismissToast } = useToast();
   // Each card takes 1/2 of the sidebar's height. `min-h-0` on the
   // container + `flex-1 min-h-0` on the cards lets them shrink past
   // their content's natural height — the internal scroll on each
   // card handles overflow instead of the column scrolling as a whole.
   return (
     <aside className="flex w-full min-h-0 shrink-0 flex-col gap-4 sm:grid sm:grid-cols-2 xl:flex xl:h-full xl:w-[320px] xl:flex-col">
-      <MeetingsCard events={events} today={today} />
-      <TasksCard tasks={tasks} />
+      <MeetingsCard events={events} today={today} showToast={showToast} />
+      <TasksCard tasks={tasks} showToast={showToast} />
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
     </aside>
   );
 }
@@ -57,14 +72,40 @@ export function AssistantSidebar({
 function MeetingsCard({
   events,
   today,
+  showToast,
 }: {
   events: CalendarEvent[];
   today: Date;
+  showToast: ShowToast;
 }) {
-  // Lee §7 — clicking a row opens the read-only meeting modal (the same
-  // one the dashboard's "פגישות קרובות" widget uses).
+  const router = useRouter();
+  // Clicking a row opens the calendar's event detail drawer IN PLACE.
   const [openEvent, setOpenEvent] = React.useState<CalendarEvent | null>(null);
+  const [editing, setEditing] = React.useState<CalendarEvent | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
+  // Calendars power the editor's calendar picker; loaded lazily so the AI
+  // page doesn't pay for it unless a meeting is opened.
+  const [calendars, setCalendars] = React.useState<Calendar[]>([]);
   const dateLabel = `${pad(today.getDate())}.${pad(today.getMonth() + 1)}.${String(today.getFullYear()).slice(2)}`;
+
+  React.useEffect(() => {
+    if (!openEvent || calendars.length > 0) return;
+    void listCalendarsAction().then(setCalendars);
+  }, [openEvent, calendars.length]);
+
+  const deleteEvent = async () => {
+    if (!openEvent || deleting) return;
+    setDeleting(true);
+    const res = await deleteCalendarEventAction(openEvent.id);
+    setDeleting(false);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    setOpenEvent(null);
+    showToast("הפגישה נמחקה");
+    router.refresh();
+  };
   return (
     <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
       {/* Date sits above the header row, right-aligned (RTL start)
@@ -114,9 +155,53 @@ function MeetingsCard({
       </div>
 
       {openEvent && (
-        <DashboardMeetingModal
-          meeting={toDashboardMeeting(openEvent)}
+        <EventQuickView
+          event={openEvent}
+          calendar={null}
+          presentation="modal"
           onClose={() => setOpenEvent(null)}
+          onDelete={() => void deleteEvent()}
+          onEdit={() => {
+            setEditing(openEvent);
+            setOpenEvent(null);
+          }}
+        />
+      )}
+
+      {editing && (
+        <NewEventDialog
+          calendars={calendars}
+          initial={{ start: new Date(editing.startsAt) }}
+          editingEventId={editing.id}
+          initialValues={{
+            title: editing.title,
+            description: editing.description,
+            location: editing.location,
+            linkedEntity: editing.linkedEntity,
+            calendarId: editing.calendarId,
+            startsAt: editing.startsAt,
+            endsAt: editing.endsAt,
+            allDay: editing.allDay,
+            reminderMinutes: editing.reminderMinutes,
+            recurrence: editing.recurrence,
+            recurrenceRule: editing.recurrenceRule,
+            availability: editing.availability,
+            meetLink: editing.meetLink,
+            participants: editing.participants,
+          }}
+          onClose={() => setEditing(null)}
+          onSave={async (input) => {
+            const { addMeet, ...eventInput } = input;
+            const res = await updateCalendarEventAction(editing.id, eventInput, {
+              addMeet,
+            });
+            if (res.error || !res.data) {
+              return { error: res.error ?? "עדכון הפגישה נכשל" };
+            }
+            setEditing(null);
+            showToast("הפגישה עודכנה");
+            router.refresh();
+          }}
         />
       )}
     </section>
@@ -129,24 +214,6 @@ function extractMeetUrl(event: CalendarEvent): string | null {
     /https?:\/\/[^\s"'<>]*meet\.google\.com[^\s"'<>]*/i,
   );
   return match?.[0] ?? null;
-}
-
-/** Project a sidebar CalendarEvent onto the dashboard modal's meeting
- *  shape. Fields map 1:1 except `meetLink`, which falls back to a Meet
- *  URL sniffed out of the description/location (same signal the row's
- *  "הצטרף" button uses) when Google didn't stamp a conference link. */
-function toDashboardMeeting(event: CalendarEvent): DashboardUpcomingMeeting {
-  return {
-    id: event.id,
-    title: event.title || "פגישה ללא כותרת",
-    startsAt: event.startsAt,
-    endsAt: event.endsAt,
-    allDay: event.allDay,
-    location: event.location,
-    meetLink: event.meetLink ?? extractMeetUrl(event),
-    participants: event.participants,
-    linkedEntity: event.linkedEntity,
-  };
 }
 
 function MeetingRow({
@@ -213,34 +280,54 @@ function MeetingRow({
  * Tasks card
  * ========================================================================= */
 
-/** Project a sidebar Task onto the dashboard modal's urgent-task shape.
- *  All fields exist on Task 1:1; `overdue` is derived the same way the
- *  dashboard snapshot derives it (due DATE strictly before today). */
-function toDashboardTask(task: Task): DashboardUrgentTask {
-  const now = new Date();
-  const todayIso = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  const dueIso = task.dueDate ? task.dueDate.slice(0, 10) : null;
-  return {
-    id: task.id,
-    title: task.title,
-    description: task.description,
-    dueDate: task.dueDate,
-    priority: task.priority,
-    assignee: task.assignee,
-    linkedEntity: task.linkedEntity,
-    overdue: dueIso !== null && dueIso < todayIso,
-  };
-}
-
-function TasksCard({ tasks }: { tasks: Task[] }) {
+function TasksCard({
+  tasks,
+  showToast,
+}: {
+  tasks: Task[];
+  showToast: ShowToast;
+}) {
   const router = useRouter();
   // Spec 15 — create in place: the button opens the shared TaskFormDialog
   // instead of deep-linking to the tasks page.
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
-  // Lee §7 — clicking a row opens the read-only task modal (the same one
-  // the dashboard's "משימות דחופות" widget uses).
+  // Clicking a row opens the full editable task drawer IN PLACE.
   const [openTask, setOpenTask] = React.useState<Task | null>(null);
+  const undoRef = React.useRef<(() => void) | null>(null);
+  // Contacts power the drawer's "linked contact" picker; loaded lazily the
+  // first time a task is opened so the AI page doesn't pay for it up front.
+  const [linkableContacts, setLinkableContacts] = React.useState<CrmContact[]>(
+    [],
+  );
+  React.useEffect(() => {
+    if (!openTask || linkableContacts.length > 0) return;
+    void listContactsAction().then(setLinkableContacts);
+  }, [openTask, linkableContacts.length]);
+
+  const saveTask = async (patch: TaskInput) => {
+    if (!openTask) return;
+    const res = await updateTaskAction(openTask.id, patch);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    // Keep the open drawer in sync + refresh the server-loaded list.
+    setOpenTask((prev) => (prev ? { ...prev, ...patch } : prev));
+    router.refresh();
+  };
+
+  const deleteTask = async () => {
+    if (!openTask) return;
+    const res = await deleteTasksAction([openTask.id]);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    setOpenTask(null);
+    showToast("המשימה נמחקה");
+    router.refresh();
+  };
 
   const submitNewTask = async (input: TaskInput) => {
     setSaveError(null);
@@ -317,9 +404,16 @@ function TasksCard({ tasks }: { tasks: Task[] }) {
       )}
 
       {openTask && (
-        <DashboardTaskModal
-          task={toDashboardTask(openTask)}
+        <TaskDrawer
+          contact={openTask}
+          linkableContacts={linkableContacts}
+          allTasks={tasks}
+          undoRef={undoRef}
+          onSuccessToast={(m) => showToast(m)}
+          onErrorToast={(m) => showToast({ message: m, variant: "error" })}
           onClose={() => setOpenTask(null)}
+          onDelete={() => void deleteTask()}
+          onSave={(patch) => void saveTask(patch)}
         />
       )}
     </section>
@@ -342,31 +436,6 @@ function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
         aria-label={`פרטי המשימה ${task.title}`}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-right"
       >
-        <span
-          aria-hidden="true"
-          className={[
-            "grid h-4 w-4 shrink-0 place-items-center rounded-full",
-            done
-              ? "bg-[var(--color-primary)] text-white"
-              : "border border-[var(--color-border)] bg-white",
-          ].join(" ")}
-        >
-          {done && (
-            <svg
-              width="9"
-              height="9"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M20 6 9 17l-5-5" />
-            </svg>
-          )}
-        </span>
         <span className="min-w-0 flex-1 text-right">
           <span
             className={[

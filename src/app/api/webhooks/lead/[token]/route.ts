@@ -17,10 +17,45 @@
 
 import { NextResponse } from "next/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import { proposeMappingFromSample } from "@/lib/leads/analyze-mapping";
 
 export const dynamic = "force-dynamic";
 
 type Mapping = { fields: Array<{ source: string; target: string }> };
+
+/** Best-effort detection of the landing-page URL a lead came from: prefer a
+ *  URL-looking value in the payload, else the request's Referer/Origin. */
+function detectSourceUrl(
+  flat: Record<string, string>,
+  req: Request,
+): string {
+  const keyRe = /(page_?url|source_?url|landing_?url|referr?er|^url$)/i;
+  for (const [k, v] of Object.entries(flat)) {
+    if (keyRe.test(k) && /^https?:\/\//i.test(v)) return v.slice(0, 500);
+  }
+  const header = req.headers.get("referer") || req.headers.get("origin") || "";
+  return /^https?:\/\//i.test(header) ? header.slice(0, 500) : "";
+}
+
+/** Existing custom-field definitions for the webhook owner, so the AI can
+ *  map into fields the user already created (read from profiles prefs). */
+async function loadOwnerCustomFields(
+  admin: ReturnType<typeof tryCreateAdminClient>,
+  userId: string | null,
+): Promise<Array<{ id: string; label: string }>> {
+  if (!admin || !userId) return [];
+  const { data } = await admin
+    .from("profiles")
+    .select("contacts_view_prefs")
+    .eq("id", userId)
+    .maybeSingle();
+  const prefs = data?.contacts_view_prefs as
+    | { customFields?: Array<{ id?: string; label?: string }> }
+    | null;
+  return (prefs?.customFields ?? [])
+    .filter((f) => typeof f?.id === "string" && typeof f?.label === "string")
+    .map((f) => ({ id: f.id as string, label: f.label as string }));
+}
 
 async function parseBody(req: Request): Promise<Record<string, unknown> | null> {
   const ctype = req.headers.get("content-type") ?? "";
@@ -85,7 +120,7 @@ export async function POST(
 
   const { data: hook } = await admin
     .from("lead_webhooks")
-    .select("id, team_id, user_id, status, field_mapping")
+    .select("id, team_id, user_id, status, field_mapping, source_url")
     .eq("token", token)
     .maybeSingle();
   if (!hook) return NextResponse.json({ error: "not found" }, { status: 404 });
@@ -96,18 +131,41 @@ export async function POST(
   }
 
   const now = new Date().toISOString();
+  const flatIncoming = flatten(payload);
+  // Landing-page URL (item 7) — capture once, keep the first non-empty value.
+  const sourceUrl =
+    (hook.source_url as string | null)?.trim() ||
+    detectSourceUrl(flatIncoming, req);
 
   if (hook.status === "paused") {
     return NextResponse.json({ received: true, paused: true });
   }
 
   if (hook.status === "awaiting_sample" || hook.status === "awaiting_mapping") {
+    // Analyze on arrival (item 10) — pre-compute the mapping proposal so the
+    // review dialog is instant. Never let analysis block the capture.
+    let proposal: Mapping = { fields: [] };
+    try {
+      const existing = await loadOwnerCustomFields(admin, hook.user_id);
+      const p = await proposeMappingFromSample(payload, existing);
+      proposal = {
+        fields: p.fields.map((f) => ({
+          source: f.source,
+          target: f.target,
+          ...(f.customLabel ? { customLabel: f.customLabel } : {}),
+        })),
+      };
+    } catch {
+      /* leave proposal empty — the dialog falls back to on-demand analysis */
+    }
     await admin
       .from("lead_webhooks")
       .update({
         sample_payload: payload,
+        field_mapping: proposal.fields.length ? proposal : null,
         status: "awaiting_mapping",
         last_activity_at: now,
+        ...(sourceUrl ? { source_url: sourceUrl } : {}),
       })
       .eq("id", hook.id);
     return NextResponse.json({ received: true, awaiting_mapping: true });
@@ -115,7 +173,7 @@ export async function POST(
 
   // status === 'active' — apply the approved mapping.
   const mapping = (hook.field_mapping as Mapping | null) ?? { fields: [] };
-  const flat = flatten(payload);
+  const flat = flatIncoming;
   let firstName = "";
   let lastName = "";
   let fullName = "";
@@ -189,6 +247,10 @@ export async function POST(
     .update({
       leads_count: ((current?.leads_count as number) ?? 0) + 1,
       last_activity_at: now,
+      // Backfill the landing-page URL if we didn't capture it during setup.
+      ...(sourceUrl && !(hook.source_url as string | null)?.trim()
+        ? { source_url: sourceUrl }
+        : {}),
     })
     .eq("id", hook.id);
 

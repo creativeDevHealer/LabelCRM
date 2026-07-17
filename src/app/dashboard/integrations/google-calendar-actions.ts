@@ -165,8 +165,13 @@ export async function disconnectGoogleCalendarAction(opts?: {
     }
 
     await disconnectGoogleCalendar();
+    // Unified "Google" connection — drop the mirrored Gmail row too so the
+    // email broadcast channel disconnects alongside calendar.
+    const { disconnectUserIntegration } = await import("@/lib/db/integrations");
+    await disconnectUserIntegration("gmail");
     revalidatePath("/dashboard/integrations");
     revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard/broadcast");
     return { ok: true, deleted: total };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "unknown" };

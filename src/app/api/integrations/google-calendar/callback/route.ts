@@ -79,6 +79,20 @@ export async function GET(req: Request) {
       email: tokens.email,
       calendar_id: "primary",
     });
+    // Unified "Google" connection: the same grant includes gmail.send, so
+    // mirror the tokens onto the 'gmail' integration row that the email
+    // broadcast consumer reads — one Google connect powers calendar + email.
+    const { upsertUserIntegration } = await import("@/lib/db/integrations");
+    await upsertUserIntegration({
+      integrationId: "gmail",
+      state: "connected",
+      config: {
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expiry: tokens.expiry,
+        email: tokens.email ?? "",
+      },
+    });
     // Initial full sync immediately after connect.
     const { syncGoogleCalendarAction } = await import(
       "@/app/dashboard/integrations/google-calendar-actions"

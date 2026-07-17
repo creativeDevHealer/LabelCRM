@@ -7,6 +7,7 @@ const EMPTY: SearchResults = {
   contacts: [],
   tasks: [],
   pipeline: [],
+  events: [],
   documents: [],
   total: 0,
 };
