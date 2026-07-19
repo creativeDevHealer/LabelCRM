@@ -1,0 +1,315 @@
+/**
+ * All copy + structured content for the marketing landing page, kept in one
+ * place so the section components stay presentational. Hebrew (RTL) throughout.
+ */
+
+export const IMG = (n: number, ext: "png" | "jpg" = "png") =>
+  `/landing/testinomial/avatar.svg`;
+
+/* ---------- Navigation ---------- */
+
+export const NAV_LINKS = [
+  { label: "פתרונות", href: "#features" },
+  { label: "מחירון", href: "#pricing" },
+  { label: "לקוחות מספרים", href: "#testimonials" },
+  { label: "יצירת קשר", href: "#footer" },
+];
+
+/* ---------- Hero floating avatars ---------- */
+
+export type FloatItem = {
+  img: string;
+  label: string;
+  /** accent colour for the pill behind the label */
+  tone: "violet" | "pink" | "peach" | "green" | "blue";
+  /** rough placement on the hero canvas (percentages) */
+  top: string;
+  side: string; // start/end offset
+  edge: "start" | "end";
+};
+
+// Positioned to hug the outer edges so the cluster frames — never overlaps —
+// the centred headline.
+export const HERO_FLOATS: FloatItem[] = [
+  { img: IMG(4), label: "מומחה AI", tone: "violet", top: "16%", side: "2%", edge: "end" },
+  { img: IMG(5), label: "סוכנות שיווק", tone: "pink", top: "40%", side: "6%", edge: "end" },
+  { img: IMG(10), label: "בונת אתרים", tone: "peach", top: "64%", side: "1%", edge: "end" },
+  { img: IMG(23), label: "מנהל קמפיינים", tone: "green", top: "16%", side: "2%", edge: "start" },
+  { img: IMG(1), label: "מעצבת", tone: "blue", top: "40%", side: "6%", edge: "start" },
+  { img: IMG(13), label: "עו״ד", tone: "pink", top: "64%", side: "1%", edge: "start" },
+];
+
+/* ---------- Lead sources cards ---------- */
+
+export const LEAD_CARDS = [
+  {
+    title: "פחות לידים שנופלים בין הכיסאות",
+    body: "תזכורות ופולואפים עוזרים לכם לחזור בזמן, לפני שהליד מתקרר.",
+  },
+  {
+    title: "כל ליד מקבל טיפול ברור",
+    body: "כל ליד מקבל סטטוס, אחראי, מקור והמשך טיפול ברור.",
+    isNew: true,
+  },
+  {
+    title: "כל הפניות במקום אחד",
+    body: "פניות מפייסבוק, אינסטגרם, האתר וטפסים נכנסות אוטומטית למקום אחד.",
+  },
+];
+
+/* ---------- Bento feature cards ---------- */
+
+export type BentoCard = {
+  title: string;
+  body: string;
+  img: string;
+  /** natural aspect ratio of the rasterised illustration */
+  ratio: string;
+  /** side = illustration beside the text (wide cards); bottom = under it */
+  layout: "side" | "bottom";
+  /**
+   * Width of the body copy as a % of the text column, measured off the Figma
+   * frames. Controls where the paragraph wraps, so no <br> is needed.
+   */
+  bodyWidth?: string;
+};
+
+// Full card artwork from the design: dotted texture + illustration + card
+// background. Only the title/body are overlaid in code.
+const RB = (n: number) => `/landing/business/back${n}.png`;
+
+// Row 1 (2 wide), Row 2 (3), Row 3 (2 wide) — matches the Figma bento.
+export const BENTO_ROWS: BentoCard[][] = [
+  [
+    {
+      title: "כל התהליכים במבט על",
+      body: "תמונת מצב חדה של כל פרויקט ולקוח. תדעו בדיוק איפה הכסף עומד בלי לנחש.",
+      img: RB(1),
+      ratio: "264 / 260",
+      layout: "side",
+      bodyWidth: "97%",
+    },
+    {
+      title: "חיבורים פשוטים ללא ידע טכני",
+      body: "כל החיבורים שהעסק שלכם צריך בכמה קליקים, וללא הצורך בידע טכני.",
+      img: RB(2),
+      ratio: "252 / 236",
+      layout: "side",
+      bodyWidth: "91%",
+    },
+  ],
+  [
+    {
+      title: "כולם פה",
+      body: "לקוחות, ספקים, קולגות ואנשי צוות. כל המידע שלהם זמין, מסודר ומוכן לשליפה ברגע האמת.",
+      img: RB(3),
+      ratio: "392 / 140",
+      layout: "bottom",
+      bodyWidth: "99%",
+    },
+    {
+      title: "כל שיחה במקום שלה",
+      body: "ריכוז ההודעות במסך אחד, סוף לחיפושים המתישים בהיסטוריית הטלפון.",
+      img: RB(4),
+      ratio: "392 / 152",
+      layout: "bottom",
+      bodyWidth: "82%",
+    },
+    {
+      title: "ניהול מסמכים בקליק",
+      body: "הצעות מחיר וחוזים שיוצאים ברגע. הכל מתועד ונשמר ישירות בכרטיס הלקוח.",
+      img: RB(5),
+      ratio: "146 / 190",
+      layout: "bottom",
+      bodyWidth: "67%",
+    },
+  ],
+  [
+    {
+      title: "פשוט לדבר עם המערכת",
+      body: "העוזר שהופך בקשות פשוטות לפעולות בתוך העסק. תגידו לו מה לעשות והוא יעדכן הכל.",
+      img: RB(6),
+      ratio: "312 / 251",
+      layout: "side",
+      bodyWidth: "87%",
+    },
+    {
+      title: "משימות או לא להיות",
+      body: "פניות, הצעות ופולואפים מסודרים לפי שלבים. יודעים למי לחזור ומה מקדם את העסק היום.",
+      img: RB(7),
+      ratio: "286 / 245",
+      layout: "side",
+      bodyWidth: "97%",
+    },
+  ],
+];
+
+/* ---------- Stats ---------- */
+
+export const STATS = [
+  { value: "60%", label: "עלייה ביעילות ובפוקוס היומיומי של העסק" },
+  { value: "100%", label: "מההודעות, המשימות והלקוחות במסך אחד" },
+  { value: "+7 שעות", label: "נחסכות בשבוע על עדכונים ידניים והזנת נתונים" },
+  { value: "2x", label: "יותר עסקאות ופולואפים שנסגרים בזמן" },
+];
+
+/* ---------- Audience cards ---------- */
+
+export const AUDIENCES = [
+  {
+    title: "צוותים קטנים וסוכנויות",
+    body: "למי שעובד עם עוד אנשים על אותם לקוחות.",
+    tags: ["סוכנות שיווק", "משרדי דיגיטל"],
+    icon: "users",
+  },
+  {
+    title: "עצמאים ופרילנסרים",
+    body: "אתם עושים הכל בעצמכם — שיווק, מכירות וביצוע.",
+    tags: ["מעצבים", "משווקים", "אנשי אוטומציה"],
+    icon: "user",
+  },
+  {
+    title: "עסקים מקומיים",
+    body: "למי שצריך לסנכרן יומנים בין אנשי צוות, לנהל תורים ולשמור על קשר שוטף.",
+    tags: ["קליניקות", "מטפלים"],
+    icon: "target",
+  },
+  {
+    title: "משרדים ונותני שירות",
+    body: "למי שחייב לשמור את כל המסמכים, החוזים וההיסטוריה הלקוח בצורה מסודרת.",
+    tags: ["עורכי דין", "רואי חשבון", "יועצים"],
+    icon: "briefcase",
+  },
+];
+
+/* ---------- Comparison table ---------- */
+
+export const COMPARISON = [
+  { feature: "תהליך הטמעה", label: "כמה קליקים והתחלתם לעבוד", other: "שבועות של הגדרות והדרכות" },
+  { feature: "שפת עבודה", label: "עברית פשוטה ובגובה העיניים", other: "אנגלית טכנית ומונחים מסובכים" },
+  { feature: "עדכון נתונים", label: "הודעה לעוזר החכם והכל מתעדכן", other: "הקלדה ידנית של כל פרט" },
+  { feature: "מיקוד וכלים", label: "רק הכלים שבאמת צריך", other: "עשרות תפריטים שלא תפתחו בחיים" },
+  { feature: "חוויית עבודה", label: "שקט נפשי וסדר מהרגע הראשון", other: "מרגיש כמו עוד מטלה מתישה" },
+  { feature: "שינויים במערכת", label: "הכל מותאם ומוכן לעבודה", other: "תלות באיש מקצוע" },
+];
+
+/* ---------- Testimonials ---------- */
+
+export const TESTIMONIALS = [
+  {
+    quote:
+      "לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית ",
+    name: "שוניקס",
+    role: "סטודיו לעיצוב וחווית משתמש",
+    img: '/landing/testinomial/avatar.svg',
+  },
+  {
+    quote:
+      "לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית ",
+    name: "שוניקס",
+    role: "סטודיו לעיצוב וחווית משתמש",
+    img: '/landing/testinomial/avatar.svg',
+  },
+  {
+    quote:
+      "לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית ",
+    name: "שוניקס",
+    role: "סטודיו לעיצוב וחווית משתמש",
+    img: '/landing/testinomial/avatar.svg',
+  },
+  {
+    quote:
+      "לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית לורם איפסום דולור סיט אמט, קונסקטורר אדיפיסינג אלית הועניב היושבב שערש שמחויט - שלושע ותלברו חשלו שעותלשך וחאית ",
+    name: "שוניקס",
+    role: "סטודיו לעיצוב וחווית משתמש",
+    img: '/landing/testinomial/avatar.svg',
+  },
+];
+
+/* ---------- Pricing ---------- */
+
+export type Plan = {
+  name: string;
+  monthly: number;
+  tagline: string;
+  featured?: boolean;
+  cta: string;
+  features: { text: string; included: boolean }[];
+};
+
+// Ordered right→left for the RTL grid: התחלה (right), צמיחה (center, featured),
+// מתקדם (left).
+export const PLANS: Plan[] = [
+  {
+    name: "התחלה",
+    monthly: 0,
+    tagline: "המסלול הבסיסי להתנסות במערכת.",
+    cta: "התוכנית הנוכחית שלך",
+    features: [
+      { text: "ניהול לידים ואנשי קשר", included: true },
+      { text: "ניהול משימות ותזכורות", included: true },
+      { text: "העוזר החכם (AI)", included: false },
+      { text: "אוטומציות ופולואפים", included: false },
+      { text: "חיבור ערוצים חיצוניים", included: false },
+    ],
+  },
+  {
+    name: "צמיחה",
+    monthly: 49.9,
+    tagline: "מיועד לעסקים שרוצים לגדול מהר וחכם יותר.",
+    featured: true,
+    cta: "נסו 30 ימים בחינם",
+    features: [
+      { text: "כל מה שבמסלול ההתחלה", included: true },
+      { text: "העוזר החכם (AI) ללא הגבלה", included: true },
+      { text: "אוטומציות ופולואפים חכמים", included: true },
+      { text: "חיבור כל ערוצי הפנייה", included: true },
+      { text: "ניהול מסמכים והצעות מחיר", included: true },
+      { text: "תמיכה מועדפת", included: false },
+    ],
+  },
+  {
+    name: "מתקדם",
+    monthly: 89.9,
+    tagline: "לעסקים וחברות גדולות.",
+    cta: "נסו 30 ימים בחינם",
+    features: [
+      { text: "כל מה שבמסלול הצמיחה", included: true },
+      { text: "משתמשים וצוותים ללא הגבלה", included: true },
+      { text: "הרשאות וניהול תפקידים", included: true },
+      { text: "דוחות וניתוחים מתקדמים", included: true },
+      { text: "מנהל לקוח אישי", included: true },
+    ],
+  },
+];
+
+/* ---------- FAQ ---------- */
+
+export const FAQ = [
+  {
+    q: "צריך איש מקצוע כדי להטמיע את המערכת בעסק?",
+    a: "ממש לא. המערכת נבנתה במיוחד כדי לחסוך לכם אלפי שקלים על מטמיעים ויועצים. כל אחד יכול להתחיל לעבוד לבד תוך 60 שניות. בנוסף, העוזר החכם בתוך המערכת נמצא שם תמיד כדי לכוון ולנווט אתכם צעד אחר צעד.",
+  },
+  {
+    q: "אני עובד.ת היום עם אקסל, אפשר להעביר את המידע אליכם?",
+    a: "זו השאלה האהובה עלינו. התשובה היא ברור שכן. כבר בצעדי ההרשמה הראשונים תוכלו פשוט לגרור את קובץ האקסל שלכם פנימה, והמערכת תשאב ותסדר את הנתונים באופן אוטומטי במקומם הנכון.",
+  },
+  {
+    q: "מה מקבלים במהלך 30 ימי הניסיון?",
+    a: "גישה מלאה לכל האזורים והכלים במערכת, כולל העוזר החכם. אין אצלנו פיצ׳רים חסומים או הגבלות מתישות. מה ששלנו שלכם למשך חודש שלם, בלי אותיות קטנות ובלי צורך בכרטיס אשראי.",
+  },
+  {
+    q: "צריך להתקין תוכנה כלשהי על המחשב?",
+    a: "אין צורך בשום התקנה. המערכת מבוססת אונליין ועובדת ישירות מתוך דפדפן האינטרנט שלכם, גם מהמחשב וגם מהטלפון הנייד. כל מה שצריך זה חיבור לאינטרנט.",
+  },
+  {
+    q: "איך אתם שומרים על המידע שלי?",
+    a: "הנתונים שלכם מוגנים ומגובים באופן רציף על גבי תשתיות הענן המאובטחות ביותר בעולם. מעבר לזה, המידע שלכם הוא אך ורק שלכם - אנחנו מתחייבים להשתמש בו אך ורק כדי לתת לכם שירות. נקודה.",
+  },
+  {
+    q: "מה קורה אם אני צריכ.ה עזרה או תמיכה?",
+    a: "אנחנו כאן בשבילכם. אתם יכולים לפתוח פנייה מהירה ישירות מתוך המערכת או לשלוח לנו מייל. אנחנו זמינים בימים א-ה בין השעות 09:00 ל-18:00 ומחזירים מענה אנושי ותכל'ס תוך כמה שעות בודדות (ולכל המאוחר תוך יום עסקים).",
+  },
+];
+
+export const FOOTER_LINKS = ["נגישות", "תנאי שימוש", "פרטיות"];
