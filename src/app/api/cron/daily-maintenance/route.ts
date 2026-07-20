@@ -24,17 +24,29 @@ async function handle(req: Request) {
       process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ??
       "http://localhost:3000";
     const secret = process.env.CRON_SECRET ?? "";
-    let billing: Record<string, unknown> = { skipped: true };
-    try {
-      const chargeRes = await fetch(`${site}/api/cron/charge-tranzila`, {
-        headers: { authorization: `Bearer ${secret}` },
-        cache: "no-store",
-      });
-      billing = (await chargeRes.json()) as Record<string, unknown>;
-    } catch (err) {
-      billing = { ok: false, error: String(err) };
-    }
-    return NextResponse.json({ ok: true, facebook, billing });
+
+    // Both providers are charged every run: PayPlus takes all new signups,
+    // while Tranzila subscribers keep renewing on their existing saved tokens
+    // until they lapse or re-enter a card. Each is isolated so a failure in
+    // one never stops the other from billing.
+    const runCharge = async (route: string): Promise<Record<string, unknown>> => {
+      try {
+        const res = await fetch(`${site}/api/cron/${route}`, {
+          headers: { authorization: `Bearer ${secret}` },
+          cache: "no-store",
+        });
+        return (await res.json()) as Record<string, unknown>;
+      } catch (err) {
+        return { ok: false, error: String(err) };
+      }
+    };
+
+    const [payplus, tranzila] = await Promise.all([
+      runCharge("charge-payplus"),
+      runCharge("charge-tranzila"),
+    ]);
+
+    return NextResponse.json({ ok: true, facebook, billing: { payplus, tranzila } });
   } catch (error) {
     await reportError(error, { where: "cron-daily-maintenance" });
     return NextResponse.json(

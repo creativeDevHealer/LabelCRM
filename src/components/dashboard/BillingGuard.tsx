@@ -5,16 +5,16 @@ import { BILLING_PLANS } from "@/lib/db/settings-types";
 import type { BillingSubscription } from "@/lib/db/billing-types";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import {
-  createTranzilaCheckoutAction,
-  reconcileTranzilaCheckoutAction,
-  type CheckoutActionResult,
-} from "@/app/dashboard/settings/billing-actions";
-import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
+  createPayplusCheckoutAction,
+  reconcilePayplusCheckoutAction,
+  type PayplusCheckoutActionResult,
+} from "@/app/dashboard/settings/payplus-billing-actions";
+import { PayplusCheckoutModal } from "@/components/dashboard/PayplusCheckoutModal";
 import { BillingSuccessDialog } from "@/components/dashboard/BillingSuccessDialog";
 import {
   clientCheckoutTarget,
-  openTranzilaPopup,
-} from "@/lib/tranzila/checkout-target";
+  openPayplusPopup,
+} from "@/lib/payplus/checkout-target";
 
 type PaidPlanId = "growth" | "advanced";
 
@@ -45,7 +45,7 @@ export function BillingGuard({
   subscription: BillingSubscription | null;
   enforced: boolean;
 }) {
-  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
+  const [checkout, setCheckout] = React.useState<PayplusCheckoutActionResult | null>(
     null,
   );
   const [pendingPlan, setPendingPlan] = React.useState<PaidPlanId | null>(null);
@@ -55,15 +55,15 @@ export function BillingGuard({
   >(null);
   const trialActive = subscription?.trialActive === true;
 
-  // Landing back from a successful Tranzila checkout (?tranzila=success).
+  // Landing back from a successful PayPlus checkout (?payplus=success).
   // Only on the main dashboard page — the settings page has its own handler
   // for the same params (upgrade / card-update flows) and must see them.
   React.useEffect(() => {
     if (window.location.pathname !== "/dashboard") return;
     const url = new URL(window.location.href);
-    const status = url.searchParams.get("tranzila");
+    const status = url.searchParams.get("payplus");
     if (!status) return;
-    url.searchParams.delete("tranzila");
+    url.searchParams.delete("payplus");
     url.searchParams.delete("session");
     window.history.replaceState({}, "", url.toString());
     if (status === "success") {
@@ -85,11 +85,11 @@ export function BillingGuard({
 
   const startCheckout = async (plan: PaidPlanId) => {
     // Popup mode: must open synchronously in the click (popup blockers).
-    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
+    const win = clientCheckoutTarget() === "popup" ? openPayplusPopup() : null;
     setPendingPlan(plan);
     try {
-      // The return route appends ?tranzila=<status>&session=<id> itself.
-      const res = await createTranzilaCheckoutAction({
+      // The return route appends ?payplus=<status>&session=<id> itself.
+      const res = await createPayplusCheckoutAction({
         plan,
         cadence: "monthly",
         redirectPath: "/dashboard",
@@ -110,10 +110,10 @@ export function BillingGuard({
     setPopup(null);
     // Fail: stay behind the paywall so the user can retry another plan.
     if (status !== "success" || !sessionId) return;
-    await reconcileTranzilaCheckoutAction(sessionId);
+    await reconcilePayplusCheckoutAction(sessionId);
     // Full navigation so the server re-evaluates access with the fresh
     // subscription; the param triggers the success celebration dialog.
-    window.location.assign("/dashboard?tranzila=success");
+    window.location.assign("/dashboard?payplus=success");
   };
 
   if (hasAccess) {
@@ -192,11 +192,9 @@ export function BillingGuard({
       </div>
 
       {checkout && checkout.ok && (
-        <TranzilaCheckoutModal
-          iframeUrl={checkout.iframeUrl}
-          formFields={checkout.formFields}
-          useIframeSrc={checkout.useIframeSrc}
-          checkoutTarget={checkout.checkoutTarget}
+        <PayplusCheckoutModal
+          paymentPageLink={checkout.paymentPageLink}
+          checkoutTarget={clientCheckoutTarget()}
           popup={popup}
           isTrial={checkout.mode === "trial"}
           onClose={() => {

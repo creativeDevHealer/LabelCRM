@@ -20,7 +20,8 @@ export type NewSubscriberEvent = {
   amount: number;
   currency: string;
   trialEndsAt: string | null;
-  via: "notify" | "return";
+  /** "notify" is the Tranzila webhook; "callback" is the PayPlus equivalent. */
+  via: "notify" | "callback" | "return";
 };
 
 export async function notifyNewSubscriber(

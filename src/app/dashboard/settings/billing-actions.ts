@@ -28,6 +28,7 @@ import {
   type CheckoutMode,
   type PaidPlanId,
 } from "@/lib/tranzila/config";
+import { isPayplusConfigured } from "@/lib/payplus/config";
 import {
   getCurrentSubscription,
   listBillingInvoices,
@@ -38,6 +39,9 @@ import {
 export type BillingOverview = {
   subscription: BillingSubscription | null;
   invoices: BillingInvoice[];
+  /** Whether NEW checkouts can be started. PayPlus is the only provider that
+   *  takes new payments; Tranzila remains only to renew existing subscribers. */
+  payplusConfigured: boolean;
   tranzilaConfigured: boolean;
 };
 
@@ -49,6 +53,7 @@ export async function getBillingOverviewAction(): Promise<BillingOverview> {
   return {
     subscription,
     invoices,
+    payplusConfigured: isPayplusConfigured(),
     tranzilaConfigured: isTranzilaConfigured(),
   };
 }

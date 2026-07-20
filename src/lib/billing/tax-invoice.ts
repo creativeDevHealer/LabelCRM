@@ -45,17 +45,27 @@ async function nextSequence(): Promise<number> {
 }
 
 /**
+ * Which provider's session table a checkout id belongs to. Both share the same
+ * invoice sequence — numbering must stay monotonic across providers, so this
+ * selects the table rather than duplicating the sequence logic.
+ */
+export type CheckoutSessionTable =
+  | "tranzila_checkout_sessions"
+  | "payplus_checkout_sessions";
+
+/**
  * Assign a tax-invoice number to a completed checkout session (idempotent).
  * Returns the stored record, or null when the session isn't eligible.
  */
 export async function issueTaxInvoiceForSession(
   sessionId: string,
+  table: CheckoutSessionTable = "tranzila_checkout_sessions",
 ): Promise<TaxInvoiceRecord | null> {
   const admin = tryCreateAdminClient();
   if (!admin) return null;
 
   const { data: existing } = await admin
-    .from("tranzila_checkout_sessions")
+    .from(table)
     .select("tax_invoice_number, tax_invoice_issued_at, status, checkout_mode")
     .eq("id", sessionId)
     .maybeSingle();
@@ -74,7 +84,7 @@ export async function issueTaxInvoiceForSession(
   const number = formatInvoiceNumber(seq);
 
   const { error } = await admin
-    .from("tranzila_checkout_sessions")
+    .from(table)
     .update({ tax_invoice_number: number, tax_invoice_issued_at: issuedAt })
     .eq("id", sessionId)
     .is("tax_invoice_number", null);
@@ -82,7 +92,7 @@ export async function issueTaxInvoiceForSession(
   if (error) {
     // Race: another worker won — re-read.
     const { data: reread } = await admin
-      .from("tranzila_checkout_sessions")
+      .from(table)
       .select("tax_invoice_number, tax_invoice_issued_at")
       .eq("id", sessionId)
       .maybeSingle();

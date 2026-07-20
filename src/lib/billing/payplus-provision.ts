@@ -1,0 +1,276 @@
+/**
+ * Shared PayPlus checkout provisioning.
+ *
+ * Applies a checkout result payload (card token, approval status, card meta)
+ * to the checkout session + the user's subscription. Called from two places
+ * that receive the same PayPlus field set:
+ *   - the callback webhook (server-to-server; authoritative in production), and
+ *   - the browser return redirect (fallback — activates the subscription
+ *     immediately on return, and is the only path that works when the deploy
+ *     isn't publicly reachable, e.g. localhost dev).
+ *
+ * Idempotent: a session already marked complete is never re-applied, so
+ * whichever of callback/return lands first wins and the other is a no-op.
+ *
+ * Mirrors lib/billing/provision.ts (Tranzila), which stays in place to service
+ * existing Tranzila subscribers.
+ *
+ * Server-only.
+ */
+
+import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import {
+  describeApproval,
+  extractCardMeta,
+  extractPayplusCustomerUid,
+  extractPayplusToken,
+  extractTransactionUid,
+  isTokenCaptureSuccess,
+  type CallbackPayload,
+} from "@/lib/payplus/client";
+import {
+  expiresAtFor,
+  periodTypeFor,
+  resolveChargeAmount,
+  resolveProductIdentifier,
+  trialEndsAtFromNow,
+  type Cadence,
+  type PaidPlanId,
+} from "@/lib/payplus/config";
+import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
+import { notifyNewSubscriber } from "@/lib/marketing/subscribe-webhook";
+
+export type PayplusProvisionResult =
+  | { outcome: "complete" }
+  | { outcome: "already_complete" }
+  | { outcome: "not_approved" }
+  | { outcome: "unknown_session" }
+  | { outcome: "admin_unavailable" }
+  | { outcome: "db_error"; message: string };
+
+export async function applyPayplusCheckoutResult(
+  sessionId: string,
+  payload: CallbackPayload,
+  via: "callback" | "return",
+): Promise<PayplusProvisionResult> {
+  const admin = tryCreateAdminClient();
+  if (!admin) {
+    console.error(`payplus-${via}: admin client unavailable`);
+    return { outcome: "admin_unavailable" };
+  }
+
+  const { data: session, error: sessionErr } = await admin
+    .from("payplus_checkout_sessions")
+    .select("id, user_id, plan_id, cadence, checkout_mode, status, amount_total")
+    .eq("id", sessionId)
+    .maybeSingle();
+
+  if (sessionErr || !session) {
+    console.warn(`payplus-${via}: unknown session`, sessionId, sessionErr?.message);
+    return { outcome: "unknown_session" };
+  }
+  if (session.status === "complete") {
+    return { outcome: "already_complete" };
+  }
+
+  const plan = session.plan_id as PaidPlanId;
+  const cadence = (session.cadence as Cadence) ?? "monthly";
+  const userId = session.user_id as string;
+  const mode = session.checkout_mode as string;
+  const isTrial = mode === "trial";
+  const isUpdateCard = mode === "update_card";
+  const isCapture = isTrial || isUpdateCard;
+
+  const token = extractPayplusToken(payload);
+  const customerUid = extractPayplusCustomerUid(payload);
+  const transactionUid = extractTransactionUid(payload);
+  const cardMeta = extractCardMeta(payload);
+  const approval = describeApproval(payload);
+
+  const succeeded = isCapture
+    ? isTokenCaptureSuccess(payload, token)
+    : approval.approved;
+
+  const trialEndsAt = trialEndsAtFromNow();
+
+  await admin
+    .from("payplus_checkout_sessions")
+    .update({
+      status: succeeded ? "complete" : "failed",
+      payplus_transaction_uid: transactionUid,
+      payplus_token: token,
+      payplus_customer_uid: customerUid,
+      charge_scheduled_at: succeeded && isTrial ? trialEndsAt : null,
+      raw_payload: payload as Record<string, unknown>,
+      completed_at: succeeded ? new Date().toISOString() : null,
+    })
+    .eq("id", sessionId);
+
+  if (!succeeded) {
+    // Log what we actually saw, not just that we said no — a field-name or
+    // type mismatch is otherwise indistinguishable from a genuine decline.
+    console.warn(`payplus-${via}: payment not approved`, {
+      sessionId,
+      mode,
+      statusCode: approval.statusCode,
+      status: approval.status,
+      hasToken: Boolean(token),
+    });
+    return { outcome: "not_approved" };
+  }
+
+  // Renewals charge the saved token, and PayPlus rejects use_token without a
+  // customer_uid — so both must be present for the subscription to be
+  // renewable at all.
+  const renewalTokenMissing = !token || !customerUid;
+
+  // Card-update: swap the saved token / card metadata only. Never touch the
+  // plan, access level, or renewal date. Clears any active dunning state since
+  // a fresh, working card was just captured.
+  if (isUpdateCard) {
+    if (renewalTokenMissing) {
+      console.warn(`payplus-${via}: card update missing token/customer_uid`, {
+        sessionId,
+      });
+      return { outcome: "not_approved" };
+    }
+    const { error } = await admin
+      .from("billing_subscriptions")
+      .update({
+        store: "payplus",
+        payplus_token: token,
+        payplus_customer_uid: customerUid,
+        card_last4: cardMeta.last4,
+        card_brand: cardMeta.brand,
+        charge_retry_count: 0,
+        dunning_status: null,
+        sync_source: "manual",
+        sync_payload: {
+          provider: "payplus",
+          session_id: sessionId,
+          checkout_mode: "update_card",
+          via,
+          callback: payload,
+        },
+      })
+      .eq("user_id", userId);
+    if (error) {
+      console.error(`payplus-${via}: card update failed`, error.message);
+      return { outcome: "db_error", message: error.message };
+    }
+    return { outcome: "complete" };
+  }
+
+  const chargeAmount = resolveChargeAmount(plan, cadence);
+
+  const baseRow = {
+    user_id: userId,
+    plan_id: plan,
+    cadence,
+    product_identifier: resolveProductIdentifier(plan, cadence),
+    store: "payplus",
+    currency: "ILS",
+    payplus_token: token,
+    payplus_customer_uid: customerUid,
+    card_last4: cardMeta.last4,
+    card_brand: cardMeta.brand,
+    last_transaction_index: transactionUid,
+    sync_source: "webhook" as const,
+  };
+
+  if (isTrial) {
+    if (renewalTokenMissing) {
+      console.warn(`payplus-${via}: trial missing token/customer_uid`, { sessionId });
+      return { outcome: "not_approved" };
+    }
+    const { error } = await admin.from("billing_subscriptions").upsert(
+      {
+        ...baseRow,
+        access_level: "trial",
+        is_active: true,
+        trial_active: true,
+        will_renew: true,
+        period_type: periodTypeFor(cadence),
+        amount: chargeAmount,
+        expires_at: trialEndsAt,
+        trial_ends_at: trialEndsAt,
+        sync_payload: {
+          provider: "payplus",
+          session_id: sessionId,
+          checkout_mode: "trial",
+          charge_amount: chargeAmount,
+          charge_scheduled_at: trialEndsAt,
+          via,
+          callback: payload,
+        },
+      },
+      { onConflict: "user_id" },
+    );
+    if (error) {
+      console.error(`payplus-${via}: trial upsert failed`, error.message);
+      return { outcome: "db_error", message: error.message };
+    }
+    await notifyNewSubscriber({
+      userId,
+      plan,
+      cadence,
+      mode: "trial",
+      amount: chargeAmount,
+      currency: "ILS",
+      trialEndsAt,
+      via,
+    });
+    return { outcome: "complete" };
+  }
+
+  const { error } = await admin.from("billing_subscriptions").upsert(
+    {
+      ...baseRow,
+      access_level: "active",
+      is_active: true,
+      trial_active: false,
+      will_renew: !renewalTokenMissing,
+      period_type: periodTypeFor(cadence),
+      amount: chargeAmount,
+      expires_at: expiresAtFor(cadence),
+      trial_ends_at: null,
+      sync_payload: {
+        provider: "payplus",
+        session_id: sessionId,
+        transaction_uid: transactionUid,
+        charge_amount: chargeAmount,
+        renewal_token_missing: renewalTokenMissing,
+        via,
+        callback: payload,
+      },
+    },
+    { onConflict: "user_id" },
+  );
+  if (error) {
+    console.error(`payplus-${via}: billing upsert failed`, error.message);
+    return { outcome: "db_error", message: error.message };
+  }
+  if (renewalTokenMissing) {
+    console.warn(`payplus-${via}: paid without renewal token`, {
+      sessionId,
+      userId,
+      plan,
+    });
+  }
+  try {
+    await issueTaxInvoiceForSession(sessionId, "payplus_checkout_sessions");
+  } catch (err) {
+    console.warn(`payplus-${via}: tax invoice issue failed`, sessionId, err);
+  }
+  await notifyNewSubscriber({
+    userId,
+    plan,
+    cadence,
+    mode: "immediate",
+    amount: chargeAmount,
+    currency: "ILS",
+    trialEndsAt: null,
+    via,
+  });
+  return { outcome: "complete" };
+}

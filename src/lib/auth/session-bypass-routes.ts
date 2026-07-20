@@ -16,6 +16,10 @@ const PREFIXES = [
 const EXACT_OR_SUFFIX: { path: string; suffix?: string }[] = [
   { path: "/api/billing/tranzila/notify" },
   { path: "/api/billing/tranzila/return" },
+  // PayPlus authenticates by HMAC signature on the callback body, and the
+  // return page is a public browser landing — neither carries a session cookie.
+  { path: "/api/billing/payplus/callback" },
+  { path: "/api/billing/payplus/return" },
   { path: "/api/integrations", suffix: "/callback" },
   { path: "/api/integrations", suffix: "/webhook" },
 ];
