@@ -256,10 +256,34 @@ export function resolveCheckoutSessionId(
   return fromBody || null;
 }
 
+/**
+ * Surface Apple Pay + Google Pay in the Tranzila iframe. Terminal-side toggles
+ * must also be on in my.tranzila.com.
+ *
+ * Wallets require a NON-ZERO sum. Confirmed in Tranzila's own page script
+ * (direct.tranzila.com/js/npay.js): Google Pay reads `#sum` only when > 0 and
+ * otherwise aborts with `err_google_pay`, while Apple Pay is handed
+ * `amount: 0`, which ApplePaySession rejects. That is why capture-only
+ * checkouts verify ₪1 instead of sending sum=0 — see resolveVerifyAmount.
+ */
 function appendWalletPaymentOptions(params: Record<string, string>): void {
   params.apple_pay = "1";
   params.google_pay = "1";
   params.allowpaymentrequest = "true";
+}
+
+/**
+ * Amount used to verify (J5) the card on a capture-only checkout.
+ *
+ * Not captured — tranmode=VK runs a verification, so this is an authorization
+ * hold that releases on its own, not a charge. It exists only because wallets
+ * need a non-zero sum to render, and it is hidden from the customer with
+ * `hidesum=1` (Tranzila permits that flag only with tranmode K / VK / NK).
+ */
+function resolveVerifyAmount(): number {
+  const raw = process.env.TRANZILA_VERIFY_AMOUNT?.trim();
+  const parsed = raw ? Number(raw) : NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
 }
 
 function buildIframeQueryParams(
@@ -270,13 +294,16 @@ function buildIframeQueryParams(
   const captureOnly = input.mode === "trial" || input.mode === "update_card";
 
   const params: Record<string, string> = {
-    // Capture-only: sum=0, tranmode K saves the card token (no charge today).
+    // Capture-only: tranmode VK verifies (J5) a ₪1 hold AND returns a token —
+    // no money is captured. VK rather than plain K because wallets refuse to
+    // render at sum=0, which made capture-only checkouts card-only. The sum is
+    // hidden from the customer via hidesum below.
     // Immediate: tranmode AK = charge + return TranzilaTK so the renewal
     // cron can re-charge at end-of-period.
-    sum: captureOnly ? "0" : String(input.amount),
+    sum: captureOnly ? String(resolveVerifyAmount()) : String(input.amount),
     cred_type: "1",
     currency: "1",
-    tranmode: captureOnly ? "K" : "AK",
+    tranmode: captureOnly ? "VK" : "AK",
     lang: "il",
     success_url_address: buildReturnUrl(
       input.returnUrlBase,
@@ -299,9 +326,16 @@ function buildIframeQueryParams(
     params.buttonLabel = "התחל ניסיון חינם";
   } else if (input.mode === "update_card") {
     params.buttonLabel = "שמירת כרטיס";
-  } else {
-    appendWalletPaymentOptions(params);
   }
+
+  if (captureOnly) {
+    // Tranzila allows hidesum only with tranmode K / VK / NK. Without it the
+    // page would show the ₪1 verification next to "free trial" copy.
+    params.hidesum = "1";
+  }
+
+  // Wallets on every path now that capture-only carries a non-zero sum.
+  appendWalletPaymentOptions(params);
 
   if (input.userEmail) params.email = input.userEmail;
   return params;

@@ -34,19 +34,36 @@ describe("buildTranzilaCheckout capture modes", () => {
     const { formFields } = build("immediate", 149.9);
     expect(formFields.sum).toBe("149.9");
     expect(formFields.tranmode).toBe("AK");
+    expect(formFields.hidesum).toBeUndefined();
   });
 
-  it("captures a token with no charge for a trial", () => {
+  // Capture-only modes verify (J5) a ₪1 hold rather than sending sum=0:
+  // Tranzila's page script refuses to open a wallet sheet without a positive
+  // sum, so sum=0 silently made these checkouts card-only. Nothing is
+  // captured, and hidesum keeps the ₪1 off the customer's screen.
+  it("verifies and tokenizes without capturing for a trial", () => {
     const { formFields } = build("trial");
-    expect(formFields.sum).toBe("0");
-    expect(formFields.tranmode).toBe("K");
+    expect(formFields.sum).toBe("1");
+    expect(formFields.tranmode).toBe("VK");
+    expect(formFields.hidesum).toBe("1");
     expect(formFields.buttonLabel).toBe("התחל ניסיון חינם");
   });
 
-  it("captures a token with no charge for update_card", () => {
+  it("verifies and tokenizes without capturing for update_card", () => {
     const { formFields } = build("update_card");
-    expect(formFields.sum).toBe("0");
-    expect(formFields.tranmode).toBe("K");
+    expect(formFields.sum).toBe("1");
+    expect(formFields.tranmode).toBe("VK");
+    expect(formFields.hidesum).toBe("1");
     expect(formFields.buttonLabel).toBe("שמירת כרטיס");
   });
+
+  it.each(["immediate", "trial", "update_card"] as const)(
+    "offers Apple Pay and Google Pay in %s mode",
+    (mode) => {
+      const { formFields } = build(mode);
+      expect(formFields.apple_pay).toBe("1");
+      expect(formFields.google_pay).toBe("1");
+      expect(formFields.allowpaymentrequest).toBe("true");
+    },
+  );
 });

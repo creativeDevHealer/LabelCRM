@@ -5,15 +5,15 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { CircleCheckIcon, SpinnerIcon } from "@/components/icons";
 import {
-  createPayplusCheckoutAction,
-  reconcilePayplusCheckoutAction,
-  type PayplusCheckoutActionResult,
-} from "@/app/dashboard/settings/payplus-billing-actions";
-import { PayplusCheckoutModal } from "@/components/dashboard/PayplusCheckoutModal";
+  createTranzilaCheckoutAction,
+  reconcileTranzilaCheckoutAction,
+  type CheckoutActionResult,
+} from "@/app/dashboard/settings/billing-actions";
+import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
 import {
   clientCheckoutTarget,
-  openPayplusPopup,
-} from "@/lib/payplus/checkout-target";
+  openTranzilaPopup,
+} from "@/lib/tranzila/checkout-target";
 
 const PLAN_FEATURES = [
   "ניהול לקוחות, לידים ומשימות ללא הגבלה",
@@ -26,8 +26,9 @@ const PLAN_FEATURES = [
 export default function PlanPage() {
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
-  const [checkout, setCheckout] =
-    React.useState<PayplusCheckoutActionResult | null>(null);
+  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
+    null,
+  );
   const [popup, setPopup] = React.useState<Window | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -35,9 +36,9 @@ export default function PlanPage() {
     setError(null);
     // Popup mode: the window must be opened synchronously in the click
     // handler (before any await) or popup blockers eat it.
-    const win = clientCheckoutTarget() === "popup" ? openPayplusPopup() : null;
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setPending(true);
-    const res = await createPayplusCheckoutAction({
+    const res = await createTranzilaCheckoutAction({
       plan: "growth",
       cadence: "monthly",
       redirectPath: "/dashboard",
@@ -64,9 +65,9 @@ export default function PlanPage() {
       setError("התשלום לא הושלם. אפשר לנסות שוב.");
       return;
     }
-    await reconcilePayplusCheckoutAction(sessionId);
+    await reconcileTranzilaCheckoutAction(sessionId);
     // The param triggers the trial-started celebration dialog on landing.
-    router.push("/dashboard?payplus=success");
+    router.push("/dashboard?tranzila=success");
   };
 
   return (
@@ -154,9 +155,11 @@ export default function PlanPage() {
       </main>
 
       {checkout && checkout.ok && (
-        <PayplusCheckoutModal
-          paymentPageLink={checkout.paymentPageLink}
-          checkoutTarget={clientCheckoutTarget()}
+        <TranzilaCheckoutModal
+          iframeUrl={checkout.iframeUrl}
+          formFields={checkout.formFields}
+          useIframeSrc={checkout.useIframeSrc}
+          checkoutTarget={checkout.checkoutTarget}
           popup={popup}
           isTrial={checkout.mode === "trial"}
           onClose={() => {

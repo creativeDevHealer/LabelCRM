@@ -6,23 +6,18 @@ import type { BillingInvoice, BillingSubscription } from "@/lib/db/billing-types
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import {
   cancelSubscriptionAction,
+  createCardUpdateCheckoutAction,
+  createTranzilaCheckoutAction,
   getBillingOverviewAction,
+  reconcileTranzilaCheckoutAction,
   resumeSubscriptionAction,
+  type CheckoutActionResult,
 } from "@/app/dashboard/settings/billing-actions";
-// Cancel/resume above are provider-agnostic (they only flip will_renew), so
-// they still serve existing Tranzila subscribers. Everything that starts a new
-// payment goes through PayPlus.
-import {
-  createPayplusCardUpdateCheckoutAction,
-  createPayplusCheckoutAction,
-  reconcilePayplusCheckoutAction,
-  type PayplusCheckoutActionResult,
-} from "@/app/dashboard/settings/payplus-billing-actions";
-import { PayplusCheckoutModal } from "@/components/dashboard/PayplusCheckoutModal";
+import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
 import {
   clientCheckoutTarget,
-  openPayplusPopup,
-} from "@/lib/payplus/checkout-target";
+  openTranzilaPopup,
+} from "@/lib/tranzila/checkout-target";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 type Cadence = "monthly" | "yearly";
@@ -53,8 +48,9 @@ export function BillingTab() {
   } | null>(null);
 
   const [upgradeOpen, setUpgradeOpen] = React.useState(false);
-  const [checkout, setCheckout] =
-    React.useState<PayplusCheckoutActionResult | null>(null);
+  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
+    null,
+  );
   const [popup, setPopup] = React.useState<Window | null>(null);
   const [busy, setBusy] = React.useState(false);
 
@@ -62,7 +58,7 @@ export function BillingTab() {
     const overview = await getBillingOverviewAction();
     setSubscription(overview.subscription);
     setInvoices(overview.invoices);
-    setConfigured(overview.payplusConfigured);
+    setConfigured(overview.tranzilaConfigured);
   }, []);
 
   React.useEffect(() => {
@@ -76,13 +72,13 @@ export function BillingTab() {
     };
   }, [refresh]);
 
-  // Handle the PayPlus return redirect (?payplus=success&session=...).
+  // Handle the Tranzila return redirect (?tranzila=success&session=...).
   const reconcileSession = React.useCallback(
     async (sessionId: string, kind: "payment" | "card" = "payment") => {
       setBusy(true);
       let done = false;
       for (let i = 0; i < 8 && !done; i++) {
-        const res = await reconcilePayplusCheckoutAction(sessionId);
+        const res = await reconcileTranzilaCheckoutAction(sessionId);
         if (
           res.checkoutStatus === "complete" ||
           subscriptionGrantsAccess(res.subscription)
@@ -115,20 +111,20 @@ export function BillingTab() {
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
-    const payplus = params.get("payplus");
+    const tranzila = params.get("tranzila");
     const session = params.get("session");
     const flow = params.get("flow");
-    if (!payplus) return;
+    if (!tranzila) return;
     const kind = flow === "card" ? "card" : "payment";
     // Clean the URL so a refresh doesn't re-trigger.
     const url = new URL(window.location.href);
-    url.searchParams.delete("payplus");
+    url.searchParams.delete("tranzila");
     url.searchParams.delete("session");
     url.searchParams.delete("flow");
     window.history.replaceState({}, "", url.toString());
-    if (payplus === "success" && session) {
+    if (tranzila === "success" && session) {
       void reconcileSession(session, kind);
-    } else if (payplus === "fail") {
+    } else if (tranzila === "fail") {
       setMessage({
         tone: "error",
         text:
@@ -141,10 +137,10 @@ export function BillingTab() {
 
   const startCheckout = async (plan: PaidPlanId, cadence: Cadence) => {
     // Popup mode: must open synchronously in the click (popup blockers).
-    const win = clientCheckoutTarget() === "popup" ? openPayplusPopup() : null;
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setBusy(true);
     setMessage(null);
-    const res = await createPayplusCheckoutAction({
+    const res = await createTranzilaCheckoutAction({
       plan,
       cadence,
       redirectPath: "/dashboard/settings?tab=billing",
@@ -161,10 +157,10 @@ export function BillingTab() {
   };
 
   const startCardUpdate = async () => {
-    const win = clientCheckoutTarget() === "popup" ? openPayplusPopup() : null;
+    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setBusy(true);
     setMessage(null);
-    const res = await createPayplusCardUpdateCheckoutAction({
+    const res = await createCardUpdateCheckoutAction({
       redirectPath: "/dashboard/settings?tab=billing&flow=card",
     });
     setBusy(false);
@@ -232,7 +228,7 @@ export function BillingTab() {
 
       {!configured && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-right text-[13px] text-amber-800">
-          מערכת התשלומים אינה מוגדרת בשרת (חסרים משתני סביבה של PayPlus).
+          מערכת התשלומים אינה מוגדרת בשרת (חסרים משתני סביבה של Tranzila).
         </div>
       )}
 
@@ -358,7 +354,7 @@ export function BillingTab() {
                 </div>
               ) : null}
               <p className="text-[13px] text-[var(--color-fg-muted)]">
-                כרטיס האשראי שמור באופן מאובטח אצל ספק הסליקה וישמש לחיוב המנוי.
+                כרטיס האשראי שמור באופן מאובטח אצל Tranzila וישמש לחיוב המנוי.
               </p>
               <button
                 type="button"
@@ -401,9 +397,11 @@ export function BillingTab() {
       )}
 
       {checkout && checkout.ok && (
-        <PayplusCheckoutModal
-          paymentPageLink={checkout.paymentPageLink}
-          checkoutTarget={clientCheckoutTarget()}
+        <TranzilaCheckoutModal
+          iframeUrl={checkout.iframeUrl}
+          formFields={checkout.formFields}
+          useIframeSrc={checkout.useIframeSrc}
+          checkoutTarget={checkout.checkoutTarget}
           popup={popup}
           isTrial={checkout.mode === "trial" || checkout.mode === "update_card"}
           heading={

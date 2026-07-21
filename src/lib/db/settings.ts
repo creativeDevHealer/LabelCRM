@@ -42,6 +42,7 @@ async function getUserId(): Promise<string | null> {
 
 type SettingsRow = {
   workspace_user_id: string;
+  team_id: string;
   logo_url: string;
   company_name: string;
   business_id: string;
@@ -67,12 +68,18 @@ function rowToSettings(r: SettingsRow): SystemSettings {
   };
 }
 
+/** Business identity for the CURRENT team. `company_name` is the source of
+ *  truth for the business name — a DB trigger mirrors it onto `teams.name`,
+ *  which is what the header's team switcher renders. */
 export async function getSystemSettings(): Promise<SystemSettings> {
   if (!(await crmReadAllowed())) return EMPTY_SYSTEM_SETTINGS;
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return EMPTY_SYSTEM_SETTINGS;
   const supabase = await createClient();
   const { data } = await supabase
     .from("system_settings")
     .select("*")
+    .eq("team_id", teamId)
     .maybeSingle();
   if (!data) return EMPTY_SYSTEM_SETTINGS;
   return rowToSettings(data as SettingsRow);
@@ -83,9 +90,15 @@ export async function upsertSystemSettings(
 ): Promise<{ data?: SystemSettings; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return { error: "לא נמצא צוות פעיל" };
   const supabase = await createClient();
-  // Upsert keyed off `workspace_user_id` — singleton-per-workspace.
-  const row: Record<string, unknown> = { workspace_user_id: userId };
+  // Upsert keyed off `team_id` — singleton-per-team. Saving `company_name`
+  // renames the team via the `sync_team_name_from_settings` trigger.
+  const row: Record<string, unknown> = {
+    workspace_user_id: userId,
+    team_id: teamId,
+  };
   if (patch.logoUrl !== undefined) row.logo_url = patch.logoUrl;
   if (patch.companyName !== undefined) row.company_name = patch.companyName.trim();
   if (patch.businessId !== undefined) row.business_id = patch.businessId.trim();
@@ -97,7 +110,7 @@ export async function upsertSystemSettings(
 
   const { data, error } = await supabase
     .from("system_settings")
-    .upsert(row, { onConflict: "workspace_user_id" })
+    .upsert(row, { onConflict: "team_id" })
     .select("*")
     .single();
   if (error || !data) return { error: error?.message ?? "שמירה נכשלה" };

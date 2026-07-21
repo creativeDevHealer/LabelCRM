@@ -3,6 +3,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { updateCurrentProfile } from "@/lib/db/profile";
 import { createContacts, type ContactInput } from "@/lib/db/contacts";
+import { upsertSystemSettings } from "@/lib/db/settings";
 
 export type OnboardingPayload = {
   fullName: string;
@@ -66,6 +67,20 @@ export async function completeOnboarding(
     onboarding_completed: true,
   });
   if (profileErr) return { error: profileErr };
+
+  // 1b) Mirror the business name into the team's system_settings row. The
+  //     team was created by the signup trigger BEFORE this profile existed,
+  //     so it is still named "Team" and its settings row is blank — this is
+  //     the write that gives both their real value. Setting `companyName`
+  //     also renames the team (sync_team_name_from_settings trigger), which
+  //     is what the header switcher displays.
+  //
+  //     Best-effort: onboarding is already committed to `profiles` above, so
+  //     a failure here must not strand the user on this step.
+  const settingsRes = await upsertSystemSettings({ companyName: company });
+  if (settingsRes.error) {
+    console.error("[onboarding] system_settings seed failed", settingsRes.error);
+  }
 
   // 2) Fast-path cache: user_metadata (read by proxy on every request)
   const supabase = await createClient();

@@ -13,6 +13,7 @@ type TeamRow = {
   name: string;
   isOwner: boolean;
   roleName: string;
+  logoUrl: string;
 };
 
 /* ===========================================================================
@@ -109,7 +110,7 @@ export function TeamSwitcher({
         aria-expanded={open}
         className="flex h-9 items-center gap-2 rounded-full border border-[var(--color-border-soft)] bg-white px-3 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
       >
-        <TeamGlyph />
+        <TeamLogo url={currentTeam?.logoUrl ?? ""} name={currentName} size={20} />
         <span className="max-w-[160px] truncate">{currentName}</span>
         <ChevronGlyph open={open} />
       </button>
@@ -149,9 +150,7 @@ export function TeamSwitcher({
                       ].join(" ")}
                     >
                       <span className="flex min-w-0 items-center gap-2">
-                        <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]">
-                          <TeamGlyph small />
-                        </span>
+                        <TeamLogo url={t.logoUrl} name={t.name} size={28} />
                         <span className="min-w-0 text-right">
                           <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
                             {t.name}
@@ -202,6 +201,49 @@ export function TeamSwitcher({
         />
       )}
     </div>
+  );
+}
+
+/** The team's company logo, falling back to the generic team glyph when the
+ *  business hasn't uploaded one. Logos are arbitrary user uploads, so the
+ *  box is fixed-size with `object-contain` — a wide banner and a square
+ *  mark both sit correctly instead of stretching. */
+function TeamLogo({
+  url,
+  name,
+  size,
+}: {
+  url: string;
+  name: string;
+  size: number;
+}) {
+  const [failed, setFailed] = React.useState(false);
+  // Reset on url change so swapping teams re-attempts a previously-broken src.
+  React.useEffect(() => setFailed(false), [url]);
+
+  const box = {
+    width: size,
+    height: size,
+  } as const;
+
+  if (!url || failed) {
+    return (
+      <span
+        style={box}
+        className="grid shrink-0 place-items-center rounded-lg bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+      >
+        <TeamGlyph small={size <= 20} />
+      </span>
+    );
+  }
+  return (
+    <img
+      src={url}
+      alt={name}
+      style={box}
+      onError={() => setFailed(true)}
+      className="shrink-0 rounded-lg border border-[var(--color-border-soft)] bg-white object-contain"
+    />
   );
 }
 

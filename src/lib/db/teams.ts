@@ -37,6 +37,9 @@ export type TeamWithRole = Team & {
   isOwner: boolean;
   roleId: string | null;
   roleName: string;
+  /** Company logo from the team's `system_settings` row, "" when unset.
+   *  Rendered by the header team switcher. */
+  logoUrl: string;
 };
 
 export type TeamInvitation = {
@@ -244,6 +247,17 @@ export async function listMyTeams(): Promise<TeamWithRole[]> {
     roleNames = new Map((roles ?? []).map((r) => [r.id, r.name]));
   }
 
+  // Company logos live on each team's system_settings row. One extra query
+  // for the whole list; teams whose row is missing or unset render the
+  // generic glyph instead.
+  const { data: settings } = await supabase
+    .from("system_settings")
+    .select("team_id, logo_url")
+    .in("team_id", teamIds);
+  const logoByTeam = new Map(
+    (settings ?? []).map((s) => [s.team_id as string, (s.logo_url as string) ?? ""]),
+  );
+
   const membershipByTeam = new Map(memberships.map((m) => [m.team_id, m]));
   return (teams as TeamRow[])
     .map((t) => {
@@ -253,6 +267,7 @@ export async function listMyTeams(): Promise<TeamWithRole[]> {
         isOwner: t.owner_user_id === userId,
         roleId: m?.role_id ?? null,
         roleName: m?.role_id ? roleNames.get(m.role_id) ?? "" : "",
+        logoUrl: logoByTeam.get(t.id) ?? "",
       };
     })
     .sort((a, b) => {
