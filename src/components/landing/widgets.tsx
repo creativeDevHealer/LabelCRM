@@ -177,6 +177,9 @@ const TRACK_MASK =
 
 export function TestimonialsCarousel() {
   const trackRef = React.useRef<HTMLDivElement>(null);
+  const wrapRef = React.useRef<HTMLDivElement>(null);
+  // timestamp until which the auto-drift stays out of the way
+  const pauseUntilRef = React.useRef(0);
   const setWidthRef = React.useRef(0);
   // three copies so the track can wrap around seamlessly in either direction
   const items = React.useMemo(
@@ -233,17 +236,81 @@ export function TestimonialsCarousel() {
     else if (pos > set * 1.5) el.scrollLeft = sign * (pos - set);
   };
 
+  /* Continuous drift, so the carousel is never sitting still. The wrap logic in
+   * onScroll already handles crossing a copy boundary, so this only has to nudge
+   * scrollLeft every frame.
+   *
+   * Sub-pixel deltas are accumulated and applied as whole pixels: at this speed
+   * a frame is ~0.5px, and browsers that round scrollLeft would swallow that
+   * every time and never move. Pauses on hover and while dragging so it can't
+   * fight the user, and stays off entirely for reduced-motion. */
+  React.useEffect(() => {
+    const el = trackRef.current;
+    const wrap = wrapRef.current;
+    if (!el || !wrap) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+
+    const PX_PER_SEC = 26;
+    // drifts so cards travel in the page's reading direction: in RTL the next
+    // card comes in from the left and the track advances towards positive
+    // scrollLeft (RTL scrollLeft runs negative, so this is the "forward" sign)
+    const dir = getComputedStyle(el).direction === "rtl" ? 1 : -1;
+    let raf = 0;
+    let last = 0;
+    let carry = 0;
+    let held = 0;
+
+    const frame = (now: number) => {
+      // `last` still advances while paused, so resuming can't produce a jump
+      if (last && !held && now >= pauseUntilRef.current) {
+        carry += ((now - last) / 1000) * PX_PER_SEC * dir;
+        const whole = Math.trunc(carry);
+        if (whole) {
+          el.scrollLeft += whole;
+          carry -= whole;
+        }
+      } else {
+        carry = 0;
+      }
+      last = now;
+      raf = requestAnimationFrame(frame);
+    };
+    raf = requestAnimationFrame(frame);
+
+    // Listen on the wrapper, not the track: the arrows are absolutely
+    // positioned siblings of the track, so hovering one would otherwise leave
+    // the drift running underneath the pointer.
+    const hold = () => { held += 1; };
+    const release = () => { held = Math.max(0, held - 1); };
+    wrap.addEventListener("pointerenter", hold);
+    wrap.addEventListener("pointerleave", release);
+    wrap.addEventListener("pointerdown", hold);
+    window.addEventListener("pointerup", release);
+    return () => {
+      cancelAnimationFrame(raf);
+      wrap.removeEventListener("pointerenter", hold);
+      wrap.removeEventListener("pointerleave", release);
+      wrap.removeEventListener("pointerdown", hold);
+      window.removeEventListener("pointerup", release);
+    };
+  }, []);
+
   const scrollByCard = (dir: 1 | -1) => {
     const el = trackRef.current;
     if (!el) return;
     const card = el.querySelector<HTMLElement>("[data-card]");
     const amount = card ? card.offsetWidth + 24 : 360;
+    /* Hold the drift off until the smooth scroll has landed. Writing
+     * `scrollLeft` cancels an in-flight smooth scroll, so without this the very
+     * next animation frame aborted the arrow's scroll and the carousel barely
+     * moved — which is what made the buttons feel broken. */
+    pauseUntilRef.current = performance.now() + 900;
     // RTL: positive scrollLeft moves content; scrollBy respects direction.
     el.scrollBy({ left: dir * amount, behavior: "smooth" });
   };
 
   return (
-    <div className="relative">
+    <div ref={wrapRef} className="relative">
       <div
         ref={trackRef}
         onScroll={onScroll}

@@ -18,6 +18,10 @@ import {
   FaqAccordion,
 } from "./widgets";
 import { Reveal } from "./Reveal";
+import { RowHighlight } from "./RowHighlight";
+import { WhyAfter, WhyBefore } from "./WhyArt";
+import { BannerArt, BelowBannerArt } from "./BannerArt";
+import { FlowArt } from "./FlowArt";
 import { Stagger } from "./Stagger";
 import { CountUp } from "./CountUp";
 import {
@@ -34,10 +38,15 @@ import {
 
 export default function LandingPage() {
   return (
-    <div className="overflow-x-hidden bg-[#f8f9fc] text-[var(--color-fg)]">
+    /* `overflow-x: clip` rather than `hidden`: `hidden` makes this a scroll
+       container, which silently breaks `position: sticky` on the nav inside it.
+       `clip` contains the same horizontal overflow without that side effect. */
+    <div className="overflow-x-clip bg-[#f8f9fc] text-[var(--color-fg)]">
       <LandingNav />
       <Hero />
-      <LogosStrip />
+      {/* hidden until the client supplies the final logos — the section itself
+          is finished (multi-logo list + marquee), just not rendered yet */}
+      {/* <LogosStrip /> */}
       <ProblemSection />
       <AssistantSection />
       <LeadSourcesSection />
@@ -120,7 +129,10 @@ function Hero() {
             <br />
             <Hi>העסק לפשוט יותר.</Hi>
           </h1>
-          <p className="hero-rise mx-auto mt-6 max-w-[520px] text-[17px] leading-[1.7] text-[var(--color-fg-muted)]" style={{ animationDelay: "260ms" }}>
+          {/* text-balance evens the line lengths so the last line can't be left
+              with a single orphaned word ("מיותרים"), which is what the client
+              flagged. Widened slightly so balancing has room to work. */}
+          <p className="hero-rise mx-auto mt-6 max-w-[560px] text-balance text-[17px] leading-[1.7] text-[var(--color-fg-muted)]" style={{ animationDelay: "260ms" }}>
             כל הלידים, המשימות והתהליכים שלכם במקום אחד. מערכת ניהול קלילה
             בעברית שפשוט עובדת, בלי הגדרות מסובכות או פיצ׳רים מיותרים.
           </p>
@@ -135,6 +147,13 @@ function Hero() {
 
 /* ============================ Logos strip ============================ */
 
+/* Placeholder until the client supplies the final logos. Replace these entries
+ * with one per logo (any width) — the marquee measures nothing and just loops
+ * whatever the track contains. */
+const LOGOS = [{ src: "/landing/brand/brand.svg", width: 1440, height: 60 }];
+
+// kept build-ready while the section is hidden — see the call site in LandingPage
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
 function LogosStrip() {
   return (
     <section className="pb-8 pt-12 sm:pt-16">
@@ -143,8 +162,12 @@ function LogosStrip() {
           המערכת המועדפת על עסקים עצמאים בישראל
         </p>
       </Container>
+      {/* Marquee: the track holds the logo strip twice and slides by exactly one
+          copy, so the loop is seamless. LOGOS is a list, so swapping the placeholder
+          strip for the client's individual files later means editing that array
+          only — the marquee needs no change. */}
       <div
-        className="flex w-full justify-center overflow-hidden"
+        className="flex w-full overflow-hidden"
         style={{
           maskImage:
             "linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%)",
@@ -152,13 +175,21 @@ function LogosStrip() {
             "linear-gradient(to right, transparent 0%, black 8%, black 92%, transparent 100%)",
         }}
       >
-        <Image
-          src="/landing/brand/brand.svg"
-          alt=""
-          width={1440}
-          height={60}
-          className="h-auto w-full max-w-none"
-        />
+        <div className="marquee-track flex w-max shrink-0 items-center">
+          {[0, 1].map((copy) =>
+            LOGOS.map((logo) => (
+              <Image
+                key={`${copy}-${logo.src}`}
+                src={logo.src}
+                alt=""
+                aria-hidden
+                width={logo.width}
+                height={logo.height}
+                className="h-auto w-[1440px] max-w-none"
+              />
+            )),
+          )}
+        </div>
       </div>
     </section>
   );
@@ -172,22 +203,20 @@ function ProblemSection() {
       <Container>
         <div className="grid items-center gap-12 lg:grid-cols-2">
           {/* illustration */}
-          <Stagger variant="end" className="relative order-2 mx-auto w-full max-w-[540px] lg:order-1">
-            <Image
-              src="/landing/why/before.svg"
-              alt="בעל עסק מוצף במשימות"
-              width={708}
-              height={461}
-              className="h-auto w-full"
-            />
-          </Stagger>
+          <WhyBefore className="relative order-2 mx-auto w-full max-w-[540px] lg:order-1" />
 
           {/* copy */}
           <Stagger variant="start" className="order-1 text-center lg:order-2 lg:text-right">
+            {/* broken exactly as the client specified — one clause per line, so
+                the Hebrew reads as deliberate phrasing rather than reflow */}
             <h2 className="text-[30px] leading-[1.25] tracking-tight sm:text-[40px]" style={{ fontWeight: 600 }}>
-              לקוחות בוואטסאפ, משימות בראש,
+              לקוחות בוואטסאפ,
               <br />
-              הצעות מחיר במייל. <Hi>נשמע לך מוכר?</Hi>
+              משימות בראש,
+              <br />
+              הצעות מחיר במייל.
+              <br />
+              <Hi>נשמע לך מוכר?</Hi>
             </h2>
             <p className="mx-auto mt-6 max-w-[480px] text-[16px] leading-[1.8] text-[var(--color-fg-muted)] lg:mr-0">
               בהתחלה זה מסתדר, אבל אז מגיע עוד לקוח ועוד פרויקט ופתאום אתם עסוקים
@@ -228,16 +257,7 @@ function AssistantSection() {
           </Stagger>
 
           {/* illustration */}
-          <Stagger variant="end" className="relative mx-auto w-full max-w-[540px]">
-            <Image
-              src="/landing/why/after.svg"
-              alt="עבודה מול העוזר החכם של Label"
-              width={530}
-              height={579}
-              className="h-auto w-full"
-              priority
-            />
-          </Stagger>
+          <WhyAfter className="relative mx-auto w-full max-w-[540px]" />
         </div>
       </Container>
     </section>
@@ -261,15 +281,9 @@ function LeadSourcesSection() {
         <div className="mt-10 grid gap-10 md:grid-cols-3">
           {LEAD_CARDS.map((c, i) => (
             <Reveal key={c.title} delay={i * 90} variant="scale">
-            <article className="text-right">
+            <article className="flow-card text-right">
               <div className="relative">
-                <Image
-                  src={`/landing/flow/${i + 1}.svg`}
-                  alt=""
-                  width={395}
-                  height={252}
-                  className="h-auto w-full"
-                />
+                <FlowArt index={i} />
                 {/* connector arrow — centered on the panel, sitting in the gap
                     to the inline-start (left in RTL) of every card but the first */}
                 {i > 0 && (
@@ -328,7 +342,7 @@ function BentoSection() {
                   page is RTL, so reverse it to land each card on its design side */}
               {[...row].reverse().map((card, ci) => (
                 <Reveal key={card.title} delay={ci * 90} variant="scale">
-                  <BentoCardView card={card} />
+                  <BentoCardView card={card} index={ri * 3 + ci} />
                 </Reveal>
               ))}
             </div>
@@ -339,7 +353,13 @@ function BentoSection() {
   );
 }
 
-function BentoCardView({ card }: { card: (typeof BENTO_ROWS)[number][number] }) {
+function BentoCardView({
+  card,
+  index,
+}: {
+  card: (typeof BENTO_ROWS)[number][number];
+  index: number;
+}) {
   // wide cards are 606×247 with the copy on the right; the 395×255 cards put
   // the copy across the top — both measured off the Figma frames
   const wide = card.layout === "side";
@@ -376,20 +396,37 @@ function BentoCardView({ card }: { card: (typeof BENTO_ROWS)[number][number] }) 
           {card.body}
         </p>
       </div>
-      <Image
-        src={card.img}
-        alt=""
-        aria-hidden
-        width={wide ? 606 : 395}
-        height={wide ? 247 : 255}
-        sizes="(max-width: 768px) 100vw, (max-width: 1024px) 50vw, 606px"
-        className={`absolute inset-0 h-full w-full object-cover md:static md:h-auto md:object-contain ${
-          wide ? "object-left" : "object-center"
-        }`}
-      />
+      {/* the wrapper carries the motion so the hover zoom on the <img> survives */}
+      <div
+        className="la-breathe absolute inset-0 md:static"
+        style={BENTO_BREATH[index % BENTO_BREATH.length] as CSSProperties}
+      >
+        <Image
+          src={card.img}
+          alt=""
+          aria-hidden
+          width={wide ? 606 : 395}
+          height={wide ? 247 : 255}
+          sizes="(max-width: 768px) 100vw, (max-width: 1024px) 50vw, 606px"
+          className={`h-full w-full object-cover md:h-auto md:object-contain ${
+            wide ? "object-left" : "object-center"
+          }`}
+        />
+      </div>
     </article>
   );
 }
+
+/* Staggered periods and negative delays so no two cards pulse together. */
+const BENTO_BREATH = [
+  { "--dur": "9.2s", "--delay": "-0.6s", "--peak": "1.014" },
+  { "--dur": "10.6s", "--delay": "-3.1s", "--peak": "1.012" },
+  { "--dur": "8.4s", "--delay": "-5.2s", "--peak": "1.016" },
+  { "--dur": "11.3s", "--delay": "-1.8s", "--peak": "1.011" },
+  { "--dur": "9.8s", "--delay": "-4.4s", "--peak": "1.015" },
+  { "--dur": "12.1s", "--delay": "-2.3s", "--peak": "1.012" },
+  { "--dur": "8.9s", "--delay": "-6.1s", "--peak": "1.014" },
+];
 
 /* ============================ CTA banner ============================ */
 
@@ -450,12 +487,23 @@ const AUDIENCE_CARDS = [
   { n: 2, alt: "עסקים מקומיים" },
 ];
 
+/* Deliberately co-prime-ish periods with negative offsets, so the four cards
+ * never line up into a single pulse the way equal timings would. */
+const AUDIENCE_DRIFT = [
+  { "--dur": "8.6s", "--amp": "-9px", "--delay": "-0.7s" },
+  { "--dur": "10.2s", "--amp": "-7px", "--delay": "-3.4s" },
+  { "--dur": "9.4s", "--amp": "-8px", "--delay": "-5.6s" },
+  { "--dur": "11.1s", "--amp": "-6px", "--delay": "-2.1s" },
+];
+
 function AudienceSection() {
   return (
     <section className="py-12 sm:py-16">
       <div className="mx-auto w-full max-w-[1500px] px-5 sm:px-8">
         <Stagger variant="blur" step={120}>
-        <Eyebrow>מאצ׳ גבוה יש ביננו סיכוי</Eyebrow>
+        {/* the words were in reversed order — this is the string exactly as it
+            appears in the Figma text layer (135:6520) */}
+        <Eyebrow>סיכוי גבוהה שיש ביננו מאץ׳</Eyebrow>
         <SectionHeading>
           כי עשינו מקום <Hi>בדיוק בשבילכם.</Hi>
         </SectionHeading>
@@ -480,12 +528,18 @@ function AudienceSection() {
                   i % 2 === 0 ? "sm:justify-self-end" : "sm:justify-self-start"
                 }
               >
+                {/* each card drifts on its own cycle so the four move
+                    independently around the emblem rather than as one block.
+                    The float sits on the image, not on <Reveal>'s wrapper,
+                    because that wrapper already animates `transform` for the
+                    scroll entrance and an animation would override it. */}
                 <Image
                   src={`/landing/process/${c.n}.png`}
                   alt={c.alt}
                   width={784}
                   height={556}
-                  className="h-auto w-full max-w-[430px]"
+                  className="la-float h-auto w-full max-w-[430px]"
+                  style={AUDIENCE_DRIFT[i] as CSSProperties}
                 />
               </Reveal>
             ))}
@@ -493,13 +547,17 @@ function AudienceSection() {
 
           {/* central emblem with dashed connectors — desktop only */}
           <div className="pointer-events-none absolute inset-0 hidden items-center justify-center xl:flex">
+            {/* the emblem only breathes — it bakes its four connector spurs
+                into the same PNG, so rotating it would swing them off the cards
+                they point at. Scaling is rotation-free and safe. */}
             <Image
               src="/landing/process/circle.png"
               alt=""
               aria-hidden
               width={730}
               height={732}
-              className="h-auto w-[250px]"
+              className="la-breathe h-auto w-[250px]"
+              style={{ "--dur": "7.4s", "--peak": "1.05" } as CSSProperties}
             />
           </div>
         </div>
@@ -537,7 +595,7 @@ function ComparisonSection() {
         {/* the 3-column table can't compress below ~760px, so let it scroll
             horizontally on small screens instead of squashing */}
         <HScroll className="mt-10">
-        <div className="relative mx-auto flex min-w-[760px] max-w-[980px] items-start">
+        <RowHighlight className="relative mx-auto flex min-w-[760px] max-w-[980px] items-start">
           {/* Features (right) — narrowest */}
           <Stagger step={70} className="flex-[0.8] overflow-hidden rounded-r-[24px] border border-l-0 border-[#D9D9D9] bg-[#F8F9FC]">
             <div className="flex h-20 items-center justify-start px-6 text-[15px] text-[var(--color-fg)]">
@@ -546,6 +604,7 @@ function ComparisonSection() {
             {COMPARISON.map((row, i) => (
               <div
                 key={row.feature}
+                data-row={i}
                 className="flex h-[68px] items-center justify-start gap-3 border-t border-[rgba(36,36,36,0.06)] px-6 text-right text-[14px] text-[var(--color-fg)]"
               >
                 <Image
@@ -575,9 +634,10 @@ function ComparisonSection() {
             <div className="flex h-20 items-center justify-center">
               <Logo size={24} />
             </div>
-            {COMPARISON.map((row) => (
+            {COMPARISON.map((row, i) => (
               <div
                 key={row.feature}
+                data-row={i}
                 className="flex h-[68px] items-center justify-start gap-2 px-6 text-right text-[14px] font-medium text-[var(--color-fg)]"
               >
                 <Image src="/landing/tool/face-smile.svg" alt="" aria-hidden width={30} height={30} className="h-[26px] w-[26px] shrink-0" />
@@ -606,9 +666,10 @@ function ComparisonSection() {
             <div className="flex h-20 items-center justify-center px-8 text-[20px] text-[var(--color-fg)]">
               מערכות CRM בשוק
             </div>
-            {COMPARISON.map((row) => (
+            {COMPARISON.map((row, i) => (
               <div
                 key={row.feature}
+                data-row={i}
                 className="flex h-[68px] items-center justify-start gap-2 border-t border-[rgba(36,36,36,0.06)] px-8 text-right text-[14px]"
               >
                 <Image src="/landing/tool/face-frown.svg" alt="" aria-hidden width={30} height={30} className="h-[26px] w-[26px] shrink-0" />
@@ -616,7 +677,7 @@ function ComparisonSection() {
               </div>
             ))}
           </Stagger>
-        </div>
+        </RowHighlight>
         </HScroll>
       </Container>
     </section>
@@ -692,17 +753,13 @@ function FinalCta() {
   return (
     <section id="footer-cta" className="py-10">
       <Container>
+        {/* the panel itself reveals as one block; the avatars inside then deal
+            themselves in on top of it */}
+        <Reveal variant="scale">
         <div className="relative min-h-[240px] overflow-hidden rounded-[12px] sm:min-h-0 sm:aspect-[1240/142]">
-          {/* patterned background — matches the banner aspect so it fits without
-              cropping; the avatar cluster is baked in on the right */}
-          <Image
-            src="/landing/banner/back.svg"
-            alt=""
-            aria-hidden
-            width={1240}
-            height={142}
-            className="absolute inset-0 h-full w-full object-cover"
-          />
+          {/* patterned background — the avatar stack on the right deals itself
+              in once the banner scrolls into view */}
+          <BannerArt />
 
           {/* content overlay — right padding reserves the baked-in avatar area */}
           <Stagger
@@ -734,6 +791,7 @@ function FinalCta() {
             </LimeCta>
           </Stagger>
         </div>
+        </Reveal>
       </Container>
     </section>
   );
@@ -745,16 +803,13 @@ function BelowBanner() {
   return (
     <section className="py-10">
       <Container>
+        {/* the panel itself reveals as one block; the people, bubbles and
+            pointers inside then pop in around the copy */}
+        <Reveal variant="scale">
         <div className="relative min-h-[460px] overflow-hidden rounded-[22px] sm:min-h-0 sm:aspect-[1280/530]">
-          {/* patterned background — avatars, rings and arrows are baked in */}
-          <Image
-            src="/landing/belowbanner/back.svg"
-            alt=""
-            aria-hidden
-            width={1280}
-            height={530}
-            className="absolute inset-0 h-full w-full object-cover"
-          />
+          {/* patterned background — each person, speech bubble and pointer
+              drifts as one group and pops in around the copy */}
+          <BelowBannerArt />
 
           {/* centred content overlay */}
           <Stagger
@@ -785,6 +840,7 @@ function BelowBanner() {
             </LimeCta>
           </Stagger>
         </div>
+        </Reveal>
       </Container>
     </section>
   );

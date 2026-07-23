@@ -176,6 +176,160 @@ img {
   animation: float-y 9s ease-in-out infinite;
 }
 
+/* ---- Landing illustrations: per-layer motion ----
+ * The illustrations are inline SVGs whose individual parts (chips, icons, orbs,
+ * dashed arcs) are wrapped in `.la-*` groups by scripts/build-landing-art.mjs.
+ * Parts drift continuously and pop in one after another once the scene scrolls
+ * into view — <Scene> adds `.scene-in`.
+ *
+ * The entrance and the drift deliberately live on two nested groups: both
+ * animate `transform`, so sharing one element would let the drift silently
+ * cancel the pop-in. Each part carries its own --dur/--amp/--delay so nothing
+ * moves in lockstep; the negative delays start them mid-cycle, out of phase. */
+@keyframes la-drift {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(var(--amp, -10px));
+  }
+}
+@keyframes la-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.la-float,
+.la-arc {
+  animation: la-drift var(--dur, 7s) ease-in-out infinite var(--delay, 0s);
+}
+/* the dashed connector arcs sit behind everything, so they just fade up */
+.la-arc {
+  opacity: 0;
+  transition: opacity 900ms ease 120ms;
+}
+.scene-in .la-arc {
+  opacity: 1;
+}
+/* the dashed ring turns slowly enough to read as "working", not as spinning */
+.la-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: la-spin 90s linear infinite;
+}
+.la-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  transform: scale(0.84);
+  transition:
+    opacity 520ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 560ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  transition-delay: calc(var(--i, 0) * 110ms);
+}
+.scene-in .la-pop {
+  opacity: 1;
+  transform: none;
+}
+/* Without JS the observer never fires — show every layer at rest. */
+.no-js .la-pop,
+.no-js .la-arc {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---- Logo marquee ----
+ * The track renders the logo set twice, so translating by exactly -50% lands
+ * the second copy where the first began and the loop is invisible. RTL pages
+ * still animate left, which reads as logos flowing in from the right. */
+@keyframes marquee-slide {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+.marquee-track {
+  animation: marquee-slide 40s linear infinite;
+}
+@media (hover: hover) {
+  .marquee-track:hover {
+    animation-play-state: paused;
+  }
+}
+
+/* ---- Lead-source cards: hover ----
+ * The client asked for this section to respond to the pointer as well as to
+ * scroll. The card lifts and the artwork leans in; the layered parts inside
+ * keep drifting on their own, so the two motions compose.
+ * Targets the <svg> rather than `img`, which is what `.hover-lift` uses — these
+ * cards render inline SVG. */
+.flow-card,
+.flow-card svg {
+  transition: transform 450ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .flow-card:hover {
+    transform: translateY(-6px);
+  }
+  .flow-card:hover svg {
+    transform: scale(1.025);
+  }
+}
+
+/* ---- Comparison table row highlight ----
+ * The three columns are separate elements, so a CSS-only row hover is not
+ * possible; <RowHighlight> tags the matching cells and this styles them.
+ *
+ * The tint lives on a pseudo-element rather than the cell's own background, and
+ * that is load-bearing. Every cell is a <Stagger> child, so it already carries
+ * `.reveal` (a `transition` shorthand for opacity/transform/filter) plus an
+ * inline `transition-delay` of up to ~420ms for the cascade. Transitioning the
+ * cell's own background-color therefore (a) overwrites that shorthand and kills
+ * the reveal, and (b) inherits the stagger delay, so the highlight lagged up to
+ * four tenths of a second behind the pointer. `transition-*` is not inherited,
+ * so the pseudo-element gets a clean, undelayed one of its own. */
+[data-row] {
+  position: relative;
+}
+[data-row]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-color: rgba(139, 155, 255, 0.14);
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+[data-row].row-hot::after {
+  opacity: 1;
+}
+
+/* ---- Bento artwork: whole-illustration breathing ----
+ * The bento illustrations are flat 1x PNGs with their card background and
+ * rounded corners baked in, so their parts cannot be animated individually and
+ * they cannot be translated either — shifting them exposes a sliver of card at
+ * the rounded corner. Scaling *up* is the one move that never uncovers
+ * anything, since the card clips the overflow. Kept very small; it should read
+ * as the artwork being alive, not as a zoom.
+ * Lives on a wrapper, not the <img>, because `.hover-lift img` already owns a
+ * transform there and an animation would silently beat that transition. */
+@keyframes la-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(var(--peak, 1.014));
+  }
+}
+.la-breathe {
+  animation: la-breathe var(--dur, 9s) ease-in-out infinite var(--delay, 0s);
+  will-change: transform;
+}
+
 /* ---- Card / CTA micro-interactions ---- */
 .hover-lift {
   transition:
@@ -204,8 +358,19 @@ img {
 @media (prefers-reduced-motion: reduce) {
   .hero-rise,
   .float-slow,
-  .float-slower {
+  .float-slower,
+  .la-float,
+  .la-arc,
+  .la-ring,
+  .la-breathe,
+  .marquee-track {
     animation: none;
+  }
+  .la-pop,
+  .la-arc {
+    opacity: 1;
+    transform: none;
+    transition: none;
   }
 }
 
