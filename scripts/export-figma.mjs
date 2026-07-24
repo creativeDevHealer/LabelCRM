@@ -1,22 +1,25 @@
 /**
- * Exports the bento card artwork from Figma, without the card's text.
+ * Exports each bento card as SEPARATE layers, so the section's parts can be
+ * animated individually (the client wants the Plenty-AI-style moving layers).
  *
- * The Figma MCP connector is capped by this workspace's Starter plan and
- * refuses most calls; the REST API has its own far larger quota, so that is
- * what this uses. FIGMA_TOKEN comes from .env (gitignored) and is only ever
- * sent as a request header, never logged.
+ * The Figma MCP connector is capped by this workspace's Starter plan; the REST
+ * API has its own far larger quota, so that is what this uses. FIGMA_TOKEN comes
+ * from .env (gitignored) and is only ever sent as a request header.
  *
- * Why it composes rather than exporting the card frame directly: the frame
- * contains the heading and body copy, but the page renders those as real DOM
- * text on top, so exporting the frame whole prints every caption twice. The
- * images API cannot hide a layer, so this asks Figma for each *child* of the
- * card, skips any subtree containing a TEXT node, and reassembles the rest.
+ * For every card it:
+ *   1. reads the card's children (types + geometry) from /nodes,
+ *   2. keeps the `dots-bg` base plus every non-text layer — the heading and
+ *      body copy are rendered as real DOM text on top, so exporting them here
+ *      would double every caption,
+ *   3. renders each kept layer on its own at 2x and writes it as WebP,
+ *   4. emits src/components/landing/bento-art.generated.ts with each layer's
+ *      position in card units, for <BentoArt> to place and animate.
  *
- * Placement uses `absoluteRenderBounds` (which accounts for shadows, blurs and
- * the frame's own clipping) rather than `absoluteBoundingBox` — the two differ
- * by tens of pixels here, and using the wrong one silently misplaces layers.
+ * Placement uses `absoluteRenderBounds` (which includes shadow/blur/clipping),
+ * not `absoluteBoundingBox` — the two differ by tens of pixels here.
  *
- * Run with: node scripts/export-figma.mjs
+ * Figma rate-limits per minute; api() backs off on 429. Run:
+ *   node scripts/export-figma.mjs
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -24,22 +27,21 @@ import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const OUT_DIR = path.join(ROOT, "public/landing");
+const OUT_DIR = path.join(ROOT, "public/landing/business/layers");
+const GEN = path.join(ROOT, "src/components/landing/bento-art.generated.ts");
 const FILE_KEY = "QM1amHJkqqMWJvpo1Y9cF4";
-const SCALE = 2; // the cards render at their 1x layout width, so 2x is retina
-
-/* UI screenshots with flat fills and text — WebP handles them far better than
- * the PNG Figma returns, at around a third of the bytes. */
+const SCALE = 2;
 const WEBP = { quality: 90, effort: 6, smartSubsample: true };
 
+/* card node id -> output key (matches RB()/back{n} numbering in data.ts) */
 const CARDS = [
-  { id: "135:9077", out: "business/back1.webp", label: "כל התהליכים במבט על" },
-  { id: "135:9488", out: "business/back2.webp", label: "חיבורים פשוטים" },
-  { id: "135:9525", out: "business/back3.webp", label: "כולם פה" },
-  { id: "135:10253", out: "business/back4.webp", label: "כל שיחה במקום שלה" },
-  { id: "135:10344", out: "business/back5.webp", label: "ניהול מסמכים בקליק" },
-  { id: "135:10418", out: "business/back6.webp", label: "פשוט לדבר עם המערכת" },
-  { id: "143:1214", out: "business/back7.webp", label: "משימות או לא להיות" },
+  { id: "135:9077", key: "card1" },
+  { id: "135:9488", key: "card2" },
+  { id: "135:9525", key: "card3" },
+  { id: "135:10253", key: "card4" },
+  { id: "135:10344", key: "card5" },
+  { id: "135:10418", key: "card6" },
+  { id: "143:1214", key: "card7" },
 ];
 
 function readToken() {
@@ -48,15 +50,16 @@ function readToken() {
   if (!line) throw new Error("FIGMA_TOKEN not found in .env");
   return line.slice(line.indexOf("=") + 1).trim().replace(/^["']|["']$/g, "");
 }
-
 const token = readToken();
-/* Figma rate-limits per minute and answers 429 with a Retry-After. Back off and
- * wait it out rather than failing the run — a full export is only a handful of
- * requests, so this costs nothing in the normal case. */
+
 const api = async (url, attempt = 0) => {
   const res = await fetch(url, { headers: { "X-Figma-Token": token } });
   if (res.status === 429 && attempt < 6) {
-    const wait = Number(res.headers.get("retry-after")) || Math.min(60, 5 * 2 ** attempt);
+    // Figma's Retry-After can be enormous once the daily image quota is spent
+    // (observed ~91h). Never block on that — cap the wait and fail out instead.
+    const hinted = Number(res.headers.get("retry-after")) || 5 * 2 ** attempt;
+    if (hinted > 120) throw new Error(`Figma quota exhausted (retry-after ${hinted}s); try again later`);
+    const wait = Math.min(60, hinted);
     console.log(`  rate limited, waiting ${wait}s…`);
     await new Promise((r) => setTimeout(r, wait * 1000));
     return api(url, attempt + 1);
@@ -68,10 +71,11 @@ const api = async (url, attempt = 0) => {
 };
 const bytes = async (url) => Buffer.from(await (await fetch(url)).arrayBuffer());
 
-const holdsText = (node) =>
-  node.type === "TEXT" || (node.children ?? []).some(holdsText);
+const holdsText = (n) => n.type === "TEXT" || (n.children ?? []).some(holdsText);
+const slug = (s, i) =>
+  `${i}-${s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 20) || "layer"}`;
 
-// 1. geometry + types for every card and its immediate children
+// 1. geometry for every card + its children
 const tree = await api(
   `https://api.figma.com/v1/files/${FILE_KEY}/nodes?ids=${encodeURIComponent(
     CARDS.map((c) => c.id).join(","),
@@ -81,70 +85,65 @@ const tree = await api(
 const plan = CARDS.map((card) => {
   const doc = tree.nodes[card.id].document;
   const box = doc.absoluteBoundingBox;
-  const keep = [];
-  const dropped = [];
+  const layers = [];
   for (const child of doc.children ?? []) {
-    const rb = child.absoluteRenderBounds ?? child.absoluteBoundingBox;
-    if (holdsText(child)) {
-      dropped.push(child.name);
-      continue;
-    }
+    if (holdsText(child)) continue; // rendered as DOM copy instead
+    const isBg = /dots-bg/i.test(child.name);
+    const rb = (isBg ? child.absoluteBoundingBox : child.absoluteRenderBounds) ?? child.absoluteBoundingBox;
     if (!rb || rb.width <= 0 || rb.height <= 0) continue;
-    keep.push({ id: child.id, left: rb.x - box.x, top: rb.y - box.y });
+    layers.push({
+      id: child.id,
+      name: slug(child.name, layers.length),
+      bg: isBg,
+      x: rb.x - box.x,
+      y: rb.y - box.y,
+      w: rb.width,
+      h: rb.height,
+    });
   }
-  return { ...card, box, keep, dropped };
+  return { ...card, w: box.width, h: box.height, layers };
 });
 
-// 2. one images request for every layer we intend to keep
-const layerIds = plan.flatMap((p) => p.keep.map((k) => k.id));
+// 2. render every kept layer at 2x in one images request
+const ids = plan.flatMap((p) => p.layers.map((l) => l.id));
 const rendered = await api(
-  `https://api.figma.com/v1/images/${FILE_KEY}?ids=${encodeURIComponent(
-    layerIds.join(","),
-  )}&format=png&scale=${SCALE}`,
+  `https://api.figma.com/v1/images/${FILE_KEY}?ids=${encodeURIComponent(ids.join(","))}&format=png&scale=${SCALE}`,
 );
 
-// 3. reassemble each card from its non-text layers
-for (const card of plan) {
-  const width = Math.round(card.box.width * SCALE);
-  const height = Math.round(card.box.height * SCALE);
+// 3. write layer files + build the manifest
+fs.mkdirSync(OUT_DIR, { recursive: true });
+let out =
+  `/* Generated by scripts/export-figma.mjs — do not edit by hand.\n` +
+  ` * Per-layer geometry for the bento illustrations. x/y/w/h are in card units\n` +
+  ` * (the card's own coordinate space); <BentoArt> positions each layer as a\n` +
+  ` * percentage of the card so it scales responsively. */\n\n` +
+  `export type BentoLayer = { src: string; name: string; bg: boolean; x: number; y: number; w: number; h: number };\n` +
+  `export type BentoCard = { w: number; h: number; layers: BentoLayer[] };\n\n` +
+  `export const BENTO_CARDS: Record<string, BentoCard> = {\n`;
 
-  const layers = [];
-  for (const layer of card.keep) {
+for (const card of plan) {
+  fs.mkdirSync(path.join(OUT_DIR, card.key), { recursive: true });
+  const entries = [];
+  for (const layer of card.layers) {
     const url = rendered.images?.[layer.id];
     if (!url) {
-      console.log(`  ${card.out}  !! no render for ${layer.id}`);
+      console.log(`  ${card.key}/${layer.name}  !! no render`);
       continue;
     }
-    let img = await bytes(url);
-    let left = Math.round(layer.left * SCALE);
-    let top = Math.round(layer.top * SCALE);
-
-    // a layer may still poke outside the canvas — trim it rather than let
-    // sharp reject a negative offset
-    const meta = await sharp(img).metadata();
-    const cropLeft = Math.max(0, -left);
-    const cropTop = Math.max(0, -top);
-    const cropW = Math.min(meta.width - cropLeft, width - Math.max(0, left));
-    const cropH = Math.min(meta.height - cropTop, height - Math.max(0, top));
-    if (cropW <= 0 || cropH <= 0) continue;
-    if (cropLeft || cropTop || cropW !== meta.width || cropH !== meta.height) {
-      img = await sharp(img)
-        .extract({ left: cropLeft, top: cropTop, width: cropW, height: cropH })
-        .toBuffer();
-    }
-    layers.push({ input: img, left: Math.max(0, left), top: Math.max(0, top) });
+    const webp = await sharp(await bytes(url)).webp(WEBP).toBuffer();
+    fs.writeFileSync(path.join(OUT_DIR, card.key, `${layer.name}.webp`), webp);
+    entries.push(
+      `    { src: "/landing/business/layers/${card.key}/${layer.name}.webp", name: ${JSON.stringify(
+        layer.name,
+      )}, bg: ${layer.bg}, x: ${+layer.x.toFixed(1)}, y: ${+layer.y.toFixed(1)}, w: ${+layer.w.toFixed(
+        1,
+      )}, h: ${+layer.h.toFixed(1)} }`,
+    );
   }
-
-  const out = await sharp({
-    create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } },
-  })
-    .composite(layers)
-    .webp(WEBP)
-    .toBuffer();
-
-  fs.writeFileSync(path.join(OUT_DIR, card.out), out);
-  console.log(
-    `  ${card.out.padEnd(20)} ${width}x${height}  ${(out.length / 1024).toFixed(0)}KB` +
-      `  ${layers.length} layers, dropped text: ${card.dropped.join(", ") || "none"}`,
-  );
+  out += `  ${card.key}: { w: ${Math.round(card.w)}, h: ${Math.round(card.h)}, layers: [\n${entries.join(",\n")}\n  ] },\n`;
+  console.log(`  ${card.key}: ${Math.round(card.w)}x${Math.round(card.h)}, ${entries.length} layers`);
 }
+
+out += `};\n`;
+fs.writeFileSync(GEN, out);
+console.log(`wrote ${path.relative(ROOT, GEN)}`);

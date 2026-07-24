@@ -14,6 +14,12 @@ import {
   clientCheckoutTarget,
   openTranzilaPopup,
 } from "@/lib/tranzila/checkout-target";
+import { captureAttribution, trackMeta } from "@/lib/tracking/meta/client";
+import {
+  ContentType,
+  eventId,
+  META_CURRENCY,
+} from "@/lib/tracking/meta/constants";
 
 const PLAN_FEATURES = [
   "ניהול לקוחות, לידים ומשימות ללא הגבלה",
@@ -38,10 +44,14 @@ export default function PlanPage() {
     // handler (before any await) or popup blockers eat it.
     const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setPending(true);
+    // Capture UTM/fb context now (browser) so it rides through to the
+    // server-side revenue events fired later at payment confirmation/renewal.
+    const tracking = captureAttribution();
     const res = await createTranzilaCheckoutAction({
       plan: "growth",
       cadence: "monthly",
       redirectPath: "/dashboard",
+      tracking,
     });
     setPending(false);
     // Checkout couldn't be created — stay on onboarding and say so.
@@ -50,6 +60,18 @@ export default function PlanPage() {
       setError(res.error);
       return;
     }
+    // Meta InitiateCheckout (SDK side; server side fired in the action). Same
+    // session-derived event id → Meta dedupes the pair.
+    trackMeta(
+      "InitiateCheckout",
+      {
+        content_type: ContentType.subscription,
+        content_ids: [`label.${res.plan}.${res.cadence}`],
+        value: res.price,
+        currency: META_CURRENCY,
+      },
+      eventId.initiateCheckout(res.sessionId),
+    );
     setPopup(win);
     setCheckout(res);
   };
@@ -58,12 +80,28 @@ export default function PlanPage() {
     status: "success" | "fail",
     sessionId: string,
   ) => {
+    // Snapshot before clearing — needed for the Subscribe tracking value.
+    const completed = checkout;
     setCheckout(null);
     setPopup(null);
     if (status !== "success") {
       // Stay on onboarding so the user can retry.
       setError("התשלום לא הושלם. אפשר לנסות שוב.");
       return;
+    }
+    // Meta Subscribe (SDK side; server side fired on payment confirmation in
+    // provision). Value = amount actually paid now (0 for a trial start).
+    if (completed?.ok) {
+      trackMeta(
+        "Subscribe",
+        {
+          content_type: ContentType.subscription,
+          content_ids: [`label.${completed.plan}.${completed.cadence}`],
+          value: completed.mode === "trial" ? 0 : completed.price,
+          currency: META_CURRENCY,
+        },
+        eventId.subscribe(sessionId),
+      );
     }
     await reconcileTranzilaCheckoutAction(sessionId);
     // The param triggers the trial-started celebration dialog on landing.

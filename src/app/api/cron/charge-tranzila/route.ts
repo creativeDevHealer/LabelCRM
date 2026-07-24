@@ -29,6 +29,9 @@ import { isResendConfigured, sendResendEmail } from "@/lib/email/resend-client";
 import { renderBrandedEmail } from "@/lib/email/templates";
 import { reportError } from "@/lib/observability/report";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
+import { asAttribution } from "@/lib/tracking/meta/attribution";
+import { fetchUserContact } from "@/lib/tracking/meta/server";
+import { emitInitialPayment, emitPurchase, metaUser } from "@/lib/tracking/meta/events";
 
 export const dynamic = "force-dynamic";
 
@@ -234,6 +237,34 @@ async function chargeRow(
       await issueTaxInvoiceForSession(invRow.id as string);
     } catch (err) {
       console.warn("charge-tranzila: tax invoice issue failed", invRow.id, err);
+    }
+  }
+
+  // Meta revenue event for the charge (brief guideline #4: only on success, so
+  // this sits in the approved branch). A trial converting to its first real
+  // payment is InitialPayment; every later renewal is Purchase. Attribution was
+  // carried into sync_payload at provisioning; email/phone still match without it.
+  {
+    const attribution = asAttribution(syncPayload.attribution);
+    const user = metaUser(row.user_id, await fetchUserContact(row.user_id), attribution);
+    const productIdentifier = resolveProductIdentifier(plan, cadence);
+    const txnId = transactionIndex ?? `${kind}-${row.user_id}-${nowIso}`;
+    if (kind === "trial") {
+      await emitInitialPayment({
+        transactionId: txnId,
+        user,
+        attribution,
+        contentId: productIdentifier,
+        value: amount,
+      });
+    } else {
+      await emitPurchase({
+        transactionId: txnId,
+        user,
+        attribution,
+        productIdentifier,
+        value: amount,
+      });
     }
   }
 

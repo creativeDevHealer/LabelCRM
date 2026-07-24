@@ -16,7 +16,9 @@ export default function AuthLayout({
         </header>
 
         <section className="flex flex-1 flex-col justify-center py-10">
-          {children}
+          {/* Cap the form column so fields don't stretch the full panel width
+              on large monitors (client feedback: "too wide fields"). */}
+          <div className="w-full max-w-[440px]">{children}</div>
         </section>
 
         <footer className="flex justify-start gap-6 text-[13px] text-[var(--color-fg-muted)]">

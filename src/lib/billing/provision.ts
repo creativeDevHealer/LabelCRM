@@ -34,6 +34,9 @@ import {
 } from "@/lib/tranzila/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
 import { notifyNewSubscriber } from "@/lib/marketing/subscribe-webhook";
+import { asAttribution } from "@/lib/tracking/meta/attribution";
+import { fetchUserContact } from "@/lib/tracking/meta/server";
+import { emitInitialPayment, emitSubscribe, metaUser } from "@/lib/tracking/meta/events";
 
 export type TranzilaProvisionResult =
   | { outcome: "complete" }
@@ -60,7 +63,7 @@ export async function applyTranzilaCheckoutResult(
 
   const { data: session, error: sessionErr } = await admin
     .from("tranzila_checkout_sessions")
-    .select("id, user_id, plan_id, cadence, checkout_mode, status")
+    .select("id, user_id, plan_id, cadence, checkout_mode, status, attribution")
     .eq("id", sessionId)
     .maybeSingle();
 
@@ -79,6 +82,7 @@ export async function applyTranzilaCheckoutResult(
   const isTrial = mode === "trial";
   const isUpdateCard = mode === "update_card";
   const isCapture = isTrial || isUpdateCard;
+  const attribution = asAttribution(session.attribution);
   const token = extractTranzilaToken(payload);
   const expdate = extractTranzilaExpdate(payload);
   const cardMeta = extractCardMeta(payload);
@@ -186,6 +190,8 @@ export async function applyTranzilaCheckoutResult(
           charge_scheduled_at: trialEndsAt,
           via,
           notify: payload,
+          // Carried forward so the renewal cron can attribute the Purchase.
+          attribution,
         },
       },
       { onConflict: "user_id" },
@@ -206,6 +212,15 @@ export async function applyTranzilaCheckoutResult(
       currency: "ILS",
       trialEndsAt,
       via,
+    });
+    // Meta Subscribe — first-time (trial start). Value 0: no money taken yet;
+    // the first real charge fires InitialPayment from the trial-conversion cron.
+    await emitSubscribe({
+      sessionId,
+      user: metaUser(userId, await fetchUserContact(userId), attribution),
+      attribution,
+      productIdentifier: resolveProductIdentifier(plan, cadence),
+      value: 0,
     });
     return { outcome: "complete" };
   }
@@ -229,6 +244,8 @@ export async function applyTranzilaCheckoutResult(
         renewal_token_missing: renewalTokenMissing,
         via,
         notify: payload,
+        // Carried forward so the renewal cron can attribute the Purchase.
+        attribution,
       },
     },
     { onConflict: "user_id" },
@@ -261,5 +278,27 @@ export async function applyTranzilaCheckoutResult(
     trialEndsAt: null,
     via,
   });
+  // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).
+  // Both fire here because an immediate checkout takes the money now.
+  {
+    const user = metaUser(userId, await fetchUserContact(userId), attribution);
+    const productIdentifier = resolveProductIdentifier(plan, cadence);
+    await emitSubscribe({
+      sessionId,
+      user,
+      attribution,
+      productIdentifier,
+      value: chargeAmount,
+    });
+    if (transactionIndex) {
+      await emitInitialPayment({
+        transactionId: transactionIndex,
+        user,
+        attribution,
+        contentId: productIdentifier,
+        value: chargeAmount,
+      });
+    }
+  }
   return { outcome: "complete" };
 }

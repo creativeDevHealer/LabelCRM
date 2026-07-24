@@ -39,6 +39,9 @@ import {
 } from "@/lib/payplus/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
 import { notifyNewSubscriber } from "@/lib/marketing/subscribe-webhook";
+import { asAttribution } from "@/lib/tracking/meta/attribution";
+import { fetchUserContact } from "@/lib/tracking/meta/server";
+import { emitInitialPayment, emitSubscribe, metaUser } from "@/lib/tracking/meta/events";
 
 export type PayplusProvisionResult =
   | { outcome: "complete" }
@@ -61,7 +64,9 @@ export async function applyPayplusCheckoutResult(
 
   const { data: session, error: sessionErr } = await admin
     .from("payplus_checkout_sessions")
-    .select("id, user_id, plan_id, cadence, checkout_mode, status, amount_total")
+    .select(
+      "id, user_id, plan_id, cadence, checkout_mode, status, amount_total, attribution",
+    )
     .eq("id", sessionId)
     .maybeSingle();
 
@@ -81,6 +86,7 @@ export async function applyPayplusCheckoutResult(
   const isUpdateCard = mode === "update_card";
   const isCapture = isTrial || isUpdateCard;
 
+  const attribution = asAttribution(session.attribution);
   const token = extractPayplusToken(payload);
   const customerUid = extractPayplusCustomerUid(payload);
   const transactionUid = extractTransactionUid(payload);
@@ -202,6 +208,7 @@ export async function applyPayplusCheckoutResult(
           charge_scheduled_at: trialEndsAt,
           via,
           callback: payload,
+          attribution,
         },
       },
       { onConflict: "user_id" },
@@ -219,6 +226,14 @@ export async function applyPayplusCheckoutResult(
       currency: "ILS",
       trialEndsAt,
       via,
+    });
+    // Meta Subscribe — first-time (trial start); value 0 (no charge yet).
+    await emitSubscribe({
+      sessionId,
+      user: metaUser(userId, await fetchUserContact(userId), attribution),
+      attribution,
+      productIdentifier: resolveProductIdentifier(plan, cadence),
+      value: 0,
     });
     return { outcome: "complete" };
   }
@@ -242,6 +257,7 @@ export async function applyPayplusCheckoutResult(
         renewal_token_missing: renewalTokenMissing,
         via,
         callback: payload,
+        attribution,
       },
     },
     { onConflict: "user_id" },
@@ -272,5 +288,26 @@ export async function applyPayplusCheckoutResult(
     trialEndsAt: null,
     via,
   });
+  // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).
+  {
+    const user = metaUser(userId, await fetchUserContact(userId), attribution);
+    const productIdentifier = resolveProductIdentifier(plan, cadence);
+    await emitSubscribe({
+      sessionId,
+      user,
+      attribution,
+      productIdentifier,
+      value: chargeAmount,
+    });
+    if (transactionUid) {
+      await emitInitialPayment({
+        transactionId: transactionUid,
+        user,
+        attribution,
+        contentId: productIdentifier,
+        value: chargeAmount,
+      });
+    }
+  }
   return { outcome: "complete" };
 }

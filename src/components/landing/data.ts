@@ -76,7 +76,14 @@ export type BentoCard = {
 
 // Full card artwork from the design: dotted texture + illustration + card
 // background. Only the title/body are overlaid in code.
-const RB = (n: number) => `/landing/business/back${n}.png`;
+//
+// Cards 2, 3 and 6 were rebuilt at 2x from the per-layer exports
+// (scripts/build-bento-layers.mjs) — sharp on retina, the client's ask. The
+// rest are the original 1x flats: their layers overlap too heavily to place
+// automatically, so rebuilding them risked a broken card. They stay .png until
+// a clean 2x export is available.
+const SHARP_2X = new Set([2, 3, 6]);
+const RB = (n: number) => `/landing/business/back${n}.${SHARP_2X.has(n) ? "webp" : "png"}`;
 
 // Row 1 (2 wide), Row 2 (3), Row 3 (2 wide) — matches the Figma bento.
 export const BENTO_ROWS: BentoCard[][] = [

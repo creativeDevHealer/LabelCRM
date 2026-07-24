@@ -69,6 +69,10 @@ export async function notifyNewSubscriber(
         company,
         phone,
         plan: event.plan,
+        // Explicit trial/pay segment the client asked for, so a single Make
+        // scenario can branch on it. `mode` ("trial" | "immediate") is kept for
+        // back-compat; `plan_type` is the human-facing label ("trial" | "pay").
+        plan_type: event.mode === "trial" ? "trial" : "pay",
         cadence: event.cadence,
         mode: event.mode,
         amount: event.amount,

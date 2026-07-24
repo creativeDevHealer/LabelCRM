@@ -9,9 +9,19 @@
  */
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 
 import { createClient } from "@/lib/supabase/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import { requestSignals, sendMetaCapiEvent } from "@/lib/tracking/meta/capi";
+import { fetchUserContact } from "@/lib/tracking/meta/server";
+import {
+  ContentType,
+  eventId,
+  META_CURRENCY,
+  MetaEvent,
+} from "@/lib/tracking/meta/constants";
+import type { Attribution } from "@/lib/tracking/meta/attribution";
 import {
   buildTranzilaCheckout,
   buildTranzilaNotifyUrl,
@@ -23,6 +33,7 @@ import {
   isPaidPlan,
   resolveChargeAmount,
   resolveCheckoutMode,
+  resolveProductIdentifier,
   resolveSiteUrl,
   type Cadence,
   type CheckoutMode,
@@ -62,7 +73,10 @@ export type CheckoutActionResult =
       useIframeSrc: boolean;
       checkoutTarget: TranzilaCheckoutTarget;
       mode: CheckoutMode;
+      /** Amount charged today (0 for trial/card-update). */
       amount: number;
+      /** Full list price of the package, regardless of trial — for tracking value. */
+      price: number;
       plan: PaidPlanId;
       cadence: Cadence;
     }
@@ -80,6 +94,8 @@ export async function createTranzilaCheckoutAction(input: {
   cadence: Cadence;
   mode?: CheckoutMode;
   redirectPath?: string;
+  /** Browser-captured Meta/UTM attribution to persist for later CAPI events. */
+  tracking?: Attribution;
 }): Promise<CheckoutActionResult> {
   if (!isPaidPlan(input.plan) || !isCadence(input.cadence)) {
     return { ok: false, error: "מסלול או מחזור חיוב לא נתמך." };
@@ -114,6 +130,9 @@ export async function createTranzilaCheckoutAction(input: {
       status: "pending",
       amount_total: isTrial ? 0 : amount,
       currency: "ILS",
+      // Persisted so payment-confirmation (Subscribe/InitialPayment) and later
+      // renewal (Purchase) CAPI events can attach the same UTM/fb context.
+      attribution: input.tracking ?? null,
     })
     .select("id")
     .single();
@@ -126,6 +145,34 @@ export async function createTranzilaCheckoutAction(input: {
   }
 
   const sessionId = session.id as string;
+
+  // Meta InitiateCheckout (SDK + Server, brief guideline #2). Best-effort and
+  // deduplicated against the browser event via a session-derived event id. Not
+  // fired for card-update captures (no purchase intent).
+  if (mode !== "update_card") {
+    const contact = await fetchUserContact(user.id);
+    const sig = requestSignals(await headers());
+    await sendMetaCapiEvent({
+      eventName: MetaEvent.InitiateCheckout,
+      eventId: eventId.initiateCheckout(sessionId),
+      actionSource: "website",
+      eventSourceUrl: input.tracking?.event_source_url ?? null,
+      user: {
+        email: contact.email ?? user.email,
+        phone: contact.phone,
+        externalId: user.id,
+        clientIpAddress: sig.clientIpAddress,
+        clientUserAgent: sig.clientUserAgent,
+      },
+      attribution: input.tracking ?? null,
+      customData: {
+        content_type: ContentType.subscription,
+        content_ids: [resolveProductIdentifier(input.plan, input.cadence)],
+        value: amount,
+        currency: META_CURRENCY,
+      },
+    });
+  }
   const site = resolveSiteUrl();
   const returnUrlBase = `${site}/api/billing/tranzila/return`;
   const notifyUrl = buildTranzilaNotifyUrl(
@@ -155,6 +202,7 @@ export async function createTranzilaCheckoutAction(input: {
       checkoutTarget: checkout.checkoutTarget,
       mode,
       amount: isTrial ? 0 : amount,
+      price: amount,
       plan: input.plan,
       cadence: input.cadence,
     };
@@ -250,6 +298,7 @@ export async function createCardUpdateCheckoutAction(input?: {
       checkoutTarget: checkout.checkoutTarget,
       mode,
       amount: 0,
+      price: 0,
       plan,
       cadence,
     };

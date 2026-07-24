@@ -1,5 +1,6 @@
 "use server";
 
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
@@ -44,6 +45,19 @@ export async function verifySignupOtp(
         (data.user.user_metadata?.full_name as string | undefined) ??
         (data.user.user_metadata?.name as string | undefined) ??
         "",
+    });
+
+    // Meta CompleteRegistration (SDK-only, brief guideline #1) fires only after
+    // the backend confirms the user. The pixel can't run here (server action +
+    // redirect), so hand off to the browser via a short-lived, readable cookie
+    // that MetaFunnelFlags consumes on the next page. Value = user id → the
+    // event id is stable, so a refresh can't double-count.
+    const cookieStore = await cookies();
+    cookieStore.set("meta_cr", data.user.id, {
+      path: "/",
+      maxAge: 300,
+      httpOnly: false,
+      sameSite: "lax",
     });
   }
 
