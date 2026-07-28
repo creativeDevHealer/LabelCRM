@@ -51,7 +51,7 @@ describe("deterministic dedup event ids", () => {
     expect(eventId.completeRegistration("u5")).toBe("cr_u5");
   });
 
-  it("pins the brief's registration_method literal", () => {
-    expect(REGISTRATION_METHOD).toBe("phone_otp");
+  it("uses email_otp (app verifies by email; client-confirmed)", () => {
+    expect(REGISTRATION_METHOD).toBe("email_otp");
   });
 });

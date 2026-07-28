@@ -38,7 +38,10 @@ import {
   type PaidPlanId,
 } from "@/lib/payplus/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
-import { notifyNewSubscriber } from "@/lib/marketing/subscribe-webhook";
+import {
+  notifySubscriptionPaid,
+  notifyTrialStarted,
+} from "@/lib/marketing/subscribe-webhook";
 import { asAttribution } from "@/lib/tracking/meta/attribution";
 import { fetchUserContact } from "@/lib/tracking/meta/server";
 import { emitInitialPayment, emitSubscribe, metaUser } from "@/lib/tracking/meta/events";
@@ -217,11 +220,10 @@ export async function applyPayplusCheckoutResult(
       console.error(`payplus-${via}: trial upsert failed`, error.message);
       return { outcome: "db_error", message: error.message };
     }
-    await notifyNewSubscriber({
+    await notifyTrialStarted({
       userId,
       plan,
       cadence,
-      mode: "trial",
       amount: chargeAmount,
       currency: "ILS",
       trialEndsAt,
@@ -278,14 +280,14 @@ export async function applyPayplusCheckoutResult(
   } catch (err) {
     console.warn(`payplus-${via}: tax invoice issue failed`, sessionId, err);
   }
-  await notifyNewSubscriber({
+  await notifySubscriptionPaid({
     userId,
     plan,
     cadence,
-    mode: "immediate",
     amount: chargeAmount,
     currency: "ILS",
-    trialEndsAt: null,
+    paymentType: "initial",
+    transactionId: transactionUid,
     via,
   });
   // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).

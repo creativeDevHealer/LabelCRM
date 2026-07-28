@@ -34,6 +34,10 @@ import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
 import { asAttribution } from "@/lib/tracking/meta/attribution";
 import { fetchUserContact } from "@/lib/tracking/meta/server";
 import { emitInitialPayment, emitPurchase, metaUser } from "@/lib/tracking/meta/events";
+import {
+  notifySubscriptionPaid,
+  notifySubscriptionStopped,
+} from "@/lib/marketing/subscribe-webhook";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -131,6 +135,17 @@ async function chargeRow(
         sync_payload: { ...syncPayload, charge_error: "missing_token_or_customer_uid" },
       })
       .eq("user_id", row.user_id);
+    // Unchargeable subscription — it stops here, so the marketing hook gets
+    // the same "stopped" event a declined card would produce.
+    await notifySubscriptionStopped({
+      userId: row.user_id,
+      plan,
+      cadence,
+      amount,
+      reason: "payment_failed",
+      detail: "missing_token_or_customer_uid",
+      wasTrial: kind === "trial",
+    });
     return "missing_token";
   }
 
@@ -183,6 +198,20 @@ async function chargeRow(
         "charge-payplus: dunning email failed",
         err instanceof Error ? err.message : err,
       );
+    }
+
+    // Marketing hook — only once the grace window is over. Mid-dunning
+    // retries aren't a "stopped" subscription yet; the next run may recover it.
+    if (exhausted) {
+      await notifySubscriptionStopped({
+        userId: row.user_id,
+        plan,
+        cadence,
+        amount,
+        reason: "payment_failed",
+        detail: code ? String(code) : null,
+        wasTrial: kind === "trial",
+      });
     }
 
     return `charge_failed:${code ?? "unknown"}${exhausted ? ":lapsed" : `:retry${attempt}`}`;
@@ -243,6 +272,17 @@ async function chargeRow(
       console.warn("charge-payplus: tax invoice issue failed", invRow.id, err);
     }
   }
+
+  // Marketing hook — a trial's first real charge and every later renewal are
+  // both "paid"; `payment_type` tells the scenario which.
+  await notifySubscriptionPaid({
+    userId: row.user_id,
+    plan,
+    cadence,
+    amount,
+    paymentType: kind === "trial" ? "trial_conversion" : "renewal",
+    transactionId: transactionUid,
+  });
 
   // Meta revenue event (success branch only, per brief guideline #4). Trial
   // conversion → InitialPayment; renewal → Purchase. Attribution rides in

@@ -32,12 +32,11 @@ export const ContentType = {
 } as const;
 
 /**
- * Brief specifies registration_method "phone_otp". The app actually verifies via
- * EMAIL OTP (see src/app/(auth)/verify/actions.ts) — kept as the brief's literal
- * value so their Meta filter matches; flip to "email_otp" if they'd rather the
- * data reflect reality.
+ * registration_method. The brief said "phone_otp", but the app verifies via
+ * EMAIL OTP (see src/app/(auth)/verify/actions.ts) and the client confirmed
+ * (2026-07-25) they want the data to reflect reality — hence "email_otp".
  */
-export const REGISTRATION_METHOD = "phone_otp" as const;
+export const REGISTRATION_METHOD = "email_otp" as const;
 
 export const SUBSCRIPTION_TERM_MONTHLY = "monthly" as const;
 

@@ -1,10 +1,18 @@
 /**
- * Marketing webhook — "new subscriber" notification to the client's
- * Make.com scenario. Fired once when a checkout completes (trial start or
- * immediate payment; NOT card updates or renewals).
+ * Marketing webhook — subscription lifecycle notifications to the client's
+ * Make.com scenario. Three events, all POSTed to the same URL; the scenario
+ * routes on the `event` field:
  *
- * Best-effort by contract: a marketing hook must never fail or delay a
- * payment provisioning path, so every failure is swallowed after logging.
+ *   trial_started        — checkout completed in trial mode (no money taken yet)
+ *   subscription_paid    — money actually captured. `payment_type` says which
+ *                          kind: "initial" (paid upfront at checkout),
+ *                          "trial_conversion" (first charge after the trial),
+ *                          "renewal" (every period after that)
+ *   subscription_stopped — the subscription will not be charged again.
+ *                          `reason` is "canceled_by_user" or "payment_failed"
+ *
+ * Best-effort by contract: a marketing hook must never fail or delay a payment
+ * provisioning path, so every failure is swallowed after logging.
  *
  * URL comes from MAKE_SUBSCRIBE_WEBHOOK_URL (server-only env). Unset =
  * feature off (dev/staging default).
@@ -12,26 +20,41 @@
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 
-export type NewSubscriberEvent = {
+export type MarketingEvent =
+  | "trial_started"
+  | "subscription_paid"
+  | "subscription_stopped";
+
+/** Which charge in the subscription's life this payment was. */
+export type PaymentType = "initial" | "trial_conversion" | "renewal";
+
+/** Why the subscription stopped. */
+export type StopReason = "canceled_by_user" | "payment_failed";
+
+type PlanFields = {
   userId: string;
   plan: string;
   cadence: string;
-  mode: "trial" | "immediate";
   amount: number;
-  currency: string;
-  trialEndsAt: string | null;
-  /** "notify" is the Tranzila webhook; "callback" is the PayPlus equivalent. */
-  via: "notify" | "callback" | "return";
+  currency?: string;
 };
 
-export async function notifyNewSubscriber(
-  event: NewSubscriberEvent,
+/** "notify" is the Tranzila webhook; "callback" is the PayPlus equivalent. */
+export type CheckoutVia = "notify" | "callback" | "return";
+
+/**
+ * Enrich with profile + auth email so the scenario gets "all info", then POST.
+ * Never throws.
+ */
+async function post(
+  event: MarketingEvent,
+  base: PlanFields,
+  extra: Record<string, unknown>,
 ): Promise<void> {
   const url = process.env.MAKE_SUBSCRIBE_WEBHOOK_URL?.trim();
   if (!url) return;
 
   try {
-    // Enrich with profile + auth email so the scenario gets "all info".
     const admin = tryCreateAdminClient();
     let email = "";
     let fullName = "";
@@ -42,13 +65,13 @@ export async function notifyNewSubscriber(
         admin
           .from("profiles")
           .select("full_name, company_name, phone")
-          .eq("id", event.userId)
+          .eq("id", base.userId)
           .maybeSingle<{
             full_name: string | null;
             company_name: string | null;
             phone: string | null;
           }>(),
-        admin.auth.admin.getUserById(event.userId),
+        admin.auth.admin.getUserById(base.userId),
       ]);
       fullName = profile?.full_name ?? "";
       company = profile?.company_name ?? "";
@@ -62,33 +85,79 @@ export async function notifyNewSubscriber(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        event: "new_subscriber",
-        user_id: event.userId,
+        event,
+        user_id: base.userId,
         email,
         full_name: fullName,
         company,
         phone,
-        plan: event.plan,
-        // Explicit trial/pay segment the client asked for, so a single Make
-        // scenario can branch on it. `mode` ("trial" | "immediate") is kept for
-        // back-compat; `plan_type` is the human-facing label ("trial" | "pay").
-        plan_type: event.mode === "trial" ? "trial" : "pay",
-        cadence: event.cadence,
-        mode: event.mode,
-        amount: event.amount,
-        currency: event.currency,
-        trial_ends_at: event.trialEndsAt,
+        plan: base.plan,
+        cadence: base.cadence,
+        amount: base.amount,
+        currency: base.currency ?? "ILS",
         source: "labelcrm",
-        via: event.via,
         occurred_at: new Date().toISOString(),
+        ...extra,
       }),
       signal: controller.signal,
     });
     clearTimeout(timer);
   } catch (err) {
     console.warn(
-      "[subscribe-webhook] notify failed (non-fatal):",
+      `[subscribe-webhook] ${event} failed (non-fatal):`,
       err instanceof Error ? err.message : err,
     );
   }
+}
+
+/** Event 1 — checkout completed in trial mode. No charge yet. */
+export async function notifyTrialStarted(
+  e: PlanFields & { trialEndsAt: string | null; via: CheckoutVia },
+): Promise<void> {
+  await post("trial_started", e, {
+    trial_ends_at: e.trialEndsAt,
+    // Legacy fields from the original single-event payload, kept so existing
+    // Make modules that read them keep working.
+    plan_type: "trial",
+    mode: "trial",
+    via: e.via,
+  });
+}
+
+/** Event 2 — money captured (upfront checkout, trial conversion, or renewal). */
+export async function notifySubscriptionPaid(
+  e: PlanFields & {
+    paymentType: PaymentType;
+    transactionId?: string | null;
+    /** Only set for the upfront-checkout case. */
+    via?: CheckoutVia;
+  },
+): Promise<void> {
+  await post("subscription_paid", e, {
+    payment_type: e.paymentType,
+    transaction_id: e.transactionId ?? null,
+    // Legacy fields (see notifyTrialStarted).
+    plan_type: "pay",
+    mode: e.paymentType === "initial" ? "immediate" : e.paymentType,
+    ...(e.via ? { via: e.via } : {}),
+  });
+}
+
+/** Event 3 — the subscription will not be charged again. */
+export async function notifySubscriptionStopped(
+  e: PlanFields & {
+    reason: StopReason;
+    /** Machine-readable specifics, e.g. a declined-charge response code. */
+    detail?: string | null;
+    /** Access runs until this date; null when it was revoked immediately. */
+    accessUntil?: string | null;
+    wasTrial?: boolean;
+  },
+): Promise<void> {
+  await post("subscription_stopped", e, {
+    reason: e.reason,
+    detail: e.detail ?? null,
+    access_until: e.accessUntil ?? null,
+    was_trial: e.wasTrial ?? false,
+  });
 }

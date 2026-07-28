@@ -33,7 +33,10 @@ import {
   type PaidPlanId,
 } from "@/lib/tranzila/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
-import { notifyNewSubscriber } from "@/lib/marketing/subscribe-webhook";
+import {
+  notifySubscriptionPaid,
+  notifyTrialStarted,
+} from "@/lib/marketing/subscribe-webhook";
 import { asAttribution } from "@/lib/tracking/meta/attribution";
 import { fetchUserContact } from "@/lib/tracking/meta/server";
 import { emitInitialPayment, emitSubscribe, metaUser } from "@/lib/tracking/meta/events";
@@ -203,11 +206,10 @@ export async function applyTranzilaCheckoutResult(
     // Marketing hook (Make.com) — best-effort, never blocks provisioning.
     // The idempotency guard above (session already complete → early return)
     // means this fires exactly once per checkout.
-    await notifyNewSubscriber({
+    await notifyTrialStarted({
       userId,
       plan,
       cadence,
-      mode: "trial",
       amount: chargeAmount,
       currency: "ILS",
       trialEndsAt,
@@ -268,14 +270,14 @@ export async function applyTranzilaCheckoutResult(
   }
   // Marketing hook (Make.com) — best-effort; fires once per checkout via
   // the session idempotency guard above.
-  await notifyNewSubscriber({
+  await notifySubscriptionPaid({
     userId,
     plan,
     cadence,
-    mode: "immediate",
     amount: chargeAmount,
     currency: "ILS",
-    trialEndsAt: null,
+    paymentType: "initial",
+    transactionId: transactionIndex,
     via,
   });
   // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).

@@ -38,6 +38,14 @@ export const metadata: Metadata = {
       { url: "/favicon.ico", sizes: "any" },
     ],
   },
+  verification: {
+    // Meta Business Manager domain verification (client-provided token).
+    // Renders <meta name="facebook-domain-verification" ...> into <head> on
+    // every page, the home page included — which is what Meta crawls.
+    other: {
+      "facebook-domain-verification": "nj1m16veos4xhexo1b17q4pqwsr7qx",
+    },
+  },
 };
 
 export default function RootLayout({

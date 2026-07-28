@@ -13,6 +13,7 @@ import { headers } from "next/headers";
 
 import { createClient } from "@/lib/supabase/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import { notifySubscriptionStopped } from "@/lib/marketing/subscribe-webhook";
 import { requestSignals, sendMetaCapiEvent } from "@/lib/tracking/meta/capi";
 import { fetchUserContact } from "@/lib/tracking/meta/server";
 import {
@@ -345,11 +346,34 @@ export async function cancelSubscriptionAction(): Promise<{
   if (!user) return { error: "לא מחובר." };
   const admin = tryCreateAdminClient();
   if (!admin) return { error: "השירות אינו זמין כרגע." };
+  // Read the row before flipping it — the marketing hook needs the plan and
+  // the date access actually runs out (cancelling only stops the next charge).
+  const { data: sub } = await admin
+    .from("billing_subscriptions")
+    .select("plan_id, cadence, amount, expires_at, trial_active")
+    .eq("user_id", user.id)
+    .maybeSingle<{
+      plan_id: string | null;
+      cadence: string | null;
+      amount: number | null;
+      expires_at: string | null;
+      trial_active: boolean | null;
+    }>();
   const { error } = await admin
     .from("billing_subscriptions")
     .update({ will_renew: false, sync_source: "manual" })
     .eq("user_id", user.id);
   if (error) return { error: error.message };
+  // Marketing hook (Make.com) — best-effort, never blocks the cancellation.
+  await notifySubscriptionStopped({
+    userId: user.id,
+    plan: sub?.plan_id ?? "",
+    cadence: sub?.cadence ?? "",
+    amount: sub?.amount ?? 0,
+    reason: "canceled_by_user",
+    accessUntil: sub?.expires_at ?? null,
+    wasTrial: sub?.trial_active ?? false,
+  });
   revalidatePath("/dashboard/settings");
   return { ok: true };
 }
