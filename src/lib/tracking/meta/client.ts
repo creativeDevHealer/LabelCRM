@@ -7,6 +7,7 @@
  */
 
 import type { Attribution } from "./attribution";
+import { utmsFromStoredLanding } from "@/lib/tracking/landing-attribution";
 
 type Fbq = ((...args: unknown[]) => void) & { queue?: unknown[] };
 
@@ -59,18 +60,26 @@ export function captureAttribution(): Attribution {
     fbc = `fb.1.${Date.now()}.${fbclid}`;
   }
 
+  // This runs at checkout, several navigations after the campaign click, so
+  // the current URL almost never still carries the UTMs. Fall back to the
+  // landing URL stashed on first paint (see lib/tracking/landing-attribution).
+  const stored = utmsFromStoredLanding();
+
   const attribution: Attribution = {
-    utm_source: q("utm_source"),
-    utm_medium: q("utm_medium"),
-    utm_campaign: q("utm_campaign"),
-    utm_ad: q("utm_ad"),
-    utm_adset: q("utm_adset"),
+    utm_source: q("utm_source") ?? stored.utm_source,
+    utm_medium: q("utm_medium") ?? stored.utm_medium,
+    utm_campaign: q("utm_campaign") ?? stored.utm_campaign,
+    utm_ad: q("utm_ad") ?? stored.utm_ad,
+    utm_adset: q("utm_adset") ?? stored.utm_adset,
     lead_id: q("lead_id") ?? q("lead"),
     fbp: readCookie("_fbp"),
     fbc,
     fbclid,
+    // Meta matches this against the URL the click landed on, so prefer the
+    // remembered landing URL over the checkout page we happen to be on.
     event_source_url:
-      typeof window !== "undefined" ? window.location.href : undefined,
+      stored.landing_url ??
+      (typeof window !== "undefined" ? window.location.href : undefined),
   };
 
   // Strip undefined so the persisted blob stays compact.

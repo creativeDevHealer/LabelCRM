@@ -77,13 +77,12 @@ export type BentoCard = {
 // Full card artwork from the design: dotted texture + illustration + card
 // background. Only the title/body are overlaid in code.
 //
-// Cards 2, 3 and 6 were rebuilt at 2x from the per-layer exports
-// (scripts/build-bento-layers.mjs) — sharp on retina, the client's ask. The
-// rest are the original 1x flats: their layers overlap too heavily to place
-// automatically, so rebuilding them risked a broken card. They stay .png until
-// a clean 2x export is available.
-const SHARP_2X = new Set([2, 3, 6]);
-const RB = (n: number) => `/landing/business/back${n}.${SHARP_2X.has(n) ? "webp" : "png"}`;
+// All seven cards use the original 1x flats. Cards 2, 3 and 6 briefly ran on
+// 2x .webp composites rebuilt from the per-layer exports
+// (scripts/build-bento-layers.mjs); the client asked to go back to the flats so
+// the row reads consistently. Keep the whole set on one source — mixing 1x and
+// 2x made the rebuilt cards visibly crisper than their neighbours.
+const RB = (n: number) => `/landing/business/back${n}.png`;
 
 // Row 1 (2 wide), Row 2 (3), Row 3 (2 wide) — matches the Figma bento.
 export const BENTO_ROWS: BentoCard[][] = [
@@ -331,4 +330,8 @@ export const FAQ = [
   },
 ];
 
-export const FOOTER_LINKS = ["נגישות", "תנאי שימוש", "פרטיות"];
+export const FOOTER_LINKS: { label: string; href: string }[] = [
+  { label: "נגישות", href: "/accessibility" },
+  { label: "תנאי שימוש", href: "/terms" },
+  { label: "פרטיות", href: "/privacy" },
+];

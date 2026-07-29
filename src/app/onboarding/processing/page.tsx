@@ -105,10 +105,10 @@ export default function ProcessingPage() {
         </div>
 
         <footer className="flex shrink-0 justify-start gap-6 text-[13px] text-[var(--color-fg-muted)]">
-          <a href="#" className="hover:text-[var(--color-fg)] transition-colors">
+          <a href="/privacy" className="hover:text-[var(--color-fg)] transition-colors">
             מדיניות הפרטיות
           </a>
-          <a href="#" className="hover:text-[var(--color-fg)] transition-colors">
+          <a href="/terms" className="hover:text-[var(--color-fg)] transition-colors">
             תנאי שימוש
           </a>
         </footer>

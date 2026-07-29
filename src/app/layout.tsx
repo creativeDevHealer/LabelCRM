@@ -3,8 +3,10 @@ import localFont from "next/font/local";
 import { GoogleTagManager } from "@next/third-parties/google";
 import "./globals.css";
 import { NoImageDrag } from "@/components/NoImageDrag";
+import { AccessibilityWidget } from "@/components/AccessibilityWidget";
 import { MetaPixel } from "@/components/tracking/MetaPixel";
 import { MetaFunnelFlags } from "@/components/tracking/MetaFunnelFlags";
+import { LandingAttribution } from "@/components/tracking/LandingAttribution";
 
 // Google Tag Manager container (client marketing setup). Configurable so
 // staging/dev can run without firing tags; unset = GTM not rendered.
@@ -63,18 +65,25 @@ export default function RootLayout({
       className={`${talent.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      {/* Renders the GTM loader script AND the <noscript> iframe fallback
-          (the two snippets from the client's brief) in the Next-sanctioned
-          way — after hydration, without blocking first paint. */}
+      {/* Renders the GTM loader script in the Next-sanctioned way — after
+          hydration, without blocking first paint. */}
       {GTM_ID && <GoogleTagManager gtmId={GTM_ID} />}
-      {/* Meta Pixel base loader + PageView. Self-gates on
-          NEXT_PUBLIC_META_PIXEL_ID, so it's inert until configured. */}
-      <MetaPixel />
       <body className="min-h-full" suppressHydrationWarning>
+        {/* Meta Pixel base loader + PageView. Self-gates on
+            NEXT_PUBLIC_META_PIXEL_ID, so it's inert until configured. Lives
+            inside <body> because it renders the pixel's <noscript> fallback
+            <img>, and a <noscript> may only appear within the document —
+            between <html> and <body> React refuses to render it. */}
+        <MetaPixel />
+        {/* Stashes the landing URL + UTMs in a cookie so checkout can still
+            attribute the visit several pages later. */}
+        <LandingAttribution />
         <NoImageDrag />
         {/* Fires CompleteRegistration once after the OTP verify redirect. */}
         <MetaFunnelFlags />
         {children}
+        {/* Last in <body>, per the vendor's install instructions. */}
+        <AccessibilityWidget />
       </body>
     </html>
   );

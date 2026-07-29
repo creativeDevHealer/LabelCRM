@@ -337,6 +337,14 @@ function buildIframeQueryParams(
   // Wallets on every path now that capture-only carries a non-zero sum.
   appendWalletPaymentOptions(params);
 
+  // Render the custom-branded template instead of Tranzila's default form.
+  // Inert until Tranzila installs the template against this terminal (see
+  // tranzila-template/README.md); off by default so a fresh deploy never
+  // renders a template that isn't there yet.
+  if (process.env.TRANZILA_USE_CUSTOM_TEMPLATE === "true") {
+    params.template = "custom";
+  }
+
   if (input.userEmail) params.email = input.userEmail;
   return params;
 }

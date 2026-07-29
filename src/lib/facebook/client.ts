@@ -2,11 +2,12 @@
  * Facebook Lead Forms — OAuth + Graph API helpers.
  *
  * Server-only. Talks to:
- *   - https://www.facebook.com/v18.0/dialog/oauth      (consent URL)
- *   - https://graph.facebook.com/v18.0/oauth/access_token  (token exchange)
- *   - https://graph.facebook.com/v18.0/me/accounts      (user's pages)
- *   - https://graph.facebook.com/v18.0/{page}/subscribed_apps (webhook sub)
- *   - https://graph.facebook.com/v18.0/{leadgen-id}     (fetch lead)
+ *   - https://www.facebook.com/{v}/dialog/oauth          (consent URL)
+ *   - https://graph.facebook.com/{v}/oauth/access_token  (token exchange)
+ *   - https://graph.facebook.com/{v}/me/accounts         (user's pages)
+ *   - https://graph.facebook.com/{v}/{page}/subscribed_apps (webhook sub)
+ *   - https://graph.facebook.com/{v}/{leadgen-id}        (fetch lead)
+ *  where {v} is GRAPH_VERSION below.
  *
  * Token storage piggybacks on the existing `user_integrations` row
  * for `integration_id = 'facebook-lead-forms'`:
@@ -29,16 +30,32 @@
 
 import { createClient } from "@/lib/supabase/server";
 
-const GRAPH_VERSION = "v18.0";
+// Meta expires each Graph version ~2 years after release; calls to an expired
+// version are silently served by the oldest live one, so pin an explicitly
+// supported version and bump it deliberately. v18.0 (the previous value here)
+// expired 2026-01-26. v25.0 is supported until 2028-07-29.
+const GRAPH_VERSION = "v25.0";
 const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
 
+/**
+ * Exactly the permissions the lead-ads flow uses — nothing more. Meta's review
+ * rejects over-broad scope lists, and any scope the app can't grant makes the
+ * whole login dialog fail with "Invalid Scopes":
+ *
+ *   pages_show_list       → GET /me/accounts (list the user's pages)
+ *   pages_manage_metadata → POST /{page}/subscribed_apps (leadgen webhook sub)
+ *   pages_read_engagement → read page details behind the page token
+ *   leads_retrieval       → GET /{leadgen-id} (fetch the submitted lead)
+ *
+ * `email` was requested but never used — getFacebookUserProfile only reads
+ * `id,name` — so it is not asked for. `public_profile` is granted implicitly
+ * by Facebook Login and does not need to be listed.
+ */
 const SCOPES = [
   "pages_show_list",
   "pages_manage_metadata",
   "pages_read_engagement",
   "leads_retrieval",
-  "email",
-  "public_profile",
 ];
 
 /* -------------------- OAuth helpers -------------------- */

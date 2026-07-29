@@ -858,8 +858,12 @@ function Footer() {
         </p>
         <div className="flex items-center gap-6 text-[14px] text-[var(--color-fg-muted)]">
           {FOOTER_LINKS.map((l) => (
-            <Link key={l} href="#" className="transition-colors hover:text-[var(--color-fg)]">
-              {l}
+            <Link
+              key={l.href}
+              href={l.href}
+              className="transition-colors hover:text-[var(--color-fg)]"
+            >
+              {l.label}
             </Link>
           ))}
         </div>

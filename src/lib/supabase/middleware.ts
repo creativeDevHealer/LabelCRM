@@ -11,6 +11,12 @@ const PUBLIC_ROUTES = [
   "/auth", // /auth/callback, /auth/signout, ...
   "/sign", // /sign/<token> — recipient-facing signing page
   "/invite", // /invite/<token> — team invitation accept / signup
+  // Public legal documents, linked from the landing/auth footers. These must
+  // stay reachable logged-out: the accessibility statement in particular has
+  // to be available to anyone, and bouncing it to /login would defeat it.
+  "/accessibility",
+  "/terms",
+  "/privacy",
 ];
 
 const isPublic = (pathname: string) =>

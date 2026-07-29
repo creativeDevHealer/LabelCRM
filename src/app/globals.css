@@ -627,3 +627,107 @@ img {
   height: 0;
   background: transparent;
 }
+
+/* ---------------------------------------------------------------------------
+ * Long-form legal documents (/accessibility, /terms, /privacy).
+ *
+ * Scoped to .legal-prose so it can't leak into the app or the landing page.
+ * Spacing is set with margin-block on the elements themselves rather than a
+ * flow utility, because these pages are authored as plain semantic HTML.
+ * ------------------------------------------------------------------------- */
+.legal-prose {
+  font-size: 16px;
+  line-height: 1.85;
+  color: var(--color-fg-muted);
+}
+
+.legal-prose h1 {
+  font-size: 34px;
+  line-height: 1.2;
+  font-weight: 600;
+  color: var(--color-fg);
+  margin-block-end: 0.35em;
+}
+
+.legal-prose h2 {
+  font-size: 21px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--color-fg);
+  margin-block: 2em 0.6em;
+}
+
+.legal-prose h3 {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--color-fg);
+  margin-block: 1.4em 0.4em;
+}
+
+.legal-prose p {
+  margin-block: 0.9em;
+}
+
+.legal-prose ul,
+.legal-prose ol {
+  margin-block: 0.9em;
+  padding-inline-start: 1.4em;
+}
+
+.legal-prose ul {
+  list-style: disc;
+}
+
+.legal-prose ol {
+  list-style: decimal;
+}
+
+.legal-prose li {
+  margin-block: 0.4em;
+}
+
+.legal-prose a {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.legal-prose a:hover {
+  color: var(--color-fg);
+}
+
+.legal-prose strong {
+  font-weight: 600;
+  color: var(--color-fg);
+}
+
+/* "Last updated" line under the page title. */
+.legal-prose .legal-meta {
+  font-size: 14px;
+  color: var(--color-fg-subtle);
+  margin-block: 0 2.5em;
+}
+
+/* Callout for the details that still need filling in / legal review. */
+.legal-prose .legal-note {
+  border: 1px solid var(--color-border-soft);
+  background: #fff;
+  border-radius: 14px;
+  padding: 18px 20px;
+  margin-block: 1.6em;
+  font-size: 15px;
+}
+
+.legal-prose .legal-note p:first-child {
+  margin-block-start: 0;
+}
+
+.legal-prose .legal-note p:last-child {
+  margin-block-end: 0;
+}
+
+/* Contact blocks read better without list bullets. */
+.legal-prose .legal-contact {
+  list-style: none;
+  padding-inline-start: 0;
+}
