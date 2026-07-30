@@ -12,7 +12,7 @@ export default function AccessibilityPage() {
   return (
     <>
       <h1>הצהרת נגישות</h1>
-      <p className="legal-meta">עודכן לאחרונה: {COMPANY.lastUpdated}</p>
+      <p className="legal-meta">עודכן לאחרונה: {COMPANY.lastUpdated.accessibility}</p>
 
       <p>
         ב-{COMPANY.brand} אנחנו רואים בנגישות חלק מהמוצר ולא תוספת לו. אנחנו

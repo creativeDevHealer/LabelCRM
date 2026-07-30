@@ -42,8 +42,17 @@ export const COMPANY = {
   site: "https://www.uselabel.io",
   siteLabel: "www.uselabel.io",
 
-  /** Shown as "last updated" on all three documents. */
-  lastUpdated: "29 ביולי 2026",
+  /**
+   * "Last updated" per document — kept separate on purpose. A shared date
+   * would silently backdate or forward-date documents that did not change,
+   * and on a legal notice that date is a claim in itself.
+   */
+  lastUpdated: {
+    accessibility: "29 ביולי 2026",
+    terms: "29 ביולי 2026",
+    /** Google API Services / Limited Use section added. */
+    privacy: "31 ביולי 2026",
+  },
 
   /** Courts with exclusive jurisdiction under the terms. */
   jurisdiction: "תל אביב-יפו",

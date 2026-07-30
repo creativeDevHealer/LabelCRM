@@ -25,9 +25,23 @@ import { createClient } from "@/lib/supabase/server";
 
 /* -------------------- OAuth helpers -------------------- */
 
+/**
+ * Deliberately granular — Google's verification review rejects apps that ask
+ * for more than they demonstrably use ("Request minimum scopes"). The full
+ * `.../auth/calendar` scope this used to request also grants creating and
+ * deleting whole calendars and editing sharing ACLs, none of which we do.
+ *
+ * Mapped to the actual API calls in this file:
+ *   calendar.events       → events list/insert/patch/delete + events.watch
+ *   calendar.calendarlist → calendarList.list, and calendarList.patch for
+ *                           pushing a calendar rename/colour back to Google
+ *                           (pushCalendarMetadataToGoogle)
+ *   tasks                 → task lists + tasks insert/patch/delete
+ *   gmail.send            → send-only; cannot read, modify or delete mail
+ */
 const SCOPES = [
-  // Full calendar access — read/write events and calendar metadata.
-  "https://www.googleapis.com/auth/calendar",
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.calendarlist",
   // Google Tasks is a separate API from Calendar. Tasks render in
   // Google Calendar's grid with the circle (○) icon — we sync them
   // into the CRM's calendar_events table flagged `is_task: true` so

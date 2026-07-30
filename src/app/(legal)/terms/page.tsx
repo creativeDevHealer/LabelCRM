@@ -13,7 +13,7 @@ export default function TermsPage() {
   return (
     <>
       <h1>תנאי שימוש</h1>
-      <p className="legal-meta">עודכן לאחרונה: {COMPANY.lastUpdated}</p>
+      <p className="legal-meta">עודכן לאחרונה: {COMPANY.lastUpdated.terms}</p>
 
       <p>
         ברוכים הבאים ל-{COMPANY.brand}. תנאים אלה מסדירים את השימוש שלכם באתר

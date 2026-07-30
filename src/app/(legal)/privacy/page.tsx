@@ -13,7 +13,7 @@ export default function PrivacyPage() {
   return (
     <>
       <h1>מדיניות פרטיות</h1>
-      <p className="legal-meta">עודכן לאחרונה: {COMPANY.lastUpdated}</p>
+      <p className="legal-meta">עודכן לאחרונה: {COMPANY.lastUpdated.privacy}</p>
 
       <p>
         הפרטיות שלכם חשובה לנו, ומדיניות זו נכתבה כדי להסביר בשפה ברורה איזה
@@ -75,7 +75,7 @@ export default function PrivacyPage() {
           ואבטחה.
         </li>
         <li>
-          <strong>מידע שיווקי ופרסומי</strong> — כמפורט בסעיף 6.
+          <strong>מידע שיווקי ופרסומי</strong> — כמפורט בסעיף 7.
         </li>
       </ul>
 
@@ -83,7 +83,8 @@ export default function PrivacyPage() {
       <p>
         אם תבחרו לחבר שירות חיצוני (יומן Google, Gmail, WhatsApp או פייסבוק),
         נקבל גישה למידע הדרוש לאותה פעולה בלבד, בהתאם להרשאה שאישרתם. ניתן לנתק
-        כל חיבור בכל עת ממסך החיבורים במערכת.
+        כל חיבור בכל עת ממסך החיבורים במערכת. פירוט מלא לגבי שירותי Google —
+        בסעיף 5.
       </p>
 
       <h2>3. למה אנחנו משתמשים במידע</h2>
@@ -124,7 +125,7 @@ export default function PrivacyPage() {
           הטקסט הרלוונטי נשלח לספק המודל לצורך הפקת התשובה.
         </li>
         <li>
-          <strong>פרסום ומדידה</strong> — כמפורט בסעיף 6.
+          <strong>פרסום ומדידה</strong> — כמפורט בסעיף 7.
         </li>
         <li>
           <strong>רשויות</strong> — אם נידרש לכך על פי דין, צו שיפוטי או לשם
@@ -137,7 +138,79 @@ export default function PrivacyPage() {
         לרמת אבטחה והגנת פרטיות הולמת.
       </p>
 
-      <h2>5. עוגיות (Cookies)</h2>
+      <h2>5. מידע משירותי Google (Google API Services)</h2>
+      <p>
+        אם בחרתם לחבר את חשבון Google שלכם, Label ניגשת למידע מסוים דרך ממשקי
+        Google — ואך ורק כדי להפעיל את התכונות שביקשתם. החיבור הוא רשות, נעשה
+        ביוזמתכם, וניתן לנתקו בכל רגע ממסך החיבורים במערכת.
+      </p>
+      <ul>
+        <li>
+          <strong>יומן Google</strong> — קריאה, יצירה, עדכון ומחיקה של אירועים,
+          כדי לסנכרן פגישות בין המערכת ליומן שלכם בשני הכיוונים. אנחנו לא יוצרים
+          ולא מוחקים יומנים, ולא משנים הרשאות שיתוף.
+        </li>
+        <li>
+          <strong>Google Tasks</strong> — קריאה, יצירה, עדכון ומחיקה של משימות,
+          לסנכרון רשימת המשימות.
+        </li>
+        <li>
+          <strong>Gmail — שליחה בלבד</strong> — שליחת הודעות שאתם מנסחים
+          ושולחים ביוזמתכם (הצעת מחיר, מסמך לחתימה, דיוור לאנשי קשר שבחרתם).
+          <strong>
+            אין לנו גישה לקרוא, לחפש, לשנות או למחוק הודעות בתיבה שלכם.
+          </strong>
+        </li>
+        <li>
+          <strong>כתובת הדוא&quot;ל של החשבון</strong> — כדי להציג לאיזה חשבון
+          Google התחברתם ולשייך את החיבור לחשבון הנכון.
+        </li>
+      </ul>
+      <p>
+        המידע מ-Google משמש <strong>אך ורק</strong> להפעלת התכונות שלעיל. איננו
+        מוכרים אותו, איננו עושים בו שימוש פרסומי, ואיננו משתמשים בו לאימון מודלים
+        של בינה מלאכותית. ניתוק החיבור מוחק את האסימונים (tokens) השמורים ואת
+        המידע שסונכרן מ-Google. ניתן גם לבטל את ההרשאה ישירות מהגדרות חשבון
+        Google שלכם, בכתובת{" "}
+        <a
+          href="https://myaccount.google.com/permissions"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          myaccount.google.com/permissions
+        </a>
+        .
+      </p>
+      {/* Google's verification review requires this commitment to appear in the
+          privacy policy, and expects the canonical English wording + link. */}
+      <div className="legal-note">
+        <p>
+          <strong>Limited Use — התחייבות לשימוש מוגבל.</strong> השימוש שלנו במידע
+          שמתקבל מממשקי Google, וכן העברתו לכל יישום אחר, יעמדו בדרישות{" "}
+          <a
+            href="https://developers.google.com/terms/api-services-user-data-policy"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Google API Services User Data Policy
+          </a>
+          , לרבות דרישות ה-Limited Use.
+        </p>
+        <p lang="en" dir="ltr">
+          Label&apos;s use and transfer to any other app of information received
+          from Google APIs will adhere to the{" "}
+          <a
+            href="https://developers.google.com/terms/api-services-user-data-policy"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Google API Services User Data Policy
+          </a>
+          , including the Limited Use requirements.
+        </p>
+      </div>
+
+      <h2>6. עוגיות (Cookies)</h2>
       <p>
         אנו עושים שימוש בעוגיות ובטכנולוגיות דומות לצורך:
       </p>
@@ -156,7 +229,7 @@ export default function PrivacyPage() {
         תמנע התחברות לשירות.
       </p>
 
-      <h2>6. כלי פרסום ומדידה</h2>
+      <h2>7. כלי פרסום ומדידה</h2>
       <p>
         באתר שלנו פועלים כלי מדידה ופרסום של צדדים שלישיים, ובהם Google Tag
         Manager ו-Meta Pixel (פייסבוק). כלים אלה אוספים מידע על ביקורים ופעולות
@@ -172,7 +245,7 @@ export default function PrivacyPage() {
         או באמצעות הגדרות הדפדפן.
       </p>
 
-      <h2>7. כמה זמן נשמר המידע</h2>
+      <h2>8. כמה זמן נשמר המידע</h2>
       <ul>
         <li>
           <strong>מידע חשבון ותוכן</strong> — כל עוד החשבון פעיל, ולתקופה קצרה
@@ -189,7 +262,7 @@ export default function PrivacyPage() {
       </ul>
       <p>בתום התקופות הרלוונטיות המידע נמחק או עובר אנונימיזציה.</p>
 
-      <h2>8. אבטחת מידע</h2>
+      <h2>9. אבטחת מידע</h2>
       <p>
         אנו נוקטים אמצעי הגנה מקובלים, ובהם הצפנת תעבורה (HTTPS), הצפנת נתונים
         באחסון, הפרדת הרשאות בין סביבות עבודה של לקוחות שונים, בקרת גישה מבוססת
@@ -200,7 +273,7 @@ export default function PrivacyPage() {
         נפעל בהתאם לדין ונעדכן את הנוגעים בדבר.
       </p>
 
-      <h2>9. הזכויות שלכם</h2>
+      <h2>10. הזכויות שלכם</h2>
       <p>על פי חוק הגנת הפרטיות, התשמ&quot;א-1981, אתם זכאים:</p>
       <ul>
         <li>
@@ -227,19 +300,19 @@ export default function PrivacyPage() {
         אחד מלקוחותינו, נפנה אתכם אליו — מכיוון שהוא, ולא אנחנו, בעל המאגר.
       </p>
 
-      <h2>10. קטינים</h2>
+      <h2>11. קטינים</h2>
       <p>
         השירות מיועד לשימוש עסקי ואינו מיועד לקטינים מתחת לגיל 18. איננו אוספים
         ביודעין מידע על קטינים.
       </p>
 
-      <h2>11. שינויים במדיניות</h2>
+      <h2>12. שינויים במדיניות</h2>
       <p>
         אנו רשאים לעדכן מדיניות זו מעת לעת. על שינוי מהותי נודיע מראש בדוא&quot;ל
         או בהודעה בתוך השירות. תאריך העדכון האחרון מופיע בראש העמוד.
       </p>
 
-      <h2>12. יצירת קשר</h2>
+      <h2>13. יצירת קשר</h2>
       <ul className="legal-contact">
         <li>
           <strong>{COMPANY.legalName}</strong>
