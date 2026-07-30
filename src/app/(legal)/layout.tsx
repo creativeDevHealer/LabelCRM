@@ -46,7 +46,8 @@ export default function LegalLayout({
       </main>
 
       <footer className="border-t border-[var(--color-border-soft)] py-8">
-        <Container className="flex flex-col items-center justify-between gap-4 text-[13px] text-[var(--color-fg-subtle)] sm:flex-row">
+        {/* fg-muted, not fg-subtle: #9ca3af is 2.54:1 on white and fails AA. */}
+        <Container className="flex flex-col items-center justify-between gap-4 text-[13px] text-[var(--color-fg-muted)] sm:flex-row">
           <p>© 2026 {COMPANY.brand}. כל הזכויות שמורות.</p>
           <nav aria-label="מסמכים משפטיים" className="flex items-center gap-6">
             <Link href="/accessibility" className="transition-colors hover:text-[var(--color-fg)]">

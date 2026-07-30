@@ -16,6 +16,9 @@ const PREFIXES = [
 const EXACT_OR_SUFFIX: { path: string; suffix?: string }[] = [
   { path: "/api/billing/tranzila/notify" },
   { path: "/api/billing/tranzila/return" },
+  // Hosted Fields server-to-server backstop — carries no session cookie;
+  // authenticity is enforced by re-reading the transaction from the Reports API.
+  { path: "/api/billing/tranzila/hosted-notify" },
   // PayPlus authenticates by HMAC signature on the callback body, and the
   // return page is a public browser landing — neither carries a session cookie.
   { path: "/api/billing/payplus/callback" },

@@ -13,6 +13,12 @@ import Script from "next/script";
  * vendor's snippet) so dev/staging don't load it and so the code isn't
  * hard-wired into the bundle. Unset = widget not rendered.
  *
+ * NOTE: the widget is licensed per-domain by the vendor. On any host that
+ * isn't authorised (localhost included) the script loads but refuses to run,
+ * logging "Widget not authorized for this domain". That is expected — leave
+ * the env var unset locally and set it only in the production environment,
+ * or ask Negishot to authorise the dev/staging host.
+ *
  * NOTE: this toolbar is an overlay, not a substitute for the accessibility
  * work in the app itself — see /accessibility for the statement it supports.
  */

@@ -60,17 +60,41 @@ const SCOPES = [
 
 /* -------------------- OAuth helpers -------------------- */
 
+/**
+ * Build the consent URL.
+ *
+ * Two flavours, because Meta has two login products:
+ *
+ *  - **Facebook Login** (consumer apps) takes a `scope` list directly.
+ *  - **Facebook Login for Business** (what a *Business*-type app must use)
+ *    takes a `config_id` instead. The permissions live in the configuration
+ *    you create under App Dashboard → Facebook Login for Business →
+ *    Configurations, and passing business permissions as raw `scope` values
+ *    is rejected with "Invalid Scopes: ..." even when those permissions are
+ *    approved on the app.
+ *
+ * Set FB_LOGIN_CONFIG_ID to use the Business flow. Left unset, we fall back to
+ * the classic scope list so nothing changes for a consumer-type app.
+ */
 export function buildFacebookAuthUrl(opts: {
   redirectUri: string;
   state: string;
 }): string {
   const appId = process.env.FB_APP_ID;
   if (!appId) throw new Error("FB_APP_ID not configured");
+  const configId = process.env.FB_LOGIN_CONFIG_ID?.trim();
+
   const url = new URL(`https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`);
   url.searchParams.set("client_id", appId);
   url.searchParams.set("redirect_uri", opts.redirectUri);
   url.searchParams.set("response_type", "code");
-  url.searchParams.set("scope", SCOPES.join(","));
+  if (configId) {
+    // Business flow — permissions come from the configuration, and sending
+    // `scope` alongside it is what triggers the "Invalid Scopes" dialog.
+    url.searchParams.set("config_id", configId);
+  } else {
+    url.searchParams.set("scope", SCOPES.join(","));
+  }
   url.searchParams.set("state", opts.state);
   return url.toString();
 }

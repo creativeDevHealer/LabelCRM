@@ -6,18 +6,16 @@ import type { BillingInvoice, BillingSubscription } from "@/lib/db/billing-types
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import {
   cancelSubscriptionAction,
-  createCardUpdateCheckoutAction,
-  createTranzilaCheckoutAction,
   getBillingOverviewAction,
   reconcileTranzilaCheckoutAction,
   resumeSubscriptionAction,
-  type CheckoutActionResult,
 } from "@/app/dashboard/settings/billing-actions";
-import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
 import {
-  clientCheckoutTarget,
-  openTranzilaPopup,
-} from "@/lib/tranzila/checkout-target";
+  createHostedFieldsCheckoutAction,
+  createHostedFieldsCardUpdateAction,
+  type HostedFieldsCheckoutResult,
+} from "@/app/dashboard/settings/hosted-fields-actions";
+import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
 import { Skeleton } from "@/components/ui/Skeleton";
 
 type Cadence = "monthly" | "yearly";
@@ -48,10 +46,9 @@ export function BillingTab() {
   } | null>(null);
 
   const [upgradeOpen, setUpgradeOpen] = React.useState(false);
-  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
-    null,
-  );
-  const [popup, setPopup] = React.useState<Window | null>(null);
+  const [checkout, setCheckout] = React.useState<
+    Extract<HostedFieldsCheckoutResult, { ok: true }> | null
+  >(null);
   const [busy, setBusy] = React.useState(false);
 
   const refresh = React.useCallback(async () => {
@@ -136,59 +133,38 @@ export function BillingTab() {
   }, [reconcileSession]);
 
   const startCheckout = async (plan: PaidPlanId, cadence: Cadence) => {
-    // Popup mode: must open synchronously in the click (popup blockers).
-    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setBusy(true);
     setMessage(null);
-    const res = await createTranzilaCheckoutAction({
-      plan,
-      cadence,
-      redirectPath: "/dashboard/settings?tab=billing",
-    });
+    // Open the modal immediately (session:null → loading), then fill it.
+    setUpgradeOpen(false);
+    const res = await createHostedFieldsCheckoutAction({ plan, cadence });
     setBusy(false);
     if (!res.ok) {
-      win?.close();
       setMessage({ tone: "error", text: res.error });
       return;
     }
-    setUpgradeOpen(false);
-    setPopup(win);
     setCheckout(res);
   };
 
   const startCardUpdate = async () => {
-    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setBusy(true);
     setMessage(null);
-    const res = await createCardUpdateCheckoutAction({
-      redirectPath: "/dashboard/settings?tab=billing&flow=card",
-    });
+    const res = await createHostedFieldsCardUpdateAction();
     setBusy(false);
     if (!res.ok) {
-      win?.close();
       setMessage({ tone: "error", text: res.error });
       return;
     }
-    setPopup(win);
     setCheckout(res);
   };
 
-  const onModalReturn = async (
-    status: "success" | "fail",
-    sessionId: string,
-  ) => {
-    const kind = checkout?.ok && checkout.mode === "update_card" ? "card" : "payment";
+  // The Hosted Fields modal already verified + provisioned server-side; just
+  // reconcile local state and confirm.
+  const onCheckoutComplete = async () => {
+    const kind = checkout?.mode === "update_card" ? "card" : "payment";
+    const sessionId = checkout?.sessionId ?? "";
     setCheckout(null);
-    setPopup(null);
-    if (status === "success") {
-      await reconcileSession(sessionId, kind);
-    } else {
-      setMessage({
-        tone: "error",
-        text:
-          kind === "card" ? "עדכון הכרטיס לא הושלם. נסה שוב." : "התשלום לא הושלם. נסה שוב.",
-      });
-    }
+    if (sessionId) await reconcileSession(sessionId, kind);
   };
 
   const doCancel = async () => {
@@ -396,22 +372,29 @@ export function BillingTab() {
         />
       )}
 
-      {checkout && checkout.ok && (
-        <TranzilaCheckoutModal
-          iframeUrl={checkout.iframeUrl}
-          formFields={checkout.formFields}
-          useIframeSrc={checkout.useIframeSrc}
-          checkoutTarget={checkout.checkoutTarget}
-          popup={popup}
-          isTrial={checkout.mode === "trial" || checkout.mode === "update_card"}
+      {checkout && (
+        <HostedFieldsCheckoutModal
+          session={checkout}
           heading={
-            checkout.mode === "update_card" ? "עדכון אמצעי תשלום" : undefined
+            checkout.mode === "update_card"
+              ? "עדכון אמצעי תשלום"
+              : checkout.mode === "trial"
+                ? "התחלת תקופת ניסיון"
+                : "תשלום מאובטח"
           }
-          onClose={() => {
+          submitLabel={
+            checkout.mode === "update_card"
+              ? "שמירת כרטיס"
+              : checkout.mode === "trial"
+                ? "התחל ניסיון חינם"
+                : "אישור תשלום"
+          }
+          onClose={() => setCheckout(null)}
+          onComplete={() => void onCheckoutComplete()}
+          onError={(text) => {
             setCheckout(null);
-            setPopup(null);
+            setMessage({ tone: "error", text });
           }}
-          onReturn={(status, sessionId) => void onModalReturn(status, sessionId)}
         />
       )}
     </div>

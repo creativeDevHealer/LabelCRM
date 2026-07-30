@@ -32,14 +32,11 @@ const talent = localFont({
 export const metadata: Metadata = {
   title: "Label — CRM",
   description: "Label CRM platform",
-  icons: {
-    // SVG for modern browsers; the existing favicon.ico stays as the fallback
-    // for those that don't support SVG favicons (mainly older Safari).
-    icon: [
-      { url: "/assets/logo-symbol.svg", type: "image/svg+xml" },
-      { url: "/favicon.ico", sizes: "any" },
-    ],
-  },
+  // No `icons` block: the icons come from the app-router file conventions —
+  // app/favicon.ico (16/32/48), app/icon.svg (crisp at any size) and
+  // app/apple-icon.png (180px, white ground — iOS paints transparency black).
+  // Next injects the <link> tags itself; declaring them here as well would
+  // emit duplicates. All three are generated from public/assets/logo-symbol.svg.
   verification: {
     // Meta Business Manager domain verification (client-provided token).
     // Renders <meta name="facebook-domain-verification" ...> into <head> on

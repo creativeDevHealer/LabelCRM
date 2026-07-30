@@ -9,26 +9,32 @@ export default function AuthLayout({
       {/* Form panel — RTL start (right side of the page).
           Width is ~45% of the viewport to match the design's panel ratio. */}
       <main className="relative z-10 flex w-full shrink-0 flex-col px-5 py-10 sm:px-14 lg:w-[45%] lg:min-w-[560px] lg:px-20">
-        <header className="flex items-center justify-start">
-          <a href="/login" aria-label="Label">
-            <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
-          </a>
-        </header>
+        {/* One shared column for logo + form + footer.
+            `max-w-[440px]` caps the field width (client feedback: "too wide
+            fields"); `mx-auto` centres that column in the panel instead of
+            pinning it to the RTL start, which left a wide empty gutter beside
+            it. Keeping all three inside the SAME wrapper means they stay
+            edge-aligned with each other while the group sits centred. */}
+        <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col">
+          <header className="flex items-center justify-start">
+            <a href="/login" aria-label="Label">
+              <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
+            </a>
+          </header>
 
-        <section className="flex flex-1 flex-col justify-center py-10">
-          {/* Cap the form column so fields don't stretch the full panel width
-              on large monitors (client feedback: "too wide fields"). */}
-          <div className="w-full max-w-[440px]">{children}</div>
-        </section>
+          <section className="flex flex-1 flex-col justify-center py-10">
+            {children}
+          </section>
 
-        <footer className="flex justify-start gap-6 text-[13px] text-[var(--color-fg-muted)]">
-          <a href="/privacy" className="hover:text-[var(--color-fg)] transition-colors">
-            מדיניות הפרטיות
-          </a>
-          <a href="/terms" className="hover:text-[var(--color-fg)] transition-colors">
-            תנאי שימוש
-          </a>
-        </footer>
+          <footer className="flex justify-start gap-6 text-[13px] text-[var(--color-fg-muted)]">
+            <a href="/privacy" className="hover:text-[var(--color-fg)] transition-colors">
+              מדיניות הפרטיות
+            </a>
+            <a href="/terms" className="hover:text-[var(--color-fg)] transition-colors">
+              תנאי שימוש
+            </a>
+          </footer>
+        </div>
       </main>
 
       {/* Decorative preview panel — RTL end (left side of the page).

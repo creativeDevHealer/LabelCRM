@@ -4,17 +4,13 @@ import * as React from "react";
 import { BILLING_PLANS } from "@/lib/db/settings-types";
 import type { BillingSubscription } from "@/lib/db/billing-types";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
+import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import {
-  createTranzilaCheckoutAction,
-  reconcileTranzilaCheckoutAction,
-  type CheckoutActionResult,
-} from "@/app/dashboard/settings/billing-actions";
-import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
+  createHostedFieldsCheckoutAction,
+  type HostedFieldsCheckoutResult,
+} from "@/app/dashboard/settings/hosted-fields-actions";
+import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
 import { BillingSuccessDialog } from "@/components/dashboard/BillingSuccessDialog";
-import {
-  clientCheckoutTarget,
-  openTranzilaPopup,
-} from "@/lib/tranzila/checkout-target";
 
 type PaidPlanId = "growth" | "advanced";
 
@@ -45,11 +41,13 @@ export function BillingGuard({
   subscription: BillingSubscription | null;
   enforced: boolean;
 }) {
-  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
+  const [checkout, setCheckout] = React.useState<Extract<
+    HostedFieldsCheckoutResult,
+    { ok: true }
+  > | null>(
     null,
   );
   const [pendingPlan, setPendingPlan] = React.useState<PaidPlanId | null>(null);
-  const [popup, setPopup] = React.useState<Window | null>(null);
   const [successVariant, setSuccessVariant] = React.useState<
     "trial" | "paid" | null
   >(null);
@@ -84,35 +82,22 @@ export function BillingGuard({
   );
 
   const startCheckout = async (plan: PaidPlanId) => {
-    // Popup mode: must open synchronously in the click (popup blockers).
-    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setPendingPlan(plan);
     try {
-      // The return route appends ?tranzila=<status>&session=<id> itself.
-      const res = await createTranzilaCheckoutAction({
-        plan,
-        cadence: "monthly",
-        redirectPath: "/dashboard",
-      });
-      if (res.ok) {
-        setPopup(win);
-        setCheckout(res);
-      } else {
-        win?.close();
-      }
+      const res = await createHostedFieldsCheckoutAction({ plan, cadence: "monthly" });
+      if (res.ok) setCheckout(res);
     } finally {
       setPendingPlan(null);
     }
   };
 
-  const onModalReturn = async (status: "success" | "fail", sessionId: string) => {
+  // The Hosted Fields modal verified + provisioned server-side. Reconcile, then
+  // full-navigate so the server re-evaluates access; the param triggers the
+  // success celebration dialog.
+  const onCheckoutComplete = async () => {
+    const sessionId = checkout?.sessionId ?? "";
     setCheckout(null);
-    setPopup(null);
-    // Fail: stay behind the paywall so the user can retry another plan.
-    if (status !== "success" || !sessionId) return;
-    await reconcileTranzilaCheckoutAction(sessionId);
-    // Full navigation so the server re-evaluates access with the fresh
-    // subscription; the param triggers the success celebration dialog.
+    if (sessionId) await reconcileTranzilaCheckoutAction(sessionId);
     window.location.assign("/dashboard?tranzila=success");
   };
 
@@ -191,19 +176,14 @@ export function BillingGuard({
         </div>
       </div>
 
-      {checkout && checkout.ok && (
-        <TranzilaCheckoutModal
-          iframeUrl={checkout.iframeUrl}
-          formFields={checkout.formFields}
-          useIframeSrc={checkout.useIframeSrc}
-          checkoutTarget={checkout.checkoutTarget}
-          popup={popup}
-          isTrial={checkout.mode === "trial"}
-          onClose={() => {
-            setCheckout(null);
-            setPopup(null);
-          }}
-          onReturn={(status, sessionId) => void onModalReturn(status, sessionId)}
+      {checkout && (
+        <HostedFieldsCheckoutModal
+          session={checkout}
+          heading={checkout.mode === "trial" ? "התחלת תקופת ניסיון" : "תשלום מאובטח"}
+          submitLabel={checkout.mode === "trial" ? "התחל ניסיון חינם" : "אישור תשלום"}
+          onClose={() => setCheckout(null)}
+          onComplete={() => void onCheckoutComplete()}
+          onError={() => setCheckout(null)}
         />
       )}
     </div>

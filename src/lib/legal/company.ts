@@ -25,8 +25,14 @@ export const COMPANY = {
   /** General contact + the address privacy requests should go to. */
   contactEmail: "support@uselabel.io",
 
-  /** Israeli law requires a named accessibility coordinator (רכז נגישות). */
-  accessibilityEmail: "access@uselabel.io",
+  /**
+   * Israeli law requires a named accessibility coordinator (רכז נגישות).
+   * This is the address registered on the Negishot widget account
+   * (`officer_email` in its config), so it is the one real value we have.
+   * TODO: confirm with the client — a @uselabel.io address would read better
+   * than a gmail one on a statutory accessibility statement.
+   */
+  accessibilityEmail: "uselabel.io@gmail.com",
 
   /** TODO: accessibility coordinator name + phone. Both are required by the
    *  accessibility regulations — an email address alone is not sufficient. */

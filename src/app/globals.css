@@ -15,6 +15,11 @@
   --color-primary-strong: #8b9bff;
   --color-primary-soft: #c8c0fb;
   --color-primary-bg: #f1eeff;
+  /* Same hue as --color-primary, darkened until it clears WCAG AA for body
+     text: 4.81:1 on white, 4.57:1 on the #f8f9fc page background. The brand
+     lavender itself is only 2.55:1, which fails even the 3:1 large-text bar,
+     so use THIS token for any primary-coloured text or link. */
+  --color-primary-accessible: #5566e0;
 
   --color-success: #1fc77a;
   --color-error: #ef4444;
@@ -687,7 +692,7 @@ img {
 }
 
 .legal-prose a {
-  color: var(--color-primary);
+  color: var(--color-primary-accessible);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -702,9 +707,11 @@ img {
 }
 
 /* "Last updated" line under the page title. */
+/* --color-fg-subtle (#9ca3af) is only 2.54:1 on white — fails AA. Muted
+   (#6b7280) reads as secondary text and clears it at 4.83:1. */
 .legal-prose .legal-meta {
   font-size: 14px;
-  color: var(--color-fg-subtle);
+  color: var(--color-fg-muted);
   margin-block: 0 2.5em;
 }
 

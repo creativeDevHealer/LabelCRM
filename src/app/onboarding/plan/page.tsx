@@ -4,16 +4,12 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { CircleCheckIcon, SpinnerIcon } from "@/components/icons";
+import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import {
-  createTranzilaCheckoutAction,
-  reconcileTranzilaCheckoutAction,
-  type CheckoutActionResult,
-} from "@/app/dashboard/settings/billing-actions";
-import { TranzilaCheckoutModal } from "@/components/dashboard/TranzilaCheckoutModal";
-import {
-  clientCheckoutTarget,
-  openTranzilaPopup,
-} from "@/lib/tranzila/checkout-target";
+  createHostedFieldsCheckoutAction,
+  type HostedFieldsCheckoutResult,
+} from "@/app/dashboard/settings/hosted-fields-actions";
+import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
 import { captureAttribution, trackMeta } from "@/lib/tracking/meta/client";
 import {
   ContentType,
@@ -32,79 +28,59 @@ const PLAN_FEATURES = [
 export default function PlanPage() {
   const router = useRouter();
   const [pending, setPending] = React.useState(false);
-  const [checkout, setCheckout] = React.useState<CheckoutActionResult | null>(
-    null,
-  );
-  const [popup, setPopup] = React.useState<Window | null>(null);
+  const [checkout, setCheckout] = React.useState<Extract<
+    HostedFieldsCheckoutResult,
+    { ok: true }
+  > | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+
+  // Onboarding always starts the growth/monthly trial.
+  const CONTENT_ID = "label.growth.monthly";
 
   const handleStart = async () => {
     setError(null);
-    // Popup mode: the window must be opened synchronously in the click
-    // handler (before any await) or popup blockers eat it.
-    const win = clientCheckoutTarget() === "popup" ? openTranzilaPopup() : null;
     setPending(true);
-    // Capture UTM/fb context now (browser) so it rides through to the
-    // server-side revenue events fired later at payment confirmation/renewal.
-    const tracking = captureAttribution();
-    const res = await createTranzilaCheckoutAction({
+    // Capture UTM/fb context now (browser) for the server-side revenue events.
+    captureAttribution();
+    const res = await createHostedFieldsCheckoutAction({
       plan: "growth",
       cadence: "monthly",
-      redirectPath: "/dashboard",
-      tracking,
     });
     setPending(false);
-    // Checkout couldn't be created — stay on onboarding and say so.
     if (!res.ok) {
-      win?.close();
       setError(res.error);
       return;
     }
-    // Meta InitiateCheckout (SDK side; server side fired in the action). Same
-    // session-derived event id → Meta dedupes the pair.
     trackMeta(
       "InitiateCheckout",
       {
         content_type: ContentType.subscription,
-        content_ids: [`label.${res.plan}.${res.cadence}`],
-        value: res.price,
+        content_ids: [CONTENT_ID],
+        value: 0,
         currency: META_CURRENCY,
       },
       eventId.initiateCheckout(res.sessionId),
     );
-    setPopup(win);
     setCheckout(res);
   };
 
-  const handleReturn = async (
-    status: "success" | "fail",
-    sessionId: string,
-  ) => {
-    // Snapshot before clearing — needed for the Subscribe tracking value.
-    const completed = checkout;
+  // The Hosted Fields modal verified + provisioned server-side.
+  const onCheckoutComplete = async () => {
+    const sessionId = checkout?.sessionId ?? "";
     setCheckout(null);
-    setPopup(null);
-    if (status !== "success") {
-      // Stay on onboarding so the user can retry.
-      setError("התשלום לא הושלם. אפשר לנסות שוב.");
-      return;
-    }
-    // Meta Subscribe (SDK side; server side fired on payment confirmation in
-    // provision). Value = amount actually paid now (0 for a trial start).
-    if (completed?.ok) {
+    if (sessionId) {
       trackMeta(
         "Subscribe",
         {
           content_type: ContentType.subscription,
-          content_ids: [`label.${completed.plan}.${completed.cadence}`],
-          value: completed.mode === "trial" ? 0 : completed.price,
+          content_ids: [CONTENT_ID],
+          value: 0, // trial start
           currency: META_CURRENCY,
         },
         eventId.subscribe(sessionId),
       );
+      await reconcileTranzilaCheckoutAction(sessionId);
     }
-    await reconcileTranzilaCheckoutAction(sessionId);
-    // The param triggers the trial-started celebration dialog on landing.
     router.push("/dashboard?tranzila=success");
   };
 
@@ -192,21 +168,17 @@ export default function PlanPage() {
         </div>
       </main>
 
-      {checkout && checkout.ok && (
-        <TranzilaCheckoutModal
-          iframeUrl={checkout.iframeUrl}
-          formFields={checkout.formFields}
-          useIframeSrc={checkout.useIframeSrc}
-          checkoutTarget={checkout.checkoutTarget}
-          popup={popup}
-          isTrial={checkout.mode === "trial"}
-          onClose={() => {
+      {checkout && (
+        <HostedFieldsCheckoutModal
+          session={checkout}
+          heading="התחלת תקופת ניסיון"
+          submitLabel="התחל ניסיון חינם"
+          onClose={() => setCheckout(null)}
+          onComplete={() => void onCheckoutComplete()}
+          onError={(message) => {
             setCheckout(null);
-            setPopup(null);
+            setError(message);
           }}
-          onReturn={(status, sessionId) =>
-            void handleReturn(status, sessionId)
-          }
         />
       )}
 
