@@ -142,6 +142,7 @@ async function chargeRow(
       reason: "payment_failed",
       detail: "missing_token_or_expdate",
       wasTrial: kind === "trial",
+      attribution: asAttribution(syncPayload.attribution),
     });
     return "missing_token";
   }
@@ -210,6 +211,7 @@ async function chargeRow(
         reason: "payment_failed",
         detail: code ? String(code) : null,
         wasTrial: kind === "trial",
+        attribution: asAttribution(syncPayload.attribution),
       });
     }
 
@@ -278,6 +280,7 @@ async function chargeRow(
     amount,
     paymentType: kind === "trial" ? "trial_conversion" : "renewal",
     transactionId: transactionIndex,
+    attribution: asAttribution(syncPayload.attribution),
   });
 
   // Meta revenue event for the charge (brief guideline #4: only on success, so

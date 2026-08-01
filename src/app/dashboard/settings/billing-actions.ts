@@ -22,7 +22,7 @@ import {
   META_CURRENCY,
   MetaEvent,
 } from "@/lib/tracking/meta/constants";
-import type { Attribution } from "@/lib/tracking/meta/attribution";
+import { asAttribution, type Attribution } from "@/lib/tracking/meta/attribution";
 import {
   buildTranzilaCheckout,
   buildTranzilaNotifyUrl,
@@ -350,7 +350,7 @@ export async function cancelSubscriptionAction(): Promise<{
   // the date access actually runs out (cancelling only stops the next charge).
   const { data: sub } = await admin
     .from("billing_subscriptions")
-    .select("plan_id, cadence, amount, expires_at, trial_active")
+    .select("plan_id, cadence, amount, expires_at, trial_active, sync_payload")
     .eq("user_id", user.id)
     .maybeSingle<{
       plan_id: string | null;
@@ -358,6 +358,7 @@ export async function cancelSubscriptionAction(): Promise<{
       amount: number | null;
       expires_at: string | null;
       trial_active: boolean | null;
+      sync_payload: Record<string, unknown> | null;
     }>();
   const { error } = await admin
     .from("billing_subscriptions")
@@ -373,6 +374,8 @@ export async function cancelSubscriptionAction(): Promise<{
     reason: "canceled_by_user",
     accessUntil: sub?.expires_at ?? null,
     wasTrial: sub?.trial_active ?? false,
+    // Carried since checkout, so churn can be attributed back to its campaign.
+    attribution: asAttribution(sub?.sync_payload?.attribution),
   });
   revalidatePath("/dashboard/settings");
   return { ok: true };

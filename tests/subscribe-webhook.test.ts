@@ -110,6 +110,44 @@ describe("marketing subscribe webhook", () => {
     expect(body.detail).toBeNull();
   });
 
+  it("flattens UTM attribution onto every event", async () => {
+    await notifyTrialStarted({
+      userId: "u1",
+      plan: "growth",
+      cadence: "monthly",
+      amount: 99,
+      trialEndsAt: null,
+      via: "notify",
+      attribution: {
+        utm_source: "fb",
+        utm_medium: "cpc",
+        utm_campaign: "spring",
+        fbclid: "abc123",
+        event_source_url: "https://x.io/?utm_source=fb",
+      },
+    });
+    const body = sentBody(fetchMock);
+    expect(body.utm_source).toBe("fb");
+    expect(body.utm_medium).toBe("cpc");
+    expect(body.utm_campaign).toBe("spring");
+    expect(body.fbclid).toBe("abc123");
+    expect(body.landing_url).toBe("https://x.io/?utm_source=fb");
+  });
+
+  it("sends explicit nulls when there is no attribution, so Make's mapping is stable", async () => {
+    await notifySubscriptionPaid({
+      userId: "u1",
+      plan: "growth",
+      cadence: "monthly",
+      amount: 99,
+      paymentType: "renewal",
+    });
+    const body = sentBody(fetchMock);
+    expect(body).toHaveProperty("utm_source", null);
+    expect(body).toHaveProperty("utm_campaign", null);
+    expect(body).toHaveProperty("landing_url", null);
+  });
+
   it("swallows transport failures so billing paths never break", async () => {
     fetchMock.mockRejectedValue(new Error("network down"));
     await expect(

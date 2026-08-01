@@ -19,6 +19,7 @@
  */
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import type { Attribution } from "@/lib/tracking/meta/attribution";
 
 export type MarketingEvent =
   | "trial_started"
@@ -37,7 +38,27 @@ type PlanFields = {
   cadence: string;
   amount: number;
   currency?: string;
+  /**
+   * Marketing attribution captured in the browser at checkout and persisted on
+   * the session (see lib/tracking/landing-attribution). Flattened into the
+   * payload below so the Make scenario can report which campaign a subscriber
+   * came from — the client's "track UTM arrival sources" requirement.
+   */
+  attribution?: Attribution | null;
 };
+
+/** Flatten attribution into top-level snake_case keys for the Make scenario. */
+function attributionFields(a?: Attribution | null): Record<string, unknown> {
+  return {
+    utm_source: a?.utm_source ?? null,
+    utm_medium: a?.utm_medium ?? null,
+    utm_campaign: a?.utm_campaign ?? null,
+    utm_ad: a?.utm_ad ?? null,
+    utm_adset: a?.utm_adset ?? null,
+    fbclid: a?.fbclid ?? null,
+    landing_url: a?.event_source_url ?? null,
+  };
+}
 
 /** "notify" is the Tranzila webhook; "callback" is the PayPlus equivalent. */
 export type CheckoutVia = "notify" | "callback" | "return";
@@ -97,6 +118,7 @@ async function post(
         currency: base.currency ?? "ILS",
         source: "labelcrm",
         occurred_at: new Date().toISOString(),
+        ...attributionFields(base.attribution),
         ...extra,
       }),
       signal: controller.signal,

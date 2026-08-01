@@ -228,6 +228,7 @@ export async function applyPayplusCheckoutResult(
       currency: "ILS",
       trialEndsAt,
       via,
+      attribution,
     });
     // Meta Subscribe — first-time (trial start); value 0 (no charge yet).
     await emitSubscribe({
@@ -289,6 +290,7 @@ export async function applyPayplusCheckoutResult(
     paymentType: "initial",
     transactionId: transactionUid,
     via,
+    attribution,
   });
   // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).
   {

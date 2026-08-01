@@ -214,6 +214,7 @@ export async function applyTranzilaCheckoutResult(
       currency: "ILS",
       trialEndsAt,
       via,
+      attribution,
     });
     // Meta Subscribe — first-time (trial start). Value 0: no money taken yet;
     // the first real charge fires InitialPayment from the trial-conversion cron.
@@ -279,6 +280,7 @@ export async function applyTranzilaCheckoutResult(
     paymentType: "initial",
     transactionId: transactionIndex,
     via,
+    attribution,
   });
   // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).
   // Both fire here because an immediate checkout takes the money now.
