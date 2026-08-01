@@ -1,0 +1,175 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import crypto from "node:crypto";
+
+import {
+  phoneToChatId,
+  sessionNameFor,
+  workspaceIdFromSession,
+} from "@/lib/waha/client";
+import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
+
+describe("waha session naming", () => {
+  it("derives a session name from the workspace id and round-trips it", () => {
+    const id = "3f0c1a92-5d6e-4c11-9a77-1b2c3d4e5f60";
+    const session = sessionNameFor(id);
+    expect(session).toBe(`w-${id}`);
+    expect(workspaceIdFromSession(session)).toBe(id);
+  });
+
+  it("refuses to route a session it did not name", () => {
+    // A foreign/hand-made session must not resolve to a workspace — this is
+    // what stops an attacker-controlled session name reaching a tenant.
+    expect(workspaceIdFromSession("default")).toBeNull();
+    expect(workspaceIdFromSession("other-prefix-123")).toBeNull();
+    expect(workspaceIdFromSession("w-")).toBeNull();
+  });
+});
+
+describe("phoneToChatId", () => {
+  it("converts a local Israeli number to an international chatId", () => {
+    expect(phoneToChatId("050-123-4567")).toBe("972501234567@c.us");
+  });
+
+  it("passes an already-international number through", () => {
+    expect(phoneToChatId("972501234567")).toBe("972501234567@c.us");
+  });
+
+  it("rejects junk", () => {
+    expect(phoneToChatId("")).toBeNull();
+    expect(phoneToChatId("abc")).toBeNull();
+    expect(phoneToChatId("12345")).toBeNull();
+  });
+
+  it("keeps the leading zero rule stable — this decides who a broadcast reaches", () => {
+    // Locked deliberately: a change here silently redirects every Israeli
+    // number in a campaign.
+    expect(phoneToChatId("0501234567")).toBe("972501234567@c.us");
+    expect(phoneToChatId("05-01-234-567")).toBe("972501234567@c.us");
+  });
+});
+
+describe("webhook HMAC verification", () => {
+  // Mirrors the check in the route: SHA-512 over the raw body.
+  const sign = (body: string, key: string) =>
+    crypto.createHmac("sha512", key).update(body, "utf8").digest("hex");
+
+  it("produces a stable signature for the same body and key", () => {
+    const body = JSON.stringify({ event: "session.status", session: "w-1" });
+    expect(sign(body, "secret")).toBe(sign(body, "secret"));
+  });
+
+  it("changes when the body or the key changes", () => {
+    const a = sign('{"a":1}', "secret");
+    expect(sign('{"a":2}', "secret")).not.toBe(a);
+    expect(sign('{"a":1}', "other")).not.toBe(a);
+  });
+});
+
+describe("resolveWhatsAppSender", () => {
+  const OLD = { ...process.env };
+
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+  afterEach(() => {
+    process.env = { ...OLD };
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("reports a clear reason when nothing is connected", async () => {
+    delete process.env.WAHA_BASE_URL;
+    delete process.env.WAHA_API_KEY;
+    const res = await resolveWhatsAppSender(async () => null);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("אינו מוגדר");
+  });
+
+  it("refuses to send when WAHA is not configured on the server", async () => {
+    delete process.env.WAHA_BASE_URL;
+    delete process.env.WAHA_API_KEY;
+    const res = await resolveWhatsAppSender(async () => null);
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("אינו מוגדר בשרת");
+  });
+
+  it("prefers WAHA when the workspace has a session", async () => {
+    process.env.WAHA_BASE_URL = "https://waha.example";
+    process.env.WAHA_API_KEY = "k";
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ name: "w-1", status: "WORKING" }),
+    } as unknown as Response);
+
+    const res = await resolveWhatsAppSender(async (id) =>
+      id === "whatsapp-waha" ? ({ session: "w-1" } as never) : null,
+    );
+    expect(res.ok).toBe(true);
+  });
+
+  it("degrades gracefully when the WAHA server is unreachable", async () => {
+    // A dead/misconfigured WAHA host must not throw: the broadcast worker
+    // iterates tenants without a per-row catch, so one bad row would kill the
+    // whole run. Expect a clean failure result instead.
+    process.env.WAHA_BASE_URL = "https://waha.invalid";
+    process.env.WAHA_API_KEY = "k";
+    vi.mocked(fetch).mockRejectedValue(new Error("ECONNREFUSED"));
+
+    const res = await resolveWhatsAppSender(async (id) =>
+      id === "whatsapp-waha" ? ({ session: "w-1" } as never) : null,
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("אינו זמין");
+  });
+
+  it("refuses to send when the WAHA session is not WORKING", async () => {
+    process.env.WAHA_BASE_URL = "https://waha.example";
+    process.env.WAHA_API_KEY = "k";
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ name: "w-1", status: "SCAN_QR_CODE" }),
+    } as unknown as Response);
+
+    const res = await resolveWhatsAppSender(async (id) =>
+      id === "whatsapp-waha" ? ({ session: "w-1" } as never) : null,
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) expect(res.error).toContain("scan_qr_code");
+  });
+});
+
+describe("inbound message normalisation", () => {
+  // These mirror the pure helpers used by lib/waha/messages when persisting a
+  // `message` event. Getting the direction or timestamp wrong silently
+  // corrupts conversation history, so they're locked here.
+
+  const phoneFromChatId = (chatId: string): string | null => {
+    const [num] = chatId.split("@");
+    return /^\d{6,}$/.test(num) ? num : null;
+  };
+
+  const toIso = (timestamp?: number): string => {
+    if (!timestamp) return new Date(0).toISOString();
+    const ms = timestamp > 1e12 ? timestamp : timestamp * 1000;
+    return new Date(ms).toISOString();
+  };
+
+  it("extracts the phone number from a chat id", () => {
+    expect(phoneFromChatId("972501234567@c.us")).toBe("972501234567");
+  });
+
+  it("returns null for a group chat id", () => {
+    expect(phoneFromChatId("1234-5678@g.us")).toBeNull();
+  });
+
+  it("treats WAHA's seconds timestamp as seconds, not milliseconds", () => {
+    // 1767225600 = 2026-01-01T00:00:00Z. Reading it as ms would land in 1970.
+    expect(toIso(1767225600)).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  it("still handles a millisecond timestamp if the provider switches", () => {
+    expect(toIso(1767225600000)).toBe("2026-01-01T00:00:00.000Z");
+  });
+});

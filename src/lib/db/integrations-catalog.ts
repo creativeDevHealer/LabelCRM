@@ -50,9 +50,9 @@ export type IntegrationSetup =
   | { type: "webhook"; placeholder: string; helpUrl?: string; helpLabel?: string }
   | { type: "oauth"; providerLabel: string }
   | { type: "manual"; instructions: string }
-  /** Integration with its own bespoke connect dialog (e.g. Green API's
-   *  credentials + QR flow). The detail dialog delegates to a dedicated
-   *  component keyed by integration id. */
+  /** Integration with its own bespoke connect dialog (e.g. the WhatsApp
+   *  QR flow). The detail dialog delegates to a dedicated component keyed
+   *  by integration id. */
   | { type: "custom"; providerLabel: string };
 
 export type CatalogEntry = {
@@ -147,28 +147,28 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     comingSoon: true,
   },
   {
-    // Dev Corrections §8.1 — WhatsApp via Green API (unofficial). The user
-    // pastes their Green API instance credentials and scans a QR; the
-    // connected number powers the broadcast module.
-    id: "whatsapp-green",
+    // WhatsApp via self-hosted WAHA. One session per workspace on our own
+    // server — no per-instance vendor fees, and the whole connect flow is
+    // Connect → QR → scan. The only WhatsApp backend — Green API was
+    // removed on 2026-07-31.
+    id: "whatsapp-waha",
     name: "WhatsApp – חיבור לא רשמי",
-    brandName: "Green API",
-    description:
-      "חיבור מספר הוואטסאפ שלך לשליחת תפוצות ללקוחות דרך Green API.",
+    brandName: "WAHA",
+    description: "חיבור מספר הוואטסאפ שלך לשליחת תפוצות ללקוחות.",
     longDescription:
-      "התממשקות ל-WhatsApp דרך Green API (API לא-רשמי): הזן את פרטי ה-Instance מחשבון Green API שלך, סרוק את קוד ה-QR עם אפליקציית WhatsApp — והמספר המחובר ישמש לשליחת תפוצות ממסך התפוצות.",
+      "התממשקות ל-WhatsApp דרך שרת WAHA שלנו (API לא-רשמי): לוחצים על חיבור, סורקים את קוד ה-QR עם אפליקציית WhatsApp (הגדרות ← מכשירים מקושרים) — והמספר המחובר ישמש לשליחת תפוצות ממסך התפוצות. אין צורך להזין פרטי התחברות.",
     category: "comms",
     iconBg: "#FFFFFF",
     iconText: "W",
     verified: true,
     features: [
-      "חיבור בסריקת QR",
+      "חיבור בסריקת QR — ללא הזנת פרטים",
       "שליחת תפוצות במנות מבוקרות",
-      "מעקב סטטוס שליחה",
+      "מעקב סטטוס חיבור בזמן אמת",
     ],
     setup: {
       type: "custom",
-      providerLabel: "Green API",
+      providerLabel: "WAHA",
     },
   },
   {

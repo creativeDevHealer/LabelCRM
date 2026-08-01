@@ -1,0 +1,265 @@
+/**
+ * WAHA (WhatsApp HTTP API) client — self-hosted unofficial WhatsApp backend.
+ *
+ * Replaces the Green API dependency: instead of one hosted instance per
+ * customer, we run a single WAHA server and give each CRM workspace its own
+ * *session* on it. See docs/whatsapp-api-feasibility.md for why WAHA over
+ * Evolution API.
+ *
+ * Server-only — WAHA_API_KEY is an admin credential for the whole server and
+ * must never reach the browser.
+ *
+ * Multi-tenancy: one session per workspace, named `w-<workspace-id>`. WAHA
+ * session names allow letters, digits, `-` and `_` only, so the uuid works
+ * as-is. Every send is scoped by session name, and the inbound webhook maps
+ * the session back to the workspace — a tenant can never touch another
+ * tenant's session because the name is derived server-side from their auth,
+ * never from client input.
+ *
+ * Docs: https://waha.devlike.pro/docs/how-to/sessions/
+ */
+
+const SESSION_PREFIX = "w-";
+
+/** Session lifecycle states reported by WAHA. */
+export type WahaSessionStatus =
+  | "STOPPED"
+  | "STARTING"
+  | "SCAN_QR_CODE"
+  | "PASSKEY_REQUIRED"
+  | "PASSKEY_CONFIRMATION_REQUIRED"
+  | "WORKING"
+  | "FAILED";
+
+export type WahaConfig = {
+  /** WAHA session name for this workspace. */
+  session: string;
+  /** Connected phone number (E.164, no +), once known. */
+  phone?: string;
+  /** Display name of the connected WhatsApp account. */
+  pushName?: string;
+};
+
+export function isWahaConfigured(): boolean {
+  return Boolean(process.env.WAHA_BASE_URL?.trim() && process.env.WAHA_API_KEY?.trim());
+}
+
+/** Deterministic session name for a workspace. Derived server-side only. */
+export function sessionNameFor(workspaceId: string): string {
+  return `${SESSION_PREFIX}${workspaceId}`;
+}
+
+/** Reverse of sessionNameFor — used by the webhook to route to a tenant. */
+export function workspaceIdFromSession(session: string): string | null {
+  if (!session.startsWith(SESSION_PREFIX)) return null;
+  const id = session.slice(SESSION_PREFIX.length);
+  return id.length ? id : null;
+}
+
+function baseUrl(): string {
+  const raw = process.env.WAHA_BASE_URL?.trim() ?? "";
+  return raw.replace(/\/$/, "");
+}
+
+type RequestOpts = {
+  method?: "GET" | "POST" | "PUT" | "DELETE";
+  body?: unknown;
+  /** Treat these statuses as success rather than throwing (e.g. 404 on delete). */
+  tolerate?: number[];
+};
+
+/**
+ * Low-level WAHA call. Throws on unexpected status so callers can decide;
+ * every public helper below converts that into a typed result instead of
+ * letting an exception escape into a request handler.
+ */
+async function waha<T>(path: string, opts: RequestOpts = {}): Promise<T | null> {
+  const key = process.env.WAHA_API_KEY?.trim();
+  if (!key || !baseUrl()) throw new Error("WAHA not configured");
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const resp = await fetch(`${baseUrl()}${path}`, {
+      method: opts.method ?? "GET",
+      headers: {
+        "X-Api-Key": key,
+        ...(opts.body ? { "Content-Type": "application/json" } : {}),
+      },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      if (opts.tolerate?.includes(resp.status)) return null;
+      throw new Error(`WAHA ${opts.method ?? "GET"} ${path} → ${resp.status}: ${await resp.text()}`);
+    }
+    if (resp.status === 204) return null;
+    const text = await resp.text();
+    return text ? (JSON.parse(text) as T) : null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* -------------------- Session lifecycle -------------------- */
+
+type SessionResponse = {
+  name: string;
+  status: WahaSessionStatus;
+  me?: { id?: string; pushName?: string } | null;
+};
+
+/**
+ * Create the session if absent and make sure it is started. Idempotent —
+ * safe to call on every "connect" click. Returns the current status.
+ *
+ * The webhook is registered as part of session config rather than globally,
+ * so each tenant's events arrive with their own HMAC secret.
+ */
+export async function ensureSession(session: string): Promise<WahaSessionStatus> {
+  const existing = await waha<SessionResponse>(`/api/sessions/${encodeURIComponent(session)}`, {
+    tolerate: [404],
+  });
+
+  if (!existing) {
+    await waha(`/api/sessions`, {
+      method: "POST",
+      body: { name: session, start: true, config: sessionConfig() },
+    });
+    return "STARTING";
+  }
+
+  // A stopped or failed session needs an explicit start before a QR appears.
+  if (existing.status === "STOPPED" || existing.status === "FAILED") {
+    await waha(`/api/sessions/${encodeURIComponent(session)}/start`, { method: "POST" });
+    return "STARTING";
+  }
+  return existing.status;
+}
+
+/** Webhook block attached to every session we create. */
+function sessionConfig(): Record<string, unknown> {
+  const url = process.env.WAHA_WEBHOOK_URL?.trim();
+  const hmacKey = process.env.WAHA_WEBHOOK_SECRET?.trim();
+  if (!url) return {};
+  return {
+    webhooks: [
+      {
+        url,
+        // Only what the CRM consumes — fewer events, less noise, less load.
+        events: ["message", "session.status", "message.ack"],
+        ...(hmacKey ? { hmac: { key: hmacKey } } : {}),
+        retries: { policy: "exponential", delaySeconds: 2, attempts: 5 },
+      },
+    ],
+  };
+}
+
+export async function getSessionStatus(
+  session: string,
+): Promise<{ status: WahaSessionStatus | "NOT_FOUND"; me?: SessionResponse["me"] }> {
+  const res = await waha<SessionResponse>(`/api/sessions/${encodeURIComponent(session)}`, {
+    tolerate: [404],
+  });
+  if (!res) return { status: "NOT_FOUND" };
+  return { status: res.status, me: res.me };
+}
+
+/**
+ * QR image for a pending scan, as a data URL ready for <img src>.
+ * WAHA returns a binary PNG here, not JSON.
+ */
+export async function getQrDataUrl(session: string): Promise<string | null> {
+  const key = process.env.WAHA_API_KEY?.trim();
+  if (!key || !baseUrl()) return null;
+  try {
+    const resp = await fetch(
+      `${baseUrl()}/api/${encodeURIComponent(session)}/auth/qr?format=image`,
+      { headers: { "X-Api-Key": key, Accept: "image/png" }, cache: "no-store" },
+    );
+    if (!resp.ok) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (!buf.length) return null;
+    return `data:image/png;base64,${buf.toString("base64")}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Log out (frees the phone pairing) and delete the session and its data. */
+export async function deleteSession(session: string): Promise<void> {
+  const path = `/api/sessions/${encodeURIComponent(session)}`;
+  try {
+    await waha(`${path}/logout`, { method: "POST", tolerate: [404, 422] });
+  } catch {
+    /* best-effort — deleting below removes it regardless */
+  }
+  await waha(path, { method: "DELETE", tolerate: [404] });
+}
+
+/** Every session known to the WAHA server, including stopped ones. */
+export async function listSessions(): Promise<
+  { name: string; status: WahaSessionStatus }[]
+> {
+  const res = await waha<SessionResponse[]>(`/api/sessions?all=true`);
+  return (res ?? []).map((s) => ({ name: s.name, status: s.status }));
+}
+
+/** Restart a session in-place — used by the recovery cron on FAILED/STOPPED. */
+export async function restartSession(session: string): Promise<void> {
+  await waha(`/api/sessions/${encodeURIComponent(session)}/restart`, {
+    method: "POST",
+    tolerate: [404, 422],
+  });
+}
+
+/**
+ * Is the WAHA server itself reachable? Never throws — this is used by health
+ * surfaces that must render a red light rather than a stack trace.
+ */
+export async function pingServer(): Promise<{ up: boolean; error?: string }> {
+  if (!isWahaConfigured()) return { up: false, error: "not configured" };
+  try {
+    await waha(`/api/sessions?all=true`);
+    return { up: true };
+  } catch (err) {
+    return { up: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/* -------------------- Messaging -------------------- */
+
+/**
+ * Normalise an Israeli-style phone to a WhatsApp chatId.
+ * "0501234567" → "972501234567@c.us"; already-international numbers pass through.
+ * Kept behaviourally identical to the Green API helper so switching provider
+ * cannot silently change who a broadcast reaches.
+ */
+export function phoneToChatId(rawPhone: string): string | null {
+  const digits = rawPhone.replace(/\D/g, "");
+  if (!digits) return null;
+  let intl = digits;
+  if (digits.startsWith("0")) intl = `972${digits.slice(1)}`;
+  if (intl.length < 8) return null;
+  return `${intl}@c.us`;
+}
+
+export async function sendText(
+  session: string,
+  opts: { phone: string; message: string },
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const chatId = phoneToChatId(opts.phone);
+  if (!chatId) return { ok: false, error: "invalid phone" };
+  try {
+    const res = await waha<{ id?: string | { _serialized?: string } }>("/api/sendText", {
+      method: "POST",
+      body: { session, chatId, text: opts.message },
+    });
+    const raw = res?.id;
+    const id = typeof raw === "string" ? raw : raw?._serialized;
+    return { ok: true, id };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}

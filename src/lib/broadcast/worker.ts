@@ -15,11 +15,7 @@
  */
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
-import {
-  getInstanceState,
-  sendWhatsAppMessage,
-  type GreenApiConfig,
-} from "@/lib/greenapi/client";
+import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
 import {
   ensureGmailAccessToken,
   sendGmailMessage,
@@ -122,23 +118,18 @@ async function processBatch(
   let sendOne: (r: BroadcastRecipient) => Promise<{ ok: boolean; error?: string }>;
 
   if (row.channel === "whatsapp") {
-    const cfg = await loadIntegrationConfig<GreenApiConfig>(
-      admin,
-      row.user_id,
-      "whatsapp-green",
+    // Routed through lib/whatsapp/provider so the backend stays swappable and
+    // an unreachable WhatsApp server fails this broadcast only, not the run.
+    const sender = await resolveWhatsAppSender((integrationId) =>
+      loadIntegrationConfig(admin, row.user_id, integrationId),
     );
-    if (!cfg?.instance_id || !cfg?.api_token) {
-      await markFailed(admin, row.id, "חיבור WhatsApp אינו מוגדר");
-      return { sent: 0, failed: 0 };
-    }
-    const state = await getInstanceState(cfg);
-    if (state !== "authorized") {
-      await markFailed(admin, row.id, `חיבור WhatsApp אינו פעיל (${state})`);
+    if (!sender.ok) {
+      await markFailed(admin, row.id, sender.error);
       return { sent: 0, failed: 0 };
     }
     sendOne = (r) =>
       r.phone
-        ? sendWhatsAppMessage(cfg, { phone: r.phone, message: row.message })
+        ? sender.send(r.phone, row.message)
         : Promise.resolve({ ok: false, error: "no phone" });
   } else {
     const cfg = await loadIntegrationConfig<GmailConfig>(

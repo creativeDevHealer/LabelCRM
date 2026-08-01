@@ -1,0 +1,181 @@
+"use client";
+
+/**
+ * WAHA WhatsApp connect panel.
+ *
+ * The whole flow lives here: press Connect → a QR appears → scan it from
+ * WhatsApp → the panel flips to "connected". No credentials to paste, which
+ * is the point of moving off Green API's instance-id/token form.
+ *
+ * While a scan is pending we poll `wahaStatusAction`. The webhook also updates
+ * the integration row, but polling means the screen still advances when the
+ * deployment isn't publicly reachable (local dev) or a webhook is delayed.
+ */
+
+import * as React from "react";
+
+import {
+  connectWahaAction,
+  disconnectWahaAction,
+  wahaStatusAction,
+  type WahaStatus,
+} from "@/app/dashboard/integrations/waha-actions";
+import { restartWahaSessionAction } from "@/app/dashboard/integrations/waha-health-actions";
+
+const POLL_MS = 3000;
+
+/** Hebrew label per session state, in the user's language rather than WAHA's. */
+const STATUS_LABEL: Record<string, string> = {
+  WORKING: "מחובר",
+  STARTING: "מתחבר…",
+  SCAN_QR_CODE: "ממתין לסריקת הקוד",
+  PASSKEY_REQUIRED: "נדרש אישור במכשיר",
+  PASSKEY_CONFIRMATION_REQUIRED: "נדרש אישור במכשיר",
+  STOPPED: "מנותק",
+  FAILED: "החיבור נכשל",
+  NOT_FOUND: "לא מחובר",
+  DISCONNECTED: "לא מחובר",
+};
+
+export function WahaConnectPanel({ heading }: { heading: string }) {
+  const [status, setStatus] = React.useState<WahaStatus | null>(null);
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const refresh = React.useCallback(async () => {
+    try {
+      setStatus(await wahaStatusAction());
+    } catch {
+      /* transient — the poll will try again */
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  // Poll only while something is actually in flight, so a connected (or
+  // never-connected) panel isn't hitting the server every 3s forever.
+  const pending =
+    status?.status === "SCAN_QR_CODE" ||
+    status?.status === "STARTING" ||
+    status?.status === "PASSKEY_REQUIRED" ||
+    status?.status === "PASSKEY_CONFIRMATION_REQUIRED";
+
+  React.useEffect(() => {
+    if (!pending) return;
+    const t = setInterval(() => void refresh(), POLL_MS);
+    return () => clearInterval(t);
+  }, [pending, refresh]);
+
+  async function onConnect() {
+    setBusy(true);
+    setError(null);
+    const res = await connectWahaAction();
+    if (res.error) setError(res.error);
+    if (res.status) setStatus(res.status);
+    setBusy(false);
+  }
+
+  async function onDisconnect() {
+    setBusy(true);
+    setError(null);
+    const res = await disconnectWahaAction();
+    if (res.error) setError(res.error);
+    await refresh();
+    setBusy(false);
+  }
+
+  async function onRestart() {
+    setBusy(true);
+    setError(null);
+    const res = await restartWahaSessionAction();
+    if (res.error) setError(res.error);
+    await refresh();
+    setBusy(false);
+  }
+
+  if (status && !status.available) {
+    return (
+      <div className="text-right">
+        <h4 className="text-[16px] font-bold text-[var(--color-fg)]">{heading}</h4>
+        <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+          חיבור WhatsApp אינו מוגדר בשרת. יש להגדיר את שרת WAHA לפני שניתן
+          לחבר מספר.
+        </p>
+      </div>
+    );
+  }
+
+  const connected = status?.status === "WORKING";
+
+  return (
+    <div className="text-right">
+      <h4 className="text-[16px] font-bold text-[var(--color-fg)]">{heading}</h4>
+
+      <p
+        className="mt-3 text-[13px] text-[var(--color-fg-muted)]"
+        aria-live="polite"
+      >
+        סטטוס: {STATUS_LABEL[status?.status ?? "DISCONNECTED"] ?? status?.status}
+        {connected && status?.phone ? ` — ${status.phone}` : ""}
+      </p>
+
+      {status?.qr && (
+        <div className="mt-5 flex flex-col items-center gap-3">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={status.qr}
+            alt="קוד QR לחיבור WhatsApp"
+            width={240}
+            height={240}
+            className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-3"
+          />
+          <p className="text-center text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+            פתחו את WhatsApp בטלפון ← הגדרות ← מכשירים מקושרים ← קישור מכשיר,
+            וסרקו את הקוד.
+          </p>
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="mt-4 text-[13px] text-[var(--color-error)]">
+          {error}
+        </p>
+      )}
+
+      <div className="mt-5 flex gap-3">
+        {!connected && (
+          <button
+            type="button"
+            onClick={onConnect}
+            disabled={busy}
+            className="inline-flex h-11 flex-1 items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+          >
+            {busy ? "רגע…" : status?.configured ? "רענון הקוד" : "חבר WhatsApp"}
+          </button>
+        )}
+        {status?.configured && status.status === "FAILED" && (
+          <button
+            type="button"
+            onClick={onRestart}
+            disabled={busy}
+            className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+          >
+            נסה שוב
+          </button>
+        )}
+        {status?.configured && (
+          <button
+            type="button"
+            onClick={onDisconnect}
+            disabled={busy}
+            className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+          >
+            ניתוק
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -10,7 +10,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:a11y": "node scripts/a11y-audit.mjs"
+    "test:a11y": "node scripts/a11y-audit.mjs",
+    "waha:up": "docker compose up -d waha",
+    "waha:down": "docker compose down",
+    "waha:logs": "docker compose logs -f waha",
+    "waha:status": "docker compose ps waha"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

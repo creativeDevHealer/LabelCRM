@@ -1,9 +1,9 @@
 "use server";
 
 /**
- * Dev Corrections §8/§9 — broadcast server actions: WhatsApp (Green API)
- * connection management, broadcast lifecycle (create / poll / stop), and
- * the recipient source (team contacts).
+ * Dev Corrections §8/§9 — broadcast server actions: WhatsApp connection
+ * status, broadcast lifecycle (create / poll / stop), and the recipient
+ * source (team contacts).
  */
 
 import { revalidatePath } from "next/cache";
@@ -19,136 +19,29 @@ import {
   type BroadcastChannel,
   type BroadcastRecipient,
 } from "@/lib/db/broadcasts";
-import {
-  listUserIntegrations,
-  upsertUserIntegration,
-  disconnectUserIntegration,
-} from "@/lib/db/integrations";
-import {
-  createPartnerInstance,
-  deletePartnerInstance,
-  getInstanceState,
-  getQrCode,
-  isGreenApiPartnerConfigured,
-  type GreenApiConfig,
-  type GreenApiState,
-} from "@/lib/greenapi/client";
+import { listUserIntegrations } from "@/lib/db/integrations";
+import { wahaStatusAction } from "@/app/dashboard/integrations/waha-actions";
 
 /* ---------------------------------------------------------------------------
- * WhatsApp (Green API) connection
+ * WhatsApp connection status
+ *
+ * The connect flow itself (QR scan) lives in WahaConnectPanel, shared with the
+ * integrations screen. This action only answers "can this workspace send?" so
+ * the channel picker can show a connected badge and block sending otherwise.
  * ------------------------------------------------------------------------- */
 
 export type WhatsAppStatus = {
-  configured: boolean;
-  state: GreenApiState | "disconnected";
-  /** Base64 PNG while a QR scan is pending. */
-  qr: string | null;
-  /** True when the one-click QR flow is available (partner token set) —
-   *  the UI then hides the manual credentials form entirely. */
-  partnerMode: boolean;
+  connected: boolean;
+  phone: string | null;
 };
 
-async function loadGreenApiConfig(): Promise<GreenApiConfig | null> {
-  const integrations = await listUserIntegrations();
-  const row = integrations.find((i) => i.integrationId === "whatsapp-green");
-  const cfg = row?.config as Partial<GreenApiConfig> | undefined;
-  if (!cfg?.instance_id || !cfg?.api_token) return null;
-  return { instance_id: cfg.instance_id, api_token: cfg.api_token };
-}
-
-/** Save Green API credentials and report the resulting instance state. */
-export async function saveWhatsAppCredentialsAction(input: {
-  instanceId: string;
-  apiToken: string;
-}): Promise<{ status?: WhatsAppStatus; error?: string }> {
-  const gate = await billingGateError();
-  if (gate) return { error: gate };
-  const instance_id = input.instanceId.trim();
-  const api_token = input.apiToken.trim();
-  if (!instance_id || !api_token) {
-    return { error: "יש להזין Instance ID ו-API Token מחשבון Green API" };
-  }
-  const cfg: GreenApiConfig = { instance_id, api_token };
-  const state = await getInstanceState(cfg);
-  if (state === "unknown") {
-    return { error: "לא ניתן להתחבר ל-Green API — בדוק את הפרטים" };
-  }
-  const res = await upsertUserIntegration({
-    integrationId: "whatsapp-green",
-    state: state === "authorized" ? "connected" : "waiting",
-    config: cfg,
-  });
-  if (res.error) return { error: res.error };
-  revalidatePath("/dashboard/integrations");
-  return { status: await whatsAppStatusAction() };
-}
-
-/** Lee brief §1 — one-click connect: with a partner token configured we
- *  mint the Green API instance server-side, so the user's whole flow is
- *  Connect → scan QR. Reuses an existing instance if one is saved. */
-export async function connectWhatsAppAction(): Promise<{
-  status?: WhatsAppStatus;
-  error?: string;
-}> {
-  const gate = await billingGateError();
-  if (gate) return { error: gate };
-  if (!isGreenApiPartnerConfigured()) {
-    return { error: "חיבור בלחיצה אינו מוגדר בשרת (חסר GREEN_API_PARTNER_TOKEN)" };
-  }
-  const existing = await loadGreenApiConfig();
-  if (!existing) {
-    const created = await createPartnerInstance(`labelcrm-${Date.now()}`);
-    if (created.error || !created.cfg) {
-      return { error: `יצירת חיבור נכשלה: ${created.error}` };
-    }
-    const res = await upsertUserIntegration({
-      integrationId: "whatsapp-green",
-      state: "waiting",
-      config: { ...created.cfg, partner_created: true },
-    });
-    if (res.error) return { error: res.error };
-    // Fresh instances take a moment to boot before the QR is available.
-  }
-  return { status: await whatsAppStatusAction() };
-}
-
-/** Poll connection state; returns the QR while a scan is pending. */
 export async function whatsAppStatusAction(): Promise<WhatsAppStatus> {
-  const partnerMode = isGreenApiPartnerConfigured();
-  const cfg = await loadGreenApiConfig();
-  if (!cfg)
-    return { configured: false, state: "disconnected", qr: null, partnerMode };
-  const state = await getInstanceState(cfg);
-  let qr: string | null = null;
-  if (state === "notAuthorized") qr = await getQrCode(cfg);
-  if (state === "authorized") {
-    // Flip the integration to connected once the scan completes so the
-    // integrations page reflects reality without a manual refresh.
-    await upsertUserIntegration({
-      integrationId: "whatsapp-green",
-      state: "connected",
-      config: cfg,
-    });
-  }
-  return { configured: true, state, qr, partnerMode };
+  const status = await wahaStatusAction();
+  return {
+    connected: status.status === "WORKING",
+    phone: status.phone,
+  };
 }
-
-export async function disconnectWhatsAppAction(): Promise<{ error?: string }> {
-  // Partner-created instances are deleted at Green API too so they don't
-  // accumulate billing under the partner account.
-  const integrations = await listUserIntegrations();
-  const row = integrations.find((i) => i.integrationId === "whatsapp-green");
-  const cfg = row?.config as
-    | (Partial<GreenApiConfig> & { partner_created?: boolean })
-    | undefined;
-  if (cfg?.partner_created && cfg.instance_id) {
-    await deletePartnerInstance(cfg.instance_id);
-  }
-  const res = await disconnectUserIntegration("whatsapp-green");
-  revalidatePath("/dashboard/integrations");
-  return res;
-}
-
 /* ---------------------------------------------------------------------------
  * Recipients — team contacts with the relevant handle per channel.
  * ------------------------------------------------------------------------- */
@@ -195,10 +88,9 @@ export async function createBroadcastAction(input: {
   // §8.1 / §9.1 — refuse to start without a working channel connection so
   // the failure happens at click time, not silently inside the worker.
   if (input.channel === "whatsapp") {
-    const cfg = await loadGreenApiConfig();
-    if (!cfg) return { error: "יש לחבר WhatsApp לפני שליחת תפוצה" };
-    const state = await getInstanceState(cfg);
-    if (state !== "authorized") {
+    const wa = await wahaStatusAction();
+    if (!wa.configured) return { error: "יש לחבר WhatsApp לפני שליחת תפוצה" };
+    if (wa.status !== "WORKING") {
       return { error: "חיבור ה-WhatsApp אינו פעיל — סרוק את קוד ה-QR" };
     }
   } else {

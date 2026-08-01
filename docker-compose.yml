@@ -1,0 +1,45 @@
+# WAHA — self-hosted WhatsApp HTTP API backing the CRM's WhatsApp integration.
+#
+#   npm run waha:up       start it
+#   npm run waha:logs     follow logs (watch the QR pairing here if needed)
+#   npm run waha:down     stop it (sessions survive — they're in a volume)
+#
+# Values come from .env. Only the two variables below are passed in: the
+# container must NOT see the app's Supabase / payment / OpenAI secrets, so this
+# deliberately does not use `env_file: .env`, which would hand it everything.
+#
+# Why this image tag: GOWS is the Go engine — no Chromium, so it fits far more
+# sessions per box than the browser engines. See docs/whatsapp-api-feasibility.md.
+
+services:
+  waha:
+    image: devlikeapro/waha:gows-2026.7.2
+    container_name: labelcrm-waha
+    restart: unless-stopped
+    ports:
+      # Host 3001 because Next dev already owns 3000. Override with WAHA_PORT.
+      - "${WAHA_PORT:-3001}:3000"
+    environment:
+      # The app sends this same value as the X-Api-Key header. For production
+      # you can store the hashed form instead — set WAHA_API_KEY to
+      # "sha512:<hex>" on the server while the app keeps sending the plain key.
+      WAHA_API_KEY: "${WAHA_API_KEY:?set WAHA_API_KEY in .env}"
+      WHATSAPP_DEFAULT_ENGINE: GOWS
+      # Dashboard at http://localhost:3001/dashboard — handy for inspecting
+      # sessions by hand. Off unless a password is set.
+      WAHA_DASHBOARD_ENABLED: "${WAHA_DASHBOARD_ENABLED:-false}"
+      WAHA_DASHBOARD_USERNAME: "${WAHA_DASHBOARD_USERNAME:-admin}"
+      WAHA_DASHBOARD_PASSWORD: "${WAHA_DASHBOARD_PASSWORD:-}"
+    volumes:
+      # CRITICAL: without this, a container restart wipes every session and
+      # every connected customer has to re-scan their QR code.
+      - waha-sessions:/app/.sessions
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  waha-sessions:

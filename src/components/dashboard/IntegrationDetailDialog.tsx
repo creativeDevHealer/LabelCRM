@@ -9,6 +9,7 @@ import {
 import type { Integration } from "@/lib/db/integrations-catalog";
 import { BrandIcon } from "@/components/dashboard/IntegrationBrandIcons";
 import { LeadWebhooksPanel } from "@/components/dashboard/LeadWebhooksPanel";
+import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 
@@ -260,26 +261,9 @@ function ConfigPane({
     if (integration.id === "lead-webhooks") {
       return <LeadWebhooksPanel />;
     }
-    // WhatsApp via Green API — the actual connect flow (credentials +
-    // QR scan) lives on the broadcast screen; point the user there.
-    if (integration.id === "whatsapp-green") {
-      return (
-        <div className="text-right">
-          <h4 className="text-[16px] font-bold text-[var(--color-fg)]">
-            {heading}
-          </h4>
-          <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-            החיבור מתבצע ממסך התפוצות — שם מזינים את פרטי ה-Instance של
-            Green API וסורקים את קוד ה-QR.
-          </p>
-          <Link
-            href="/dashboard/broadcast"
-            className="mt-5 inline-flex h-11 w-full items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
-          >
-            למסך התפוצות
-          </Link>
-        </div>
-      );
+    // WhatsApp via WAHA — connect + QR happen right here, no credentials.
+    if (integration.id === "whatsapp-waha") {
+      return <WahaConnectPanel heading={heading} />;
     }
   }
 

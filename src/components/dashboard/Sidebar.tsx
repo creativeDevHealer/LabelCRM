@@ -55,12 +55,9 @@ const SECONDARY_GROUP: NavItem[] = [
   // Dev Corrections §8/§9 — WhatsApp/Email broadcasts. Rendered via
   // MaskedIcon, so the paper-plane "send" asset recolors like the rest.
   { label: "תפוצות", href: "/dashboard/broadcast", icon: "/assets/send.svg" },
-  // Spec 8 / 10.1 — WhatsApp module is HIDDEN from the sidebar until
-  // a backend path is picked (Baileys vs Trengo vs popup). The
-  // `/dashboard/whatsapp` route + WhatsAppView scaffold remain in the
-  // codebase — they're just unreachable from the nav. To re-enable,
-  // uncomment the line below.
-  // { label: "ווטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },
+  // Spec 8 / 10.1 — WhatsApp inbox. Live now that WAHA is the backend; the
+  // view self-gates to a QR connect panel when no session is linked.
+  { label: "ווטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },
 ];
 
 // Nav hrefs backed by a permission module — links to modules the member's

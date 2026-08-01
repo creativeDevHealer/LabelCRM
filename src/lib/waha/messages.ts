@@ -1,0 +1,183 @@
+/**
+ * Persistence for WhatsApp messages arriving on the WAHA webhook.
+ *
+ * Service-role only — the webhook carries no session cookie, and the RLS
+ * policies on these tables grant SELECT to the app but no INSERT to anyone.
+ *
+ * Idempotency matters here: WAHA retries a failed webhook up to 5 times, so
+ * every write is keyed on the WhatsApp message id and upserted rather than
+ * inserted. A redelivery must not duplicate a conversation line.
+ */
+
+import { tryCreateAdminClient } from "@/lib/supabase/admin";
+
+/** The `message` event payload fields we actually use. */
+export type WahaMessagePayload = {
+  id?: string;
+  from?: string;
+  to?: string;
+  body?: string;
+  fromMe?: boolean;
+  timestamp?: number;
+  type?: string;
+  hasMedia?: boolean;
+  media?: { url?: string } | null;
+  notifyName?: string;
+  _data?: Record<string, unknown>;
+};
+
+/** WhatsApp chat ids look like "972501234567@c.us" (or "...@g.us" for groups). */
+function phoneFromChatId(chatId: string): string | null {
+  const [num] = chatId.split("@");
+  return /^\d{6,}$/.test(num) ? num : null;
+}
+
+function toIso(timestamp?: number): string {
+  // WAHA sends seconds; guard against a provider that switches to millis.
+  if (!timestamp) return new Date().toISOString();
+  const ms = timestamp > 1e12 ? timestamp : timestamp * 1000;
+  return new Date(ms).toISOString();
+}
+
+/**
+ * Store one inbound/outbound message and keep its chat row current.
+ * Returns false when the write was skipped (no admin client, unusable payload).
+ */
+export async function storeWhatsAppMessage(
+  workspaceUserId: string,
+  payload: WahaMessagePayload,
+): Promise<boolean> {
+  const admin = tryCreateAdminClient();
+  if (!admin) return false;
+
+  const externalId = payload.id?.trim();
+  const outgoing = payload.fromMe === true;
+  // For an inbound message the counterparty is `from`; for one we sent it's `to`.
+  const chatId = (outgoing ? payload.to : payload.from)?.trim();
+  if (!externalId || !chatId) return false;
+
+  // Group chats are out of scope for now — the CRM maps conversations to
+  // contacts, and a group has no single counterparty.
+  if (chatId.endsWith("@g.us")) return false;
+
+  const sentAt = toIso(payload.timestamp);
+  const body = payload.body ?? null;
+  const phone = phoneFromChatId(chatId);
+
+  const { data: chat, error: chatErr } = await admin
+    .from("whatsapp_chats")
+    .upsert(
+      {
+        workspace_user_id: workspaceUserId,
+        chat_id: chatId,
+        ...(phone ? { phone } : {}),
+        ...(payload.notifyName ? { display_name: payload.notifyName } : {}),
+        last_message_at: sentAt,
+        last_message_text: body,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "workspace_user_id,chat_id" },
+    )
+    .select("id")
+    .single<{ id: string }>();
+
+  if (chatErr || !chat) {
+    console.error("[waha] chat upsert failed", chatErr?.message);
+    return false;
+  }
+
+  // ignoreDuplicates so a redelivery is a no-op that returns no rows — that
+  // empty result is exactly how we tell "new message" from "WAHA retried".
+  const { data: inserted, error: msgErr } = await admin
+    .from("whatsapp_messages")
+    .upsert(
+      {
+        workspace_user_id: workspaceUserId,
+        chat_row_id: chat.id,
+        external_id: externalId,
+        chat_id: chatId,
+        direction: outgoing ? "out" : "in",
+        body,
+        message_type: payload.type ?? "chat",
+        media_url: payload.media?.url ?? null,
+        sent_at: sentAt,
+        raw: payload as unknown as Record<string, unknown>,
+      },
+      { onConflict: "workspace_user_id,external_id", ignoreDuplicates: true },
+    )
+    .select("id");
+
+  if (msgErr) {
+    console.error("[waha] message upsert failed", msgErr.message);
+    return false;
+  }
+
+  const isNew = (inserted?.length ?? 0) > 0;
+
+  // Unread counts inbound traffic only, and only genuinely new rows — a
+  // redelivered message must not inflate the badge. Incremented in SQL so
+  // concurrent deliveries can't lose a count to a read-modify-write race.
+  if (isNew && !outgoing) {
+    const { error } = await admin.rpc("bump_whatsapp_unread", {
+      p_chat_id: chat.id,
+    });
+    if (error) console.error("[waha] unread bump failed", error.message);
+  }
+
+  return true;
+}
+
+/**
+ * Record a message we just sent from the CRM, so the thread updates without
+ * waiting for WAHA's echo webhook.
+ *
+ * Keyed on the WhatsApp message id WAHA returned, which is the same key the
+ * echo `message` event carries — so the webhook upserts onto this row rather
+ * than creating a second copy. When WAHA returned no id we fall back to a
+ * local key; the echo then lands as its own row, which is why the caller
+ * should pass the real id whenever it has one.
+ */
+export async function recordOutboundMessage(
+  workspaceUserId: string,
+  opts: { chatRowId: string; chatId: string; body: string; externalId: string },
+): Promise<void> {
+  const admin = tryCreateAdminClient();
+  if (!admin) return;
+  const now = new Date().toISOString();
+
+  await admin.from("whatsapp_messages").upsert(
+    {
+      workspace_user_id: workspaceUserId,
+      chat_row_id: opts.chatRowId,
+      external_id: opts.externalId,
+      chat_id: opts.chatId,
+      direction: "out",
+      body: opts.body,
+      message_type: "chat",
+      sent_at: now,
+    },
+    { onConflict: "workspace_user_id,external_id" },
+  );
+
+  await admin
+    .from("whatsapp_chats")
+    .update({ last_message_at: now, last_message_text: opts.body, updated_at: now })
+    .eq("id", opts.chatRowId);
+}
+
+/** Delivery/read receipt: 1 sent, 2 delivered, 3 read, 4 played. */
+export async function storeWhatsAppAck(
+  workspaceUserId: string,
+  payload: { id?: string; ack?: number },
+): Promise<void> {
+  const admin = tryCreateAdminClient();
+  if (!admin) return;
+  const externalId = payload.id?.trim();
+  if (!externalId || typeof payload.ack !== "number") return;
+
+  await admin
+    .from("whatsapp_messages")
+    .update({ ack: payload.ack })
+    .eq("workspace_user_id", workspaceUserId)
+    .eq("external_id", externalId);
+}

@@ -66,7 +66,7 @@ const SVG_BY_ID: Record<string, ReactElement> = {
     </svg>
   ),
   // WhatsApp — green chat bubble + white handset.
-  "whatsapp-green": (
+  "whatsapp-waha": (
     <svg viewBox="0 0 24 24" className="h-[64%] w-[64%]" aria-hidden="true">
       <path
         fill="#25D366"
