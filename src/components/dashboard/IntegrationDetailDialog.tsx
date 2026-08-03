@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import {
   connectIntegrationAction,
   disconnectIntegrationAction,
@@ -994,10 +993,16 @@ function FacebookFormPicker({ pageId }: { pageId: string }) {
                       : `${selected?.length ?? 0} טפסים נבחרו`}
                   </span>
                 )}
+                {/* Enabled even when nothing changed. It used to be gated on
+                    `dirty`, which meant that on first open — where the default
+                    is already "all forms" and there is nothing to change — the
+                    primary button sat greyed out and read as broken. The write
+                    is an idempotent update, so a redundant save costs nothing
+                    and confirming the current selection is a legitimate action. */}
                 <button
                   type="button"
                   onClick={() => void save()}
-                  disabled={saving || !dirty}
+                  disabled={saving}
                   className="rounded-lg bg-[var(--color-fg)] px-3 py-1 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   {saving ? "שומר..." : "שמור בחירה"}
