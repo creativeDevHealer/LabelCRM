@@ -13,24 +13,27 @@ export const COMPANY = {
   /** Product/brand name as shown to users. */
   brand: "Label",
 
-  /** TODO: registered legal entity, e.g. "לייבל טכנולוגיות בע\"מ". */
-  legalName: "Label",
+  /**
+   * Registered legal entity (client-provided 2026-08-03).
+   * TODO: ask for the Hebrew registered name — these documents are Hebrew, and
+   * an Israeli company's registration is filed in Hebrew. The English name is
+   * correct but reads oddly mid-sentence in a Hebrew legal notice.
+   */
+  legalName: "Blaze Holdings and Technological Development Ltd.",
 
-  /** TODO: ח.פ / עוסק מורשה number. */
-  registrationNumber: "—",
+  /** ח.פ (client-provided 2026-08-03). */
+  registrationNumber: "517379939",
 
-  /** TODO: registered business address. */
+  /** TODO: still outstanding. Required on the accessibility statement. */
   address: "—",
 
-  /** General contact + the address privacy requests should go to. */
-  contactEmail: "support@uselabel.io",
+  /** General contact + where privacy requests go (client-provided). */
+  contactEmail: "uselabel.io@gmail.com",
 
   /**
    * Israeli law requires a named accessibility coordinator (רכז נגישות).
-   * This is the address registered on the Negishot widget account
-   * (`officer_email` in its config), so it is the one real value we have.
-   * TODO: confirm with the client — a @uselabel.io address would read better
-   * than a gmail one on a statutory accessibility statement.
+   * Client-confirmed 2026-08-03, and matches the address registered on the
+   * Negishot widget account (`officer_email` in its config).
    */
   accessibilityEmail: "uselabel.io@gmail.com",
 
