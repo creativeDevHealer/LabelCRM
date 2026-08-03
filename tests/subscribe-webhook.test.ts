@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 vi.mock("@/lib/supabase/admin", () => ({ tryCreateAdminClient: () => null }));
 
 import {
+  notifySignupCompleted,
   notifyTrialStarted,
   notifySubscriptionPaid,
   notifySubscriptionStopped,
@@ -46,6 +47,32 @@ describe("marketing subscribe webhook", () => {
       via: "notify",
     });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sends signup_completed with attribution and null plan fields", async () => {
+    // Fires before the paywall, so there is no plan/amount yet — but the keys
+    // must still be present as nulls, or Make's field mapping breaks whenever
+    // a lead event arrives.
+    await notifySignupCompleted({
+      userId: "u1",
+      attribution: { utm_source: "fb", utm_campaign: "spring" },
+      occupation: "realtor",
+      clientVolume: "1-10",
+      mainGoal: "grow",
+      leadSources: ["facebook", "referral"],
+    });
+    const body = sentBody(fetchMock);
+    expect(body.event).toBe("signup_completed");
+    expect(body.user_id).toBe("u1");
+    expect(body.utm_source).toBe("fb");
+    expect(body.utm_campaign).toBe("spring");
+    expect(body.occupation).toBe("realtor");
+    expect(body.lead_sources).toEqual(["facebook", "referral"]);
+    expect(body.plan_type).toBe("lead");
+    // Present-but-null, not missing.
+    expect(body).toHaveProperty("plan", null);
+    expect(body).toHaveProperty("amount", null);
+    expect(body).toHaveProperty("currency", null);
   });
 
   it("sends trial_started with the trial end date", async () => {

@@ -1,8 +1,11 @@
 /**
- * Marketing webhook — subscription lifecycle notifications to the client's
- * Make.com scenario. Three events, all POSTed to the same URL; the scenario
- * routes on the `event` field:
+ * Marketing webhook — signup + subscription lifecycle notifications to the
+ * client's Make.com scenario. Four events, all POSTed to the same URL; the
+ * scenario routes on the `event` field:
  *
+ *   signup_completed     — registered and finished onboarding, BEFORE the
+ *                          paywall. No plan or amount yet; carries the UTM
+ *                          attribution of the campaign they arrived from
  *   trial_started        — checkout completed in trial mode (no money taken yet)
  *   subscription_paid    — money actually captured. `payment_type` says which
  *                          kind: "initial" (paid upfront at checkout),
@@ -22,6 +25,7 @@ import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import type { Attribution } from "@/lib/tracking/meta/attribution";
 
 export type MarketingEvent =
+  | "signup_completed"
   | "trial_started"
   | "subscription_paid"
   | "subscription_stopped";
@@ -34,9 +38,14 @@ export type StopReason = "canceled_by_user" | "payment_failed";
 
 type PlanFields = {
   userId: string;
-  plan: string;
-  cadence: string;
-  amount: number;
+  /**
+   * Optional because signup_completed fires BEFORE the paywall — there is no
+   * plan chosen and no amount yet. They are still emitted as null so the Make
+   * scenario's field mapping stays identical across all four events.
+   */
+  plan?: string;
+  cadence?: string;
+  amount?: number;
   currency?: string;
   /**
    * Marketing attribution captured in the browser at checkout and persisted on
@@ -112,10 +121,10 @@ async function post(
         full_name: fullName,
         company,
         phone,
-        plan: base.plan,
-        cadence: base.cadence,
-        amount: base.amount,
-        currency: base.currency ?? "ILS",
+        plan: base.plan ?? null,
+        cadence: base.cadence ?? null,
+        amount: base.amount ?? null,
+        currency: base.currency ?? (base.amount == null ? null : "ILS"),
         source: "labelcrm",
         occurred_at: new Date().toISOString(),
         ...attributionFields(base.attribution),
@@ -130,6 +139,36 @@ async function post(
       err instanceof Error ? err.message : err,
     );
   }
+}
+
+/**
+ * Event 0 — the user registered and finished onboarding, BEFORE the paywall.
+ *
+ * This is the lead-stage signal: they exist, we know who they are and where
+ * they came from, but they have not chosen a plan or paid. It is the event
+ * where attribution matters most — a visitor who never reaches checkout leaves
+ * no other trace of which campaign produced them.
+ *
+ * Fires once, on the transition into "onboarded". See the caller in
+ * app/onboarding/migration/actions.ts.
+ */
+export async function notifySignupCompleted(e: {
+  userId: string;
+  attribution?: Attribution | null;
+  /** Onboarding answers, so the scenario can segment new signups. */
+  occupation?: string | null;
+  clientVolume?: string | null;
+  mainGoal?: string | null;
+  leadSources?: string[] | null;
+}): Promise<void> {
+  await post("signup_completed", { userId: e.userId, attribution: e.attribution }, {
+    occupation: e.occupation ?? null,
+    client_volume: e.clientVolume ?? null,
+    main_goal: e.mainGoal ?? null,
+    lead_sources: e.leadSources ?? null,
+    // No plan/payment yet — stated explicitly rather than left to inference.
+    plan_type: "lead",
+  });
 }
 
 /** Event 1 — checkout completed in trial mode. No charge yet. */

@@ -4,6 +4,8 @@ import { createClient } from "@/lib/supabase/server";
 import { updateCurrentProfile } from "@/lib/db/profile";
 import { createContacts, type ContactInput } from "@/lib/db/contacts";
 import { upsertSystemSettings } from "@/lib/db/settings";
+import { notifySignupCompleted } from "@/lib/marketing/subscribe-webhook";
+import { attributionFromCookies } from "@/lib/tracking/landing-attribution-server";
 
 export type OnboardingPayload = {
   fullName: string;
@@ -55,6 +57,23 @@ export async function completeOnboarding(
     return { error: "יש לבחור לפחות מקור אחד של לידים" };
   }
 
+  // Capture who this is and whether they were ALREADY onboarded, before the
+  // write below flips the flag. The marketing hook fires only on the
+  // false → true transition, so re-submitting this step cannot send a second
+  // signup event.
+  const authClient = await createClient();
+  const { data: authData } = await authClient.auth.getUser();
+  const userId = authData.user?.id ?? null;
+  let alreadyOnboarded = false;
+  if (userId) {
+    const { data: priorProfile } = await authClient
+      .from("profiles")
+      .select("onboarding_completed")
+      .eq("id", userId)
+      .maybeSingle<{ onboarding_completed: boolean | null }>();
+    alreadyOnboarded = priorProfile?.onboarding_completed === true;
+  }
+
   // 1) Source of truth: profiles table — single write for all onboarding data.
   const { error: profileErr } = await updateCurrentProfile({
     full_name: fullName,
@@ -98,6 +117,26 @@ export async function completeOnboarding(
   // cookies are written via the server client's setAll callback.
   const { error: refreshErr } = await supabase.auth.refreshSession();
   if (refreshErr) return { error: refreshErr.message };
+
+  // 2b) Marketing hook — the lead-stage event, fired here because this is the
+  //     moment the user is fully registered but has NOT yet seen the paywall.
+  //     Attribution comes from the landing cookies rather than a checkout
+  //     session, which does not exist yet; that is the only way a visitor who
+  //     never reaches checkout can still be attributed to a campaign.
+  //
+  //     Guarded on `alreadyOnboarded` so a re-submit cannot double-fire, and
+  //     best-effort like every other marketing hook — onboarding is already
+  //     committed above and must not fail on a webhook.
+  if (userId && !alreadyOnboarded) {
+    await notifySignupCompleted({
+      userId,
+      attribution: await attributionFromCookies(),
+      occupation: occupation === "other" ? occupationOther : occupation,
+      clientVolume,
+      mainGoal,
+      leadSources,
+    });
+  }
 
   // 3) Optional: bulk-import the contacts parsed from the migration
   //    spreadsheet. Best-effort — a failed import must NOT block the
