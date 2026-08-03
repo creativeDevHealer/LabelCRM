@@ -548,6 +548,11 @@ function FacebookPagesSection() {
   const refresh = React.useCallback(async () => {
     setLoading(true);
     const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    // Re-ask Facebook which pages we may access BEFORE reading status.
+    // Reading status alone only replays the cached `facebook_pages` rows, so
+    // pages the user just granted (or revoked) on Facebook's side would never
+    // appear here — which is exactly what "רענן רשימה" is expected to fix.
+    await mod.syncFacebookPagesAction().catch(() => undefined);
     const [s, w] = await Promise.all([
       mod.getFacebookStatusAction(),
       mod.getFacebookWebhookStatusAction().catch(() => null),

@@ -6,6 +6,7 @@ import {
   getFacebookConfig,
   getLeadgenWebhookStatus,
   listPageLeadForms,
+  listUserPages,
   refreshFacebookTokenIfNeeded,
   registerLeadgenWebhook,
   subscribePageToLeadgen,
@@ -14,6 +15,7 @@ import {
 } from "@/lib/facebook/client";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 import { createClient } from "@/lib/supabase/server";
+import { getCurrentTeamId } from "@/lib/db/teams";
 
 /** The public URL Meta must POST leadgen notifications to. Derived from
  *  NEXT_PUBLIC_SITE_URL so it matches the OAuth redirect origin. */
@@ -29,6 +31,92 @@ export type FacebookPageStatus = {
   isSubscribed: boolean;
   lastError: string | null;
 };
+
+/**
+ * Re-ask Facebook which pages we may access, and make `facebook_pages` match.
+ *
+ * Needed because the page list is otherwise only fetched at OAuth callback and
+ * during a token refresh (which fires just before a ~60-day token lapses). A
+ * user who changes the granted pages on Facebook's side — via the login dialog
+ * or facebook.com/settings/business_integrations — would otherwise keep seeing
+ * the old list here indefinitely.
+ *
+ * Also prunes: pages no longer granted are deleted rather than left behind.
+ * A stale row is worse than a missing one — it shows a page as connected, and
+ * possibly subscribed, when we can no longer read its leads at all.
+ */
+export async function syncFacebookPagesAction(): Promise<{
+  ok?: true;
+  added?: number;
+  removed?: number;
+  total?: number;
+  error?: string;
+}> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+
+  const cfg = await getFacebookConfig();
+  if (!cfg) return { error: "חשבון פייסבוק אינו מחובר" };
+
+  let pages: Awaited<ReturnType<typeof listUserPages>>;
+  try {
+    pages = await listUserPages(cfg.user_access_token);
+  } catch (err) {
+    return {
+      error: `שליפת העמודים נכשלה: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "לא מחובר." };
+
+  const { data: existing } = await supabase
+    .from("facebook_pages")
+    .select("page_id, is_subscribed")
+    .eq("workspace_user_id", userId);
+
+  const previous = new Map(
+    (existing ?? []).map((r) => [r.page_id as string, r.is_subscribed as boolean]),
+  );
+  const grantedIds = new Set(pages.map((p) => p.id));
+
+  if (pages.length > 0) {
+    const teamId = await getCurrentTeamId();
+    const { error } = await supabase.from("facebook_pages").upsert(
+      pages.map((p) => ({
+        workspace_user_id: userId,
+        team_id: teamId,
+        page_id: p.id,
+        page_name: p.name,
+        page_access_token: p.access_token,
+        // Preserve an existing toggle; default new pages to off so nothing
+        // starts forwarding leads without the user asking for it.
+        is_subscribed: previous.get(p.id) ?? false,
+      })),
+      { onConflict: "workspace_user_id,page_id" },
+    );
+    if (error) return { error: error.message };
+  }
+
+  const revoked = [...previous.keys()].filter((id) => !grantedIds.has(id));
+  if (revoked.length > 0) {
+    await supabase
+      .from("facebook_pages")
+      .delete()
+      .eq("workspace_user_id", userId)
+      .in("page_id", revoked);
+  }
+
+  revalidatePath("/dashboard/integrations");
+  return {
+    ok: true,
+    added: pages.filter((p) => !previous.has(p.id)).length,
+    removed: revoked.length,
+    total: pages.length,
+  };
+}
 
 /** UI helper — returns the connection status + connected account name +
  *  the list of pages the user has authorized (with their subscribe state).
