@@ -47,6 +47,8 @@ const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
  *   pages_read_engagement → read page details behind the page token
  *   leads_retrieval       → GET /{leadgen-id} (fetch the submitted lead)
  *   pages_manage_ads      → GET /{page}/leadgen_forms (list a page's forms)
+ *   business_management   → so GET /me/accounts includes Pages owned by a
+ *                           Business Portfolio (omitted without it since v18)
  *
  * `email` was requested but never used — getFacebookUserProfile only reads
  * `id,name` — so it is not asked for. `public_profile` is granted implicitly
@@ -62,6 +64,12 @@ const SCOPES = [
   // manage the object", even though leads_retrieval is granted. Meta treats
   // the forms themselves as ad objects.
   "pages_manage_ads",
+  // Required since Graph v18: GET /me/accounts silently OMITS any Page owned
+  // by a Business Portfolio unless this is granted. Without it an agency sees
+  // only their personal ("Other assets") Pages — every Page inside a portfolio
+  // is filtered out with no error, which reads as "the connect flow lost my
+  // pages". Not optional for business customers.
+  "business_management",
 ];
 
 /* -------------------- OAuth helpers -------------------- */
