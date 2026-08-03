@@ -68,6 +68,9 @@ Three rows back = good.
 
 ## 3. Stand up the WAHA server
 
+> Full walkthrough — server hardening, Docker, Caddy, firewall, backups —
+> in **docs/waha-vps-setup.md**. Summary below.
+
 On the VPS:
 
 ```bash

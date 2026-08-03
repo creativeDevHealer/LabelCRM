@@ -210,6 +210,176 @@ export default function PrivacyPage() {
         </p>
       </div>
 
+      {/*
+        English mirror of §5, verbatim in Google's own vocabulary.
+        The 2026-08-02 verification rejection flagged "your privacy policy does
+        not state what/how/with whom..." even though the Hebrew section above
+        says all of it — the reviewer reads English. Each heading below matches
+        one checklist item, so a reviewer can tick them off without translating.
+        Do not delete or reword loosely; it is doing compliance work.
+      */}
+      <section lang="en" dir="ltr" className="legal-en">
+        <h2>5a. Google User Data (English)</h2>
+        <p>
+          This section restates the above in English for clarity, and applies
+          specifically to data obtained through Google APIs.
+        </p>
+
+        <h3>What Google user data Label accesses</h3>
+        <p>
+          Label accesses the following, and only after you explicitly connect
+          your Google account from Settings → Integrations:
+        </p>
+        <ul>
+          <li>
+            <strong>Google Calendar events</strong> — event titles, times,
+            descriptions and attendees on the calendars you choose to sync
+            (<code>calendar.events</code>).
+          </li>
+          <li>
+            <strong>Your calendar list</strong> — the names and colours of your
+            calendars, so you can choose which to sync
+            (<code>calendar.calendarlist</code>).
+          </li>
+          <li>
+            <strong>Google Tasks</strong> — task lists and tasks, including
+            title, notes, due date and completion state (<code>tasks</code>).
+          </li>
+          <li>
+            <strong>Gmail — sending only</strong> (<code>gmail.send</code>).
+            Label <strong>cannot read, search, modify or delete</strong> any
+            message in your mailbox. It can only send messages that you compose
+            and send yourself.
+          </li>
+          <li>
+            <strong>Your email address</strong> (<code>openid</code>,{" "}
+            <code>email</code>) — to show which Google account is connected.
+          </li>
+        </ul>
+
+        <h3>How Label uses Google user data</h3>
+        <p>
+          Google user data is used <strong>solely to provide and improve the
+          user-facing features you connected it for</strong>:
+        </p>
+        <ul>
+          <li>
+            Two-way calendar sync — a meeting booked against a client in Label
+            appears in your Google Calendar, and vice versa.
+          </li>
+          <li>
+            Two-way task sync between Label tasks and Google Tasks.
+          </li>
+          <li>
+            Sending email you compose in Label from your own Gmail address, so
+            your client sees a familiar sender.
+          </li>
+          <li>Displaying which Google account is currently connected.</li>
+        </ul>
+        <p>
+          <strong>
+            Label does not use Google user data for advertising, marketing,
+            profiling, credit assessment, lending, or any purpose other than
+            providing and improving these features. Label does not use Google
+            user data to develop, train or improve artificial-intelligence or
+            machine-learning models. Label does not sell Google user data.
+          </strong>
+        </p>
+        <p>
+          Where this policy describes advertising, measurement or
+          AI-assistant processing elsewhere, those activities{" "}
+          <strong>never involve Google user data</strong>. They apply only to
+          data you enter directly into Label or that is collected on our
+          website.
+        </p>
+
+        <h3>Who Label shares Google user data with</h3>
+        <p>
+          <strong>Label does not share, transfer or disclose Google user data
+          to any third party</strong>, except in these narrow cases:
+        </p>
+        <ul>
+          <li>
+            <strong>Our hosting and database provider</strong>, acting solely as
+            our processor to store the data so the features above can operate.
+            It does not use the data for any purpose of its own.
+          </li>
+          <li>
+            <strong>When required by law</strong> — a binding legal request,
+            court order, or to protect against fraud, abuse or a security
+            threat.
+          </li>
+          <li>
+            <strong>With your explicit direction</strong> — for example, when
+            you press Send and Label transmits your message through Gmail.
+          </li>
+        </ul>
+        <p>
+          Google user data is <strong>never</strong> transferred to advertising
+          networks, data brokers, analytics providers, or AI model providers.
+        </p>
+
+        <h3>How Label protects Google user data</h3>
+        <ul>
+          <li>
+            <strong>Encryption in transit</strong> — all traffic uses HTTPS/TLS.
+          </li>
+          <li>
+            <strong>Encryption at rest</strong> — stored data, including OAuth
+            tokens, is encrypted on disk by our database provider.
+          </li>
+          <li>
+            <strong>Tenant isolation</strong> — every record is scoped to your
+            workspace and enforced at the database level with row-level security,
+            so one customer cannot read another&apos;s data.
+          </li>
+          <li>
+            <strong>Least-privilege access</strong> — OAuth tokens are held
+            server-side only and are never exposed to the browser. Access is
+            limited to the systems that operate the integration.
+          </li>
+          <li>
+            <strong>Role-based access control</strong> within a workspace, so
+            team members only see what their role permits.
+          </li>
+          <li>
+            <strong>Minimum scopes</strong> — Label requests only the scopes
+            listed above, and no broader Gmail or Calendar scopes.
+          </li>
+        </ul>
+
+        <h3>Retention and deletion</h3>
+        <p>
+          Google user data is retained only while your Google account remains
+          connected. Disconnecting the integration in Settings → Integrations
+          deletes the stored OAuth tokens and the synced Google data. You may
+          also revoke Label&apos;s access at any time at{" "}
+          <a
+            href="https://myaccount.google.com/permissions"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            myaccount.google.com/permissions
+          </a>
+          . Deleting your Label account removes this data entirely, subject only
+          to retention we are legally required to observe.
+        </p>
+
+        <h3>Limited Use</h3>
+        <p>
+          Label&apos;s use and transfer to any other app of information received
+          from Google APIs will adhere to the{" "}
+          <a
+            href="https://developers.google.com/terms/api-services-user-data-policy"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Google API Services User Data Policy
+          </a>
+          , including the Limited Use requirements.
+        </p>
+      </section>
+
       <h2>6. עוגיות (Cookies)</h2>
       <p>
         אנו עושים שימוש בעוגיות ובטכנולוגיות דומות לצורך:

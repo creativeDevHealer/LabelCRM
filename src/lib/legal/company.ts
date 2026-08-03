@@ -50,8 +50,8 @@ export const COMPANY = {
   lastUpdated: {
     accessibility: "29 ביולי 2026",
     terms: "29 ביולי 2026",
-    /** Google API Services / Limited Use section added. */
-    privacy: "31 ביולי 2026",
+    /** Google API Services section; English mirror added for Google review. */
+    privacy: "3 באוגוסט 2026",
   },
 
   /** Courts with exclusive jurisdiction under the terms. */

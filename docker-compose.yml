@@ -17,8 +17,17 @@ services:
     container_name: labelcrm-waha
     restart: unless-stopped
     ports:
-      # Host 3001 because Next dev already owns 3000. Override with WAHA_PORT.
-      - "${WAHA_PORT:-3001}:3000"
+      # Bound to LOOPBACK by default, deliberately.
+      #
+      # Docker publishes ports by writing iptables rules that are evaluated
+      # BEFORE ufw's, so a plain "3000:3000" is reachable from the internet even
+      # with `ufw deny 3000`. Binding to 127.0.0.1 is what actually closes it —
+      # the reverse proxy (Caddy/nginx) still reaches it over loopback, and
+      # local dev is unaffected because Next runs on the host too.
+      #
+      # Only set WAHA_BIND=0.0.0.0 if you genuinely need direct external access
+      # and have a real firewall in front (cloud security group, not ufw).
+      - "${WAHA_BIND:-127.0.0.1}:${WAHA_PORT:-3001}:3000"
     environment:
       # The app sends this same value as the X-Api-Key header. For production
       # you can store the hashed form instead — set WAHA_API_KEY to
