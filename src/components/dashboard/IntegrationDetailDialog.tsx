@@ -767,9 +767,16 @@ function FacebookPagesSection() {
               className="rounded-xl bg-white p-3 ring-1 ring-[var(--color-border-soft)]"
             >
               <div className="flex items-center justify-between gap-3">
+                {/* dir="ltr" is deliberate. The knob is positioned with
+                    translate-x, which is PHYSICAL (always rightwards), but the
+                    flex container inherits the page's RTL direction and lays
+                    the knob out from the right edge — so the translate pushed
+                    it clean outside the track. Pinning the control to LTR makes
+                    the two agree, and a switch reads the same either way. */}
                 <button
                   type="button"
                   role="switch"
+                  dir="ltr"
                   aria-checked={p.isSubscribed}
                   disabled={busy === p.pageId}
                   onClick={() => void toggle(p.pageId, !p.isSubscribed)}
@@ -784,7 +791,7 @@ function FacebookPagesSection() {
                     aria-hidden="true"
                     className={[
                       "inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform",
-                      p.isSubscribed ? "translate-x-0.5" : "translate-x-[22px]",
+                      p.isSubscribed ? "translate-x-[22px]" : "translate-x-0.5",
                     ].join(" ")}
                   />
                 </button>

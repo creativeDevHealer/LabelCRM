@@ -46,6 +46,7 @@ const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
  *   pages_manage_metadata → POST /{page}/subscribed_apps (leadgen webhook sub)
  *   pages_read_engagement → read page details behind the page token
  *   leads_retrieval       → GET /{leadgen-id} (fetch the submitted lead)
+ *   pages_manage_ads      → GET /{page}/leadgen_forms (list a page's forms)
  *
  * `email` was requested but never used — getFacebookUserProfile only reads
  * `id,name` — so it is not asked for. `public_profile` is granted implicitly
@@ -56,6 +57,11 @@ const SCOPES = [
   "pages_manage_metadata",
   "pages_read_engagement",
   "leads_retrieval",
+  // Required by GET /{page-id}/leadgen_forms — without it listing a page's
+  // lead forms fails with "(#200) Requires pages_manage_ads permission to
+  // manage the object", even though leads_retrieval is granted. Meta treats
+  // the forms themselves as ad objects.
+  "pages_manage_ads",
 ];
 
 /* -------------------- OAuth helpers -------------------- */
