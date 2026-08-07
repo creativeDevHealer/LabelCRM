@@ -58,12 +58,19 @@ export async function storeWhatsAppMessage(
 
   // Group chats are out of scope for now — the CRM maps conversations to
   // contacts, and a group has no single counterparty.
-  if (chatId.endsWith("@g.us")) return false;
+  if (chatId.endsWith("@g.us")) {
+    console.info("[waha] ignoring group message", { chatId, externalId });
+    return false;
+  }
 
   const sentAt = toIso(payload.timestamp);
   const body = payload.body ?? null;
   const phone = phoneFromChatId(chatId);
 
+  // Identity only. The conversation preview is written separately below,
+  // because this upsert runs before the message-level dedupe and would
+  // otherwise let a redelivered or late-arriving OLD message overwrite the
+  // thread's last-message text with stale content.
   const { data: chat, error: chatErr } = await admin
     .from("whatsapp_chats")
     .upsert(
@@ -72,8 +79,6 @@ export async function storeWhatsAppMessage(
         chat_id: chatId,
         ...(phone ? { phone } : {}),
         ...(payload.notifyName ? { display_name: payload.notifyName } : {}),
-        last_message_at: sentAt,
-        last_message_text: body,
         updated_at: new Date().toISOString(),
       },
       { onConflict: "workspace_user_id,chat_id" },
@@ -84,6 +89,22 @@ export async function storeWhatsAppMessage(
   if (chatErr || !chat) {
     console.error("[waha] chat upsert failed", chatErr?.message);
     return false;
+  }
+
+  // Advance the preview only when this message is genuinely newer. Expressed
+  // as a filter on the UPDATE rather than a read-then-write so two concurrent
+  // deliveries can't race and land the older one last.
+  const { error: previewErr } = await admin
+    .from("whatsapp_chats")
+    .update({
+      last_message_at: sentAt,
+      last_message_text: body,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", chat.id)
+    .or(`last_message_at.is.null,last_message_at.lt.${sentAt}`);
+  if (previewErr) {
+    console.error("[waha] chat preview update failed", previewErr.message);
   }
 
   // ignoreDuplicates so a redelivery is a no-op that returns no rows — that

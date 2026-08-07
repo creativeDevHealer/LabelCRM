@@ -173,3 +173,63 @@ describe("inbound message normalisation", () => {
     expect(toIso(1767225600000)).toBe("2026-01-01T00:00:00.000Z");
   });
 });
+
+describe("webhook authentication fails closed", () => {
+  const body = JSON.stringify({
+    event: "message",
+    session: "w-3f0c1a92-5d6e-4c11-9a77-1b2c3d4e5f60",
+    payload: {},
+  });
+
+  const post = async (headers: Record<string, string> = {}) => {
+    const { POST } = await import("@/app/api/webhooks/waha/route");
+    return POST(
+      new Request("https://x.io/api/webhooks/waha", {
+        method: "POST",
+        body,
+        headers,
+      }),
+    );
+  };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("rejects every event in production when no secret is configured", async () => {
+    // The endpoint is public. A dropped env var must not silently turn off
+    // authentication and let anyone write into any workspace.
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("WAHA_WEBHOOK_SECRET", "");
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const res = await post();
+    expect(res.status).toBe(401);
+  });
+
+  it("still allows unsigned events outside production, so local dev works", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("WAHA_WEBHOOK_SECRET", "");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await post();
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a wrong signature when a secret IS configured", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("WAHA_WEBHOOK_SECRET", "s3cret");
+    const res = await post({ "x-webhook-hmac": "deadbeef" });
+    expect(res.status).toBe(401);
+  });
+
+  it("accepts a correctly signed event", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("WAHA_WEBHOOK_SECRET", "s3cret");
+    const sig = crypto
+      .createHmac("sha512", "s3cret")
+      .update(body, "utf8")
+      .digest("hex");
+    const res = await post({ "x-webhook-hmac": sig });
+    expect(res.status).toBe(200);
+  });
+});

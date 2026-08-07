@@ -29,10 +29,30 @@ import { reportError } from "@/lib/observability/report";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-/** Timing-safe HMAC check. Absent secret = verification disabled (dev only). */
+/**
+ * Timing-safe HMAC check.
+ *
+ * With no secret configured this endpoint accepts anything — which is fine on
+ * a laptop and catastrophic in production: it is public, and forged events can
+ * inject conversations into any workspace or flip an integration to
+ * "connected" for a number nobody is holding. A dropped or renamed env var
+ * must therefore fail CLOSED, not silently disable authentication.
+ */
 function verifySignature(rawBody: string, header: string | null): boolean {
   const secret = process.env.WAHA_WEBHOOK_SECRET?.trim();
-  if (!secret) return true;
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      console.error(
+        "[waha-webhook] WAHA_WEBHOOK_SECRET is not set — rejecting all events." +
+          " Set it to the value configured on the WAHA session.",
+      );
+      return false;
+    }
+    console.warn(
+      "[waha-webhook] no WAHA_WEBHOOK_SECRET — signature check skipped (dev only).",
+    );
+    return true;
+  }
   if (!header) return false;
   const expected = crypto
     .createHmac("sha512", secret)
@@ -47,11 +67,19 @@ function verifySignature(rawBody: string, header: string | null): boolean {
 
 type Envelope = {
   id?: string;
+  /** WAHA emits this in seconds or milliseconds depending on the event. */
+  timestamp?: number;
   event?: string;
   session?: string;
   payload?: Record<string, unknown>;
   me?: { id?: string; pushName?: string } | null;
 };
+
+/** Normalise WAHA's seconds-or-millis timestamps to millis. */
+function toMillis(ts: number | undefined): number | null {
+  if (typeof ts !== "number" || !Number.isFinite(ts)) return null;
+  return ts < 1e12 ? ts * 1000 : ts;
+}
 
 /** WORKING is the only state in which the number can actually send. */
 function integrationStateFor(status: WahaSessionStatus): "connected" | "waiting" | "error" {
@@ -87,7 +115,12 @@ export async function POST(request: Request) {
     switch (body.event) {
       case "session.status": {
         const status = (body.payload?.status as WahaSessionStatus) ?? "STOPPED";
-        await applySessionStatus(workspaceId, status, body.me ?? null);
+        await applySessionStatus(
+          workspaceId,
+          status,
+          body.me ?? null,
+          toMillis(body.timestamp),
+        );
         break;
       }
       case "message": {
@@ -122,6 +155,7 @@ async function applySessionStatus(
   workspaceId: string,
   status: WahaSessionStatus,
   me: Envelope["me"],
+  eventAtMs: number | null,
 ): Promise<void> {
   const admin = tryCreateAdminClient();
   if (!admin) return;
@@ -137,6 +171,16 @@ async function applySessionStatus(
   // don't resurrect it from a late event.
   if (!row) return;
 
+  // Unlike message events, status writes are not idempotent: applying them out
+  // of order (a retry, a redelivery, or a replayed capture) can take a live
+  // session back to STOPPED. Ignore anything older than what we already
+  // applied. Events with no usable timestamp still apply — dropping them would
+  // be worse than a rare out-of-order write.
+  const prevAt = Number((row.config ?? {}).last_status_at ?? 0);
+  if (eventAtMs != null && prevAt > 0 && eventAtMs < prevAt) {
+    return;
+  }
+
   const phone = typeof me?.id === "string" ? me.id.split("@")[0] : undefined;
   await admin
     .from("user_integrations")
@@ -147,6 +191,7 @@ async function applySessionStatus(
         ...(phone ? { phone } : {}),
         ...(me?.pushName ? { pushName: me.pushName } : {}),
         last_status: status,
+        ...(eventAtMs != null ? { last_status_at: eventAtMs } : {}),
       },
     })
     .eq("workspace_user_id", workspaceId)

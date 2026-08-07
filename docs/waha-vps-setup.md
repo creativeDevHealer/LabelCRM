@@ -100,12 +100,21 @@ cd /opt/labelcrm
 
 Copy `docker-compose.yml` from this repo (scp, or paste it). Then:
 
+Generate a fresh key — never reuse one that has appeared in a file, a chat, or
+this repo's history:
+
 ```bash
-cat > .env <<'EOF'
+openssl rand -hex 24
+```
+
+```bash
+export WAHA_API_KEY=<the value you just generated>
+
+cat > .env <<EOF
 # Container listens on 3000 internally; published to loopback only.
 WAHA_PORT=3000
 WAHA_BIND=127.0.0.1
-WAHA_API_KEY=2717a06fb4df6366ed5d2cdcec650d94fa97cf93bce00f2e
+WAHA_API_KEY=$WAHA_API_KEY
 WAHA_DASHBOARD_ENABLED=false
 EOF
 chmod 600 .env
@@ -118,7 +127,7 @@ Wait for it to report ready, then confirm **on the box**:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" \
-  -H "X-Api-Key: 2717a06fb4df6366ed5d2cdcec650d94fa97cf93bce00f2e" \
+  -H "X-Api-Key: $WAHA_API_KEY" \
   http://127.0.0.1:3000/api/sessions
 ```
 
@@ -182,7 +191,7 @@ Caddy obtains and renews the certificate automatically. From **your laptop**:
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}\n" \
-  -H "X-Api-Key: 2717a06fb4df6366ed5d2cdcec650d94fa97cf93bce00f2e" \
+  -H "X-Api-Key: $WAHA_API_KEY" \
   https://waha.uselabel.io/api/sessions
 ```
 
