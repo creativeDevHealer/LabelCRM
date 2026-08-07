@@ -6,6 +6,8 @@ import { createContacts, type ContactInput } from "@/lib/db/contacts";
 import { upsertSystemSettings } from "@/lib/db/settings";
 import { notifySignupCompleted } from "@/lib/marketing/subscribe-webhook";
 import { attributionFromCookies } from "@/lib/tracking/landing-attribution-server";
+import { headers } from "next/headers";
+import { requestSignals } from "@/lib/tracking/meta/capi";
 
 export type OnboardingPayload = {
   fullName: string;
@@ -128,9 +130,12 @@ export async function completeOnboarding(
   //     best-effort like every other marketing hook — onboarding is already
   //     committed above and must not fail on a webhook.
   if (userId && !alreadyOnboarded) {
+    const signals = requestSignals(await headers());
     await notifySignupCompleted({
       userId,
       attribution: await attributionFromCookies(),
+      clientIpAddress: signals.clientIpAddress,
+      clientUserAgent: signals.clientUserAgent,
       occupation: occupation === "other" ? occupationOther : occupation,
       clientVolume,
       mainGoal,

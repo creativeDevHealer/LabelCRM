@@ -54,6 +54,10 @@ function authorized(req: Request): boolean {
 }
 
 type SubRow = {
+  /** Subscriptions are keyed by team — this is what identifies the row. */
+  team_id: string;
+  /** Whose card is on file. Still the right id for dunning email, Meta
+   *  events and marketing hooks, which are about a person, not a team. */
   user_id: string;
   plan_id: string;
   cadence: string;
@@ -66,8 +70,10 @@ type SubRow = {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Admin = any;
 
+// `user_id` is aliased from purchased_by_user_id so the person-scoped call
+// sites below read naturally; `team_id` is what every write filters on.
 const SELECT =
-  "user_id, plan_id, cadence, payplus_token, payplus_customer_uid, charge_retry_count, sync_payload";
+  "team_id, user_id:purchased_by_user_id, plan_id, cadence, payplus_token, payplus_customer_uid, charge_retry_count, sync_payload";
 
 /** Best-effort dunning email to the customer whose renewal was declined. */
 async function sendDunningEmail(
@@ -134,7 +140,7 @@ async function chargeRow(
         sync_source: "renewal",
         sync_payload: { ...syncPayload, charge_error: "missing_token_or_customer_uid" },
       })
-      .eq("user_id", row.user_id);
+      .eq("team_id", row.team_id);
     // Unchargeable subscription — it stops here, so the marketing hook gets
     // the same "stopped" event a declined card would produce.
     await notifySubscriptionStopped({
@@ -189,7 +195,7 @@ async function chargeRow(
           charge_attempt: attempt,
         },
       })
-      .eq("user_id", row.user_id);
+      .eq("team_id", row.team_id);
 
     // Dunning email is best-effort and must not fail the cron.
     try {
@@ -245,13 +251,14 @@ async function chargeRow(
         last_transaction_uid: transactionUid,
       },
     })
-    .eq("user_id", row.user_id);
+    .eq("team_id", row.team_id);
 
   // Record an invoice (completed checkout session) for history.
   const { data: invRow } = await admin
     .from("payplus_checkout_sessions")
     .insert({
       user_id: row.user_id,
+      team_id: row.team_id,
       plan_id: plan,
       cadence,
       checkout_mode: "renewal",

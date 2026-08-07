@@ -17,7 +17,11 @@ import {
   type TeamRoleInput,
 } from "@/lib/db/team";
 import { createInvitationAction } from "@/app/dashboard/teams/actions";
-import { createInvitation, getCurrentTeam } from "@/lib/db/teams";
+import {
+  createInvitation,
+  getCurrentTeam,
+  listTeamMemberIdentities,
+} from "@/lib/db/teams";
 import {
   buildInvitationUrl,
   sendInvitationEmail,
@@ -36,8 +40,48 @@ export async function listActiveTeamMembersAction(): Promise<TeamMember[]> {
   const gate = await billingReadGateError();
   if (gate) return [];
   try {
-    const all = await listTeamMembers();
-    return all.filter((m) => m.status === "active");
+    const roster = (await listTeamMembers()).filter(
+      (m) => m.status === "active",
+    );
+
+    // Someone who accepted an invitation gets a `team_memberships` row but no
+    // `team_members` roster row — the two tables are independent and nothing
+    // syncs them. They could sign in and work in the team, yet never appear in
+    // the assignee picker, which is exactly the "I attached a member but can't
+    // give them a task" case. Merge them in, deduped by email.
+    const team = await getCurrentTeam();
+    if (!team) return roster;
+    const seen = new Set(
+      roster.map((m) => m.email.trim().toLowerCase()).filter(Boolean),
+    );
+    const identities = await listTeamMemberIdentities(team.id);
+    const extra: TeamMember[] = [];
+    for (const id of identities) {
+      const key = id.email.toLowerCase();
+      // No name and no email means nothing to label or store — skip rather
+      // than render an unusable blank row.
+      if (!id.fullName && !id.email) continue;
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      extra.push({
+        id: id.userId,
+        fullName: id.fullName,
+        email: id.email,
+        phone: "",
+        avatarUrl: id.avatarUrl,
+        roleId: null,
+        roleName: "",
+        status: "active",
+        lastLoginAt: null,
+        createdAt: "",
+        removedAt: null,
+        emailVerified: true,
+        verificationSentAt: null,
+        // They are in the team by definition — they accepted to get here.
+        invitationAccepted: true,
+      });
+    }
+    return [...roster, ...extra];
   } catch {
     return [];
   }

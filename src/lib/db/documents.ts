@@ -268,6 +268,35 @@ export async function updateDocument(
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
 
+  // A signed document is evidence. Once someone has put their signature to it,
+  // changing the title, the PDF, the recipients or the signature fields would
+  // silently rewrite what they agreed to — so nothing that forms part of the
+  // signed artefact may be edited afterwards.
+  //
+  // Signing itself does NOT come through here (see `submitSignature`, which
+  // goes via an rpc), so this cannot block a document from being signed.
+  // Clearing signatures to re-issue a document remains possible through the
+  // explicit `resetDocumentSignatures` path — a deliberate, named action
+  // rather than an incidental field edit.
+  const guard = await createClient();
+  const { data: current } = await guard
+    .from("documents")
+    .select("status")
+    .eq("id", id)
+    .maybeSingle<{ status: string }>();
+  if (current?.status === "חתום") {
+    // Internal annotations are not part of what was signed, so they stay
+    // editable — a signed document still needs to be filed and referenced.
+    const EDITABLE_AFTER_SIGNING = new Set(["notes", "linkedPipeline"]);
+    const attempted = Object.entries(patch)
+      .filter(([, v]) => v !== undefined)
+      .map(([k]) => k);
+    const blocked = attempted.filter((k) => !EDITABLE_AFTER_SIGNING.has(k));
+    if (blocked.length > 0) {
+      return { error: "לא ניתן לערוך מסמך חתום" };
+    }
+  }
+
   const row: Record<string, unknown> = {};
   if (patch.docNumber !== undefined) row.doc_number = patch.docNumber;
   if (patch.title !== undefined) row.title = patch.title;

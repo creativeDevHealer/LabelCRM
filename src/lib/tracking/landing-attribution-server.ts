@@ -45,6 +45,13 @@ export async function attributionFromCookies(): Promise<Attribution | null> {
       utm_campaign: get("utm_campaign"),
       utm_ad: get("utm_ad"),
       utm_adset: get("utm_adset"),
+      utm_term: get("utm_term"),
+      utm_content: get("utm_content"),
+      // Google Ads writes the keyword under either spelling depending on the
+      // template the campaign was set up with.
+      utm_keyword: get("utm_keyword") ?? get("keyword"),
+      utm_device: get("utm_device") ?? get("device"),
+      gclid: get("gclid"),
       fbclid: get("fbclid"),
       fbp,
       fbc,

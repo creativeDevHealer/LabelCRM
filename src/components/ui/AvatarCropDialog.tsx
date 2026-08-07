@@ -16,6 +16,12 @@ import { ButtonSpinner } from "@/components/ui/Spinner";
  * team-member dialog, etc.). The host component handles the actual
  * upload after `onCrop(blob)` fires — this dialog just produces the
  * cropped bytes.
+ *
+ * Output is always a single still frame: `drawImage` copies whatever the
+ * browser has decoded at that instant, so an animated source is flattened —
+ * and not even to the frame the user was looking at. Hosts therefore filter
+ * animated formats before opening this dialog (see lib/avatar-image.ts); if
+ * animated avatars are ever wanted, this canvas path is what has to change.
  * ========================================================================= */
 
 const VIEWPORT_PX = 280;

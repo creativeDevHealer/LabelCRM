@@ -840,6 +840,19 @@ export function DocumentsView({
     // Capture `before` so we can roll back if the server rejects the patch.
     const before = documents.find((d) => d.id === id);
     if (!before) return null;
+    // Refuse locally too. The server is the authority (see `updateDocument`),
+    // but without this the row would flash the new value optimistically before
+    // snapping back on rejection — which reads as a glitch rather than a rule.
+    if (before.status === "חתום") {
+      const EDITABLE_AFTER_SIGNING = new Set(["notes", "linkedPipeline"]);
+      const touches = Object.entries(patch)
+        .filter(([, v]) => v !== undefined)
+        .map(([k]) => k);
+      if (touches.some((k) => !EDITABLE_AFTER_SIGNING.has(k))) {
+        showToast("לא ניתן לערוך מסמך חתום");
+        return null;
+      }
+    }
     // Mirror the server's auto-clear of sent_at on draft transitions so
     // the optimistic state matches the row we'll get back. Without this,
     // toggling back to draft would briefly keep the stale "תאריך שליחה"
@@ -1766,6 +1779,7 @@ export function DocumentsView({
       {excelOpen && (
         <ExcelImportExportDialog
           items={filtered}
+          totalCount={documents.length}
           columns={visibleColumns.map((c) => ({
             key: c.key,
             label: c.label,
@@ -1782,6 +1796,11 @@ export function DocumentsView({
       {newDocOpen && (
         <NewDocumentDialog
           linkableContacts={linkableContacts}
+          opportunities={opportunities.map((o) => ({
+            id: o.id,
+            title: o.title,
+            contactId: o.contactId,
+          }))}
           initialRecipientId={newDocInitialRecipientId}
           onClose={() => {
             setNewDocOpen(false);

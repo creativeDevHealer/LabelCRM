@@ -91,6 +91,11 @@ export function utmsFromStoredLanding(): {
   utm_campaign?: string;
   utm_ad?: string;
   utm_adset?: string;
+  utm_term?: string;
+  utm_content?: string;
+  utm_keyword?: string;
+  utm_device?: string;
+  gclid?: string;
   landing_url?: string;
 } {
   for (const name of [LATEST_LANDING_COOKIE, INIT_LANDING_COOKIE]) {
@@ -109,6 +114,11 @@ export function utmsFromStoredLanding(): {
       utm_campaign: get("utm_campaign"),
       utm_ad: get("utm_ad"),
       utm_adset: get("utm_adset"),
+      utm_term: get("utm_term"),
+      utm_content: get("utm_content"),
+      utm_keyword: get("utm_keyword") ?? get("keyword"),
+      utm_device: get("utm_device") ?? get("device"),
+      gclid: get("gclid"),
       landing_url: stored,
     };
     if (utms.utm_source || utms.utm_medium || utms.utm_campaign) return utms;

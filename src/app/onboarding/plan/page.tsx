@@ -10,6 +10,11 @@ import {
   type HostedFieldsCheckoutResult,
 } from "@/app/dashboard/settings/hosted-fields-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
+import {
+  skipEligibilityAction,
+  skipPaymentAction,
+  type SkipEligibility,
+} from "./actions";
 import { captureAttribution, trackMeta } from "@/lib/tracking/meta/client";
 import {
   ContentType,
@@ -33,9 +38,41 @@ export default function PlanPage() {
     { ok: true }
   > | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  // Null until the server answers. The skip control is deliberately absent
+  // rather than disabled while we ask — offering it and then withdrawing it
+  // would be worse than showing it a beat late.
+  const [skip, setSkip] = React.useState<SkipEligibility | null>(null);
+  const [skipping, setSkipping] = React.useState(false);
 
   // Onboarding always starts the growth/monthly trial.
   const CONTENT_ID = "label.growth.monthly";
+
+  React.useEffect(() => {
+    let alive = true;
+    void skipEligibilityAction().then((res) => {
+      if (alive) setSkip(res);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleSkip = async () => {
+    setError(null);
+    setSkipping(true);
+    const res = await skipPaymentAction();
+    if (!res.granted) {
+      setSkipping(false);
+      setError(res.error ?? "לא ניתן לדלג על התשלום בשלב זה.");
+      // The offer was withdrawn server-side (already subscribed, nothing
+      // imported) — stop showing a button that cannot work.
+      setSkip((s) => (s ? { ...s, eligible: false } : s));
+      return;
+    }
+    // Full navigation, not router.push: the layout resolves billing on the
+    // server, and it has to re-run now that the grant exists.
+    window.location.assign("/dashboard");
+  };
 
   const handleStart = async () => {
     setError(null);
@@ -165,6 +202,28 @@ export default function PlanPage() {
               </p>
             )}
           </div>
+
+          {/* "Pay later" — only for users who just imported their CRM.
+              Placed below the plan, not beside it, so it reads as the quieter
+              second option rather than a competing offer. */}
+          {skip?.eligible && (
+            <div className="mx-auto flex w-full max-w-[480px] flex-col items-center gap-2 pb-2 text-center">
+              <button
+                type="button"
+                onClick={() => void handleSkip()}
+                disabled={skipping || pending}
+                className="inline-flex h-[48px] w-full items-center justify-center gap-3 rounded-xl border border-[var(--color-border)] bg-white text-[15px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-70"
+              >
+                <span>דלג ושלם מאוחר יותר</span>
+                {skipping && <SpinnerIcon size={18} />}
+              </button>
+              <p className="text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                ייבאנו {skip.importedContacts.toLocaleString("he-IL")} אנשי קשר
+                לחשבון שלך. אפשר להיכנס עכשיו ולראות אותם — נבקש אמצעי תשלום
+                בהמשך.
+              </p>
+            </div>
+          )}
         </div>
       </main>
 

@@ -7,6 +7,7 @@ import { ProfilePersonalTab } from "@/components/dashboard/profile/ProfilePerson
 import { ProfileNotificationsTab } from "@/components/dashboard/profile/ProfileNotificationsTab";
 import { ProfileSecurityTab } from "@/components/dashboard/profile/ProfileSecurityTab";
 import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
+import { AVATAR_ACCEPT, avatarFileError } from "@/lib/avatar-image";
 import { occupationLabel } from "@/lib/occupations";
 
 const TABS = [
@@ -133,6 +134,9 @@ function ProfilePreviewCard({
   // to `onProfileChange` so both surfaces stay in sync.
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
+  // Picker rejections (and upload failures) were previously silent — the
+  // user picked a file and simply nothing happened.
+  const [avatarError, setAvatarError] = React.useState<string | null>(null);
 
   // Revoke the blob URL once we're done with it — keeping it alive
   // is a memory leak (browser holds the file bytes until refresh).
@@ -183,17 +187,31 @@ function ProfilePreviewCard({
         </span>
         <input
           type="file"
-          accept="image/*"
+          accept={AVATAR_ACCEPT}
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (!f) return;
-            setCropSrc(URL.createObjectURL(f));
-            // Reset so picking the same file twice still fires.
+            // Reset first so picking the same file twice still fires.
             e.target.value = "";
+            if (!f) return;
+            const problem = avatarFileError(f);
+            if (problem) {
+              setAvatarError(problem);
+              return;
+            }
+            setAvatarError(null);
+            setCropSrc(URL.createObjectURL(f));
           }}
         />
       </label>
+      {avatarError && (
+        <p
+          role="alert"
+          className="mt-2 max-w-[240px] text-center text-[12px] font-medium text-[var(--color-error)]"
+        >
+          {avatarError}
+        </p>
+      )}
       <AvatarCropDialog
         open={cropSrc !== null}
         src={cropSrc}

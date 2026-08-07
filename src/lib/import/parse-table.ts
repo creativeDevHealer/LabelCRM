@@ -177,12 +177,29 @@ export function normalizeHeader(s: string): string {
     .trim();
 }
 
-export type MappableColumn = { key: string; label: string };
+export type MappableColumn = {
+  key: string;
+  label: string;
+  /**
+   * Extra header spellings that mean this column.
+   *
+   * Without these, matching only ever succeeded on the Hebrew label or the
+   * internal key — so a spreadsheet exported from an English-language tool
+   * mapped almost nothing, and every column had to be picked by hand. Aliases
+   * are compared exactly (after normalisation), never by substring, so adding
+   * one cannot silently capture an unrelated header.
+   */
+  aliases?: readonly string[];
+};
 
 /**
  * Auto-map file headers to target columns. Returns a record of
  * `columnKey -> fileHeader` for every column we could confidently match.
- * Matches by exact normalized label, then normalized key, then substring.
+ *
+ * Precedence: exact label/key/alias match for ALL columns first, then a
+ * looser substring pass. Running exact matches to completion before any fuzzy
+ * matching stops a vague near-match on an early column from stealing a header
+ * that a later column names exactly.
  */
 export function autoMapColumns(
   fileHeaders: string[],
@@ -196,27 +213,35 @@ export function autoMapColumns(
     norm: normalizeHeader(h),
   }));
 
-  for (const col of columns) {
-    const normLabel = normalizeHeader(col.label);
-    const normKey = normalizeHeader(col.key);
+  const claim = (col: MappableColumn, hit: { raw: string }) => {
+    mapping[col.key] = hit.raw;
+    used.add(hit.raw);
+  };
 
-    // 1) exact normalized label / key match
-    let hit = normHeaders.find(
-      (h) => !used.has(h.raw) && (h.norm === normLabel || h.norm === normKey),
+  // Pass 1 — exact, including aliases.
+  for (const col of columns) {
+    if (mapping[col.key]) continue;
+    const candidates = new Set(
+      [col.label, col.key, ...(col.aliases ?? [])].map(normalizeHeader),
     );
-    // 2) substring either direction (label contains header or vice versa)
-    if (!hit) {
-      hit = normHeaders.find(
-        (h) =>
-          !used.has(h.raw) &&
-          h.norm.length > 1 &&
-          (h.norm.includes(normLabel) || normLabel.includes(h.norm)),
-      );
-    }
-    if (hit) {
-      mapping[col.key] = hit.raw;
-      used.add(hit.raw);
-    }
+    const hit = normHeaders.find(
+      (h) => !used.has(h.raw) && candidates.has(h.norm),
+    );
+    if (hit) claim(col, hit);
   }
+
+  // Pass 2 — substring either direction, on the label only.
+  for (const col of columns) {
+    if (mapping[col.key]) continue;
+    const normLabel = normalizeHeader(col.label);
+    const hit = normHeaders.find(
+      (h) =>
+        !used.has(h.raw) &&
+        h.norm.length > 1 &&
+        (h.norm.includes(normLabel) || normLabel.includes(h.norm)),
+    );
+    if (hit) claim(col, hit);
+  }
+
   return mapping;
 }

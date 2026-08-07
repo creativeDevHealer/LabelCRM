@@ -2,6 +2,10 @@
 
 /* eslint-disable @next/next/no-img-element */
 import * as React from "react";
+import {
+  HIDDEN_FILE_INPUT_CLS,
+  useFileDrop,
+} from "@/components/ui/useFileDrop";
 
 type Props = {
   /** Called when the user selects a file (drag-drop or via picker). */
@@ -14,31 +18,45 @@ type Props = {
  * copy and a "browse files" button. For the prototype this is purely
  * visual — selecting a file calls `onFile` but no upload happens.
  */
-export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
+// Matches the in-app import dialog's accept list, and `parseSpreadsheetFile`
+// handles every entry. Kept in step with ExcelImportExportDialog so the same
+// file cannot be accepted in one importer and rejected by the other.
+export function FileUploadZone({
+  onFile,
+  accept = ".csv,.tsv,.xlsx,.xls",
+}: Props) {
   const inputRef = React.useRef<HTMLInputElement>(null);
-  const [isDragging, setIsDragging] = React.useState(false);
   const [selectedName, setSelectedName] = React.useState<string | null>(null);
-  const [error, setError] = React.useState<string | null>(null);
 
-  const allowedExts = React.useMemo(
-    () =>
-      accept
-        .split(",")
-        .map((s) => s.trim().toLowerCase())
-        .filter((s) => s.startsWith(".")),
-    [accept],
-  );
+  // Drag mechanics are shared with the in-app import dialog — see useFileDrop
+  // for why they are worth centralising.
+  const onFileRef = React.useRef<Props["onFile"]>(onFile);
+  onFileRef.current = onFile;
+  const {
+    dragging: isDragging,
+    error,
+    setError,
+    dropProps,
+  } = useFileDrop({
+    accept,
+    onFile: React.useCallback((file: File) => {
+      setSelectedName(file.name);
+      onFileRef.current?.(file);
+    }, []),
+  });
 
-  const isAllowed = (file: File) => {
-    const dot = file.name.lastIndexOf(".");
-    if (dot === -1) return false;
-    return allowedExts.includes(file.name.slice(dot).toLowerCase());
-  };
-
-  const handleFile = (file: File | undefined | null) => {
+  // The picker route bypasses the drop handlers, so it repeats their
+  // accept-check rather than trusting the dialog's file input alone.
+  const handlePicked = (file: File | undefined | null) => {
     if (!file) return;
-    if (!isAllowed(file)) {
-      setError("ניתן להעלות רק קבצי CSV או Excel (xls / xlsx)");
+    const dot = file.name.lastIndexOf(".");
+    const ext = dot === -1 ? "" : file.name.slice(dot).toLowerCase();
+    const allowed = accept
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => s.startsWith("."));
+    if (!allowed.includes(ext)) {
+      setError(`ניתן להעלות קבצים מסוג ${allowed.join(", ")} בלבד`);
       setSelectedName(null);
       return;
     }
@@ -60,16 +78,7 @@ export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
           openPicker();
         }
       }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setIsDragging(true);
-      }}
-      onDragLeave={() => setIsDragging(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setIsDragging(false);
-        handleFile(e.dataTransfer.files?.[0]);
-      }}
+      {...dropProps}
       className={[
         "flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed bg-white p-8 transition-colors focus:outline-none focus-visible:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]/30",
         isDragging
@@ -81,8 +90,9 @@ export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
         ref={inputRef}
         type="file"
         accept={accept}
-        className="hidden"
-        onChange={(e) => handleFile(e.target.files?.[0])}
+        tabIndex={-1}
+        className={HIDDEN_FILE_INPUT_CLS}
+        onChange={(e) => handlePicked(e.target.files?.[0])}
       />
 
       <img
@@ -95,11 +105,14 @@ export function FileUploadZone({ onFile, accept = ".csv,.xlsx,.xls" }: Props) {
       />
 
       <div className="flex flex-col items-center gap-1 text-center">
+        {/* Names CSV explicitly: the zone has always accepted it, but copy
+            that said only "Excel" led users to believe it was the only
+            supported format. */}
         <p className="text-[15px] font-medium text-[var(--color-fg)]">
-          העלה קובץ Excel
+          העלה קובץ Excel או CSV
         </p>
         <p className="text-[13px] text-[var(--color-fg-muted)]">
-          עיון במחשב או גרור קובץ לכאן
+          עיון במחשב או גרור קובץ לכאן · xlsx, xls, csv, tsv
         </p>
       </div>
 

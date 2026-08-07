@@ -20,6 +20,21 @@ This folder contains the OpenAI integration that powers `/dashboard/assistant`.
 | 16.15 Missing information detection | ✅ System prompt instructs the model to ask before attempting actions with insufficient data |
 | 16.16 AI as primary UI | ✅ Chat surface + tool execution loop; user can now do most CRM operations conversationally |
 
+### UI map (product-knowledge layer)
+
+`system-prompt.ts` carries a "מפת הממשק" section listing the sidebar
+navigation and the Excel/CSV import-export dialog (which pages have it,
+which of them allow import vs. export-only, the two tabs, supported file
+types, the permission gate). Rule 8 tells the model to route "how do I…"
+questions there and never to declare a feature missing.
+
+This exists because the model only knew its tool registry: asked whether
+leads could be uploaded from a CSV, it correctly said it couldn't accept
+files in chat, then wrongly added that the app had no such screen —
+[`ExcelImportExportDialog.tsx`](../../components/dashboard/ExcelImportExportDialog.tsx)
+is exactly that screen. **When navigation or the import/export dialog
+changes, update the UI map** — nothing in the code enforces the sync.
+
 ## Dashboard AI insights
 
 The dashboard "תובנות Label AI" widget is powered by `lib/ai/insights.ts`.

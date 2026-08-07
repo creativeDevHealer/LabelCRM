@@ -15,6 +15,7 @@ import {
   type DocumentRecipient,
   type SignatureField,
 } from "@/lib/db/document-types";
+import { HIDDEN_FILE_INPUT_CLS } from "@/components/ui/useFileDrop";
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB — matches the design copy.
 
@@ -33,6 +34,8 @@ function fmtExpiresWithTime(value: string): string {
 
 type Props = {
   linkableContacts: Contact[];
+  /** Pipeline items offered by the "linked project" field. */
+  opportunities?: { id: string; title: string; contactId: string | null }[];
   /** Pre-add a recipient by contact id when the dialog opens. Used by
    *  the contact drawer's "Create Document" quick action. */
   initialRecipientId?: string;
@@ -62,6 +65,7 @@ type Props = {
  */
 export function NewDocumentDialog({
   linkableContacts,
+  opportunities = [],
   initialRecipientId,
   hideRecipients = false,
   onClose,
@@ -323,6 +327,10 @@ export function NewDocumentDialog({
               <PipelineChipInput
                 value={linkedPipeline}
                 onChange={setLinkedPipeline}
+                projects={opportunities}
+                preferredContactIds={recipients
+                  .map((r) => r.contactId)
+                  .filter((id): id is string => !!id)}
               />
             </Field>
 
@@ -672,7 +680,8 @@ function FileDropZone({
         ref={inputRef}
         type="file"
         accept="application/pdf"
-        hidden
+        tabIndex={-1}
+        className={HIDDEN_FILE_INPUT_CLS}
         onChange={(e) => onPick(e.target.files?.[0] ?? null)}
       />
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -1221,7 +1230,16 @@ function RecipientChipPicker({
             <button
               key={c.id}
               type="button"
-              onClick={() => add(c)}
+              // Selection fires on pointer-down, not click. A click on a menu
+              // item first blurs the search input, and any handler that closes
+              // the menu on blur/outside-press unmounts this button before the
+              // click event can land — so the row highlights and nothing
+              // happens. preventDefault keeps focus in the input for the next
+              // recipient.
+              onPointerDown={(e) => {
+                e.preventDefault();
+                add(c);
+              }}
               className="flex w-full items-center gap-2 px-3 py-2 text-right text-[13px] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
               <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#9DD9B8] text-[10px] font-bold text-white">
@@ -1270,12 +1288,49 @@ function avatarInitials(name: string): string {
 function PipelineChipInput({
   value,
   onChange,
+  projects = [],
+  preferredContactIds = [],
 }: {
   value: string;
   onChange: (v: string) => void;
+  /** Projects to offer. Typing a name that isn't in the list still works —
+   *  the field stores a title string, so a free-text value is never lost. */
+  projects?: { id: string; title: string; contactId: string | null }[];
+  /** Projects belonging to the chosen recipients float to the top: when you
+   *  are sending a document to someone, the project it concerns is almost
+   *  always one of theirs. */
+  preferredContactIds?: string[];
 }) {
   const [editing, setEditing] = React.useState(value.trim().length === 0);
+  const [open, setOpen] = React.useState(false);
+  const wrapRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    return () => document.removeEventListener("mousedown", onPointer);
+  }, [open]);
+
+  const preferredKey = preferredContactIds.join(",");
+  const preferred = React.useMemo(
+    () => new Set(preferredKey ? preferredKey.split(",") : []),
+    [preferredKey],
+  );
+  const suggestions = React.useMemo(() => {
+    const q = value.trim().toLowerCase();
+    const matches = projects.filter(
+      (p) => !q || p.title.toLowerCase().includes(q),
+    );
+    // Stable partition — the recipient's own projects first, rest after.
+    return [
+      ...matches.filter((p) => p.contactId && preferred.has(p.contactId)),
+      ...matches.filter((p) => !p.contactId || !preferred.has(p.contactId)),
+    ].slice(0, 20);
+  }, [projects, value, preferred]);
 
   if (!editing && value.trim()) {
     return (
@@ -1307,16 +1362,53 @@ function PipelineChipInput({
   }
 
   return (
-    <input
-      ref={inputRef}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      onBlur={() => {
-        if (value.trim()) setEditing(false);
-      }}
-      placeholder="שם הפרויקט או העסקה…"
-      className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
-    />
+    <div ref={wrapRef} className="relative">
+      <input
+        ref={inputRef}
+        value={value}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+        }}
+        onFocus={() => setOpen(true)}
+        onBlur={() => {
+          // Only collapse to a chip once the menu is gone, otherwise picking
+          // an option would race the blur.
+          if (!open && value.trim()) setEditing(false);
+        }}
+        placeholder="בחר פרויקט או הקלד שם…"
+        className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
+      />
+      {open && suggestions.length > 0 && (
+        <div className="absolute inset-x-0 top-full z-10 mt-1 max-h-[220px] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)]">
+          {suggestions.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              // Same reason as the recipient menu: click loses the race
+              // against blur, pointer-down does not.
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onChange(p.title);
+                setOpen(false);
+                setEditing(false);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-right text-[13px] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              <LinkChainGlyph />
+              <span className="min-w-0 flex-1 truncate font-medium text-[var(--color-fg)]">
+                {p.title}
+              </span>
+              {p.contactId && preferred.has(p.contactId) && (
+                <span className="shrink-0 rounded-full bg-[var(--color-primary-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-primary-strong)]">
+                  של הנמען
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

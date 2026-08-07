@@ -9,6 +9,7 @@ import type { SystemSettings } from "@/lib/db/settings-types";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { SpinnerIcon } from "@/components/icons";
 import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
+import { AVATAR_ACCEPT, avatarFileError } from "@/lib/avatar-image";
 
 export function GeneralTab({ initial }: { initial: SystemSettings }) {
   // `settings` = the live draft the form binds to.
@@ -219,12 +220,19 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
             )}
             <input
               type="file"
-              accept="image/*"
+              accept={AVATAR_ACCEPT}
               className="hidden"
               disabled={uploading}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (!f) return;
+                const problem = avatarFileError(f);
+                if (problem) {
+                  setError(problem);
+                  e.target.value = "";
+                  return;
+                }
+                setError(null);
                 handleLogoFile(f);
                 // Reset so picking the same file twice still fires.
                 e.target.value = "";

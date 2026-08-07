@@ -43,6 +43,8 @@ import {
 import {
   getCurrentSubscription,
   listBillingInvoices,
+  resolveBillingTeam,
+  trialAvailable,
   type BillingInvoice,
   type BillingSubscription,
 } from "@/lib/db/billing";
@@ -121,10 +123,24 @@ export async function createTranzilaCheckoutAction(input: {
   const isTrial = mode === "trial";
   const redirectPath = input.redirectPath ?? "/dashboard/settings";
 
+  // Subscriptions belong to a team, so a checkout has to name one — and only
+  // the owner may buy for it.
+  const target = await resolveBillingTeam();
+  if ("error" in target) return { ok: false, error: target.error };
+
+  // One trial per person, however many teams they create.
+  if (isTrial && !(await trialAvailable())) {
+    return {
+      ok: false,
+      error: "כבר נוצלה תקופת הניסיון החינם שלך. ניתן להתחיל מנוי בתשלום.",
+    };
+  }
+
   const { data: session, error: insertErr } = await admin
     .from("tranzila_checkout_sessions")
     .insert({
       user_id: user.id,
+      team_id: target.teamId,
       plan_id: input.plan,
       cadence: input.cadence,
       checkout_mode: mode,
@@ -252,10 +268,14 @@ export async function createCardUpdateCheckoutAction(input?: {
   const redirectPath =
     input?.redirectPath ?? "/dashboard/settings?tab=billing&flow=card";
 
+  const target = await resolveBillingTeam();
+  if ("error" in target) return { ok: false, error: target.error };
+
   const { data: session, error: insertErr } = await admin
     .from("tranzila_checkout_sessions")
     .insert({
       user_id: user.id,
+      team_id: target.teamId,
       plan_id: plan,
       cadence,
       checkout_mode: mode,
@@ -346,12 +366,14 @@ export async function cancelSubscriptionAction(): Promise<{
   if (!user) return { error: "לא מחובר." };
   const admin = tryCreateAdminClient();
   if (!admin) return { error: "השירות אינו זמין כרגע." };
+  const target = await resolveBillingTeam();
+  if ("error" in target) return { error: target.error };
   // Read the row before flipping it — the marketing hook needs the plan and
   // the date access actually runs out (cancelling only stops the next charge).
   const { data: sub } = await admin
     .from("billing_subscriptions")
     .select("plan_id, cadence, amount, expires_at, trial_active, sync_payload")
-    .eq("user_id", user.id)
+    .eq("team_id", target.teamId)
     .maybeSingle<{
       plan_id: string | null;
       cadence: string | null;
@@ -363,7 +385,7 @@ export async function cancelSubscriptionAction(): Promise<{
   const { error } = await admin
     .from("billing_subscriptions")
     .update({ will_renew: false, sync_source: "manual" })
-    .eq("user_id", user.id);
+    .eq("team_id", target.teamId);
   if (error) return { error: error.message };
   // Marketing hook (Make.com) — best-effort, never blocks the cancellation.
   await notifySubscriptionStopped({
@@ -389,10 +411,12 @@ export async function resumeSubscriptionAction(): Promise<{
   if (!user) return { error: "לא מחובר." };
   const admin = tryCreateAdminClient();
   if (!admin) return { error: "השירות אינו זמין כרגע." };
+  const target = await resolveBillingTeam();
+  if ("error" in target) return { error: target.error };
   const { error } = await admin
     .from("billing_subscriptions")
     .update({ will_renew: true, sync_source: "manual" })
-    .eq("user_id", user.id);
+    .eq("team_id", target.teamId);
   if (error) return { error: error.message };
   revalidatePath("/dashboard/settings");
   return { ok: true };

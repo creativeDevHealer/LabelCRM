@@ -190,16 +190,23 @@ const STATUS_OPTIONS = CONTACT_STATUSES.map((s) => ({ value: s, label: s }));
 // inside a wider viewport at any size.
 const GRID_CLS = "grid grid-cols-1 gap-3 @[560px]:grid-cols-2";
 
-/** Always-open main details: identity, primary contact info, classification.
- *  Linked-processes intentionally lives here (not Custom Fields) — it's
- *  authored on the row, not a user-defined column. */
+/** Always-open main details: identity, primary contact info, classification. */
 export function MainContactDetailsForm({
   contact,
   onSave,
+  linkedProjects,
+  onLinkProject,
 }: {
   contact: Contact;
   onSave: (patch: Partial<ContactInput>) => void;
+  /** Projects genuinely linked to this contact — pipeline items whose contact
+   *  is this person. Pass together with `onLinkProject` to get the real
+   *  picker; omit both to fall back to the legacy free-text row. */
+  linkedProjects?: { id: string; title: string }[];
+  /** Opens the "attach an existing project" picker. */
+  onLinkProject?: () => void;
 }) {
+  const useProjectPicker = typeof onLinkProject === "function";
   return (
     <div className={GRID_CLS}>
       <TextRow
@@ -237,11 +244,67 @@ export function MainContactDetailsForm({
         options={STATUS_OPTIONS}
         onCommit={(v) => onSave({ status: v as ContactStatus })}
       />
-      <TextRow
-        label="פרויקטים מקושרים"
-        value={contact.linkedProcesses}
-        onCommit={(v) => onSave({ linkedProcesses: v })}
-      />
+      {useProjectPicker ? (
+        <LinkedProjectsRow
+          projects={linkedProjects ?? []}
+          onLink={onLinkProject!}
+        />
+      ) : (
+        <TextRow
+          label="פרויקטים מקושרים"
+          value={contact.linkedProcesses}
+          onCommit={(v) => onSave({ linkedProcesses: v })}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * "Linked projects" as a relationship rather than a text field.
+ *
+ * This row used to be a free-text input, which was the whole problem: it
+ * looked like the place to link a project, accepted only typing, and stored a
+ * name string that had nothing to do with `pipeline_items.contact_id` — the
+ * actual link the rest of the app uses. A project genuinely attached to the
+ * contact therefore never appeared here, and anything typed here appeared
+ * nowhere else.
+ *
+ * It now shows the real links and defers adding to the existing "attach an
+ * existing project" picker, which already searches projects and writes the
+ * real relationship.
+ */
+function LinkedProjectsRow({
+  projects,
+  onLink,
+}: {
+  projects: { id: string; title: string }[];
+  onLink: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 py-2">
+      <span className="text-[12px] text-[var(--color-fg-muted)]">
+        פרויקטים מקושרים
+      </span>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {projects.map((p) => (
+          <span
+            key={p.id}
+            title={p.title}
+            className="inline-flex max-w-[180px] items-center rounded-full bg-[var(--color-bg-soft)] px-2.5 py-1 text-[12px] font-medium text-[var(--color-fg)]"
+          >
+            <span className="truncate">{p.title}</span>
+          </span>
+        ))}
+        <button
+          type="button"
+          onClick={onLink}
+          className="inline-flex items-center gap-1 rounded-full border border-dashed border-[var(--color-primary)] px-2.5 py-1 text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
+        >
+          <span className="text-[13px] leading-none">+</span>
+          <span>{projects.length ? "קישור פרויקט" : "קישור פרויקט ראשון"}</span>
+        </button>
+      </div>
     </div>
   );
 }

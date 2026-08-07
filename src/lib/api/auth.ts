@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { billingEnforced } from "@/lib/billing/access";
+import { personalTeamId } from "@/lib/billing/team-scope";
 import { subscriptionGrantsAccess, type BillingSubscription } from "@/lib/db/billing-types";
 
 export type ApiAuthContext = {
@@ -56,13 +57,20 @@ export async function authenticateApiKey(
   const teamId = (data.team_id as string | null) ?? null;
 
   if (billingEnforced()) {
-    const { data: subRow } = await admin
-      .from("billing_subscriptions")
-      .select(
-        "plan_id, cadence, access_level, is_active, trial_active, will_renew, period_type, amount, currency, expires_at, trial_ends_at, last_transaction_index, card_last4, card_brand",
-      )
-      .eq("user_id", userId)
-      .maybeSingle();
+    // Subscriptions are keyed by team. An API key scoped to a team is gated
+    // by that team's plan; a legacy key without one falls back to the
+    // workspace user's personal team, where the migration placed their
+    // existing subscription.
+    const billingTeamId = teamId ?? (await personalTeamId(admin, userId));
+    const { data: subRow } = billingTeamId
+      ? await admin
+          .from("billing_subscriptions")
+          .select(
+            "plan_id, cadence, access_level, is_active, trial_active, will_renew, period_type, amount, currency, expires_at, trial_ends_at, last_transaction_index, card_last4, card_brand",
+          )
+          .eq("team_id", billingTeamId)
+          .maybeSingle()
+      : { data: null };
     const sub: BillingSubscription | null = subRow
       ? {
           planId: subRow.plan_id as BillingSubscription["planId"],

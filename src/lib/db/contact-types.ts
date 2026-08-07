@@ -153,6 +153,120 @@ export const CONTACT_TABLE_COLUMN_LABELS: Record<string, string> = {
   [CONTACT_BIRTHDAY_COLUMN.key]: CONTACT_BIRTHDAY_COLUMN.label,
 };
 
+/**
+ * Header spellings the importer recognises per contact column.
+ *
+ * Auto-mapping previously compared only against the Hebrew label and the
+ * internal key, so a CRM export with English headers matched on nothing but
+ * the two columns whose English name happens to equal our key (`email`,
+ * `status`) — every other field had to be mapped by hand, fifteen dropdowns
+ * deep. These are matched exactly after normalisation (case, punctuation and
+ * spacing are ignored), so `Phone Number`, `phone_number` and `PHONE NUMBER`
+ * all land on `phone`.
+ *
+ * Deliberately NOT aliased, because a wrong guess writes bad data into a real
+ * field and is worse than leaving the dropdown blank:
+ *   - "website"        → the only URL field we own is the marketing landing
+ *                        page, which is not a company's website.
+ *   - "service type"   → resembles `type` (ליד/לקוח) but means the service the
+ *                        customer wants, which this CRM has no field for.
+ *   - "notes", "value" → no contact field exists; they need a custom field.
+ */
+export const CONTACT_IMPORT_ALIASES: Record<string, readonly string[]> = {
+  fullName: [
+    "name", "full name", "contact", "contact name", "contact person",
+    "customer name", "client name", "first name",
+    "שם", "שם איש קשר", "איש קשר", "שם הלקוח", "שם פרטי",
+  ],
+  company: [
+    "company", "company name", "business", "business name", "organization",
+    "organisation", "account", "account name",
+    "חברה", "שם חברה", "עסק", "שם העסק", "ארגון",
+  ],
+  phone: [
+    "phone", "phone number", "telephone", "tel", "mobile", "mobile number",
+    "cell", "cellphone", "contact number", "whatsapp",
+    "טלפון", "מספר טלפון", "נייד", "טלפון נייד", "פלאפון",
+  ],
+  email: [
+    "email", "e mail", "mail", "email address", "contact email",
+    "אימייל", "דואר אלקטרוני", "דוא ל", "כתובת מייל",
+  ],
+  type: [
+    "type", "contact type", "record type", "category",
+    "סוג", "סוג לקוח", "קטגוריה",
+  ],
+  status: [
+    "status", "stage", "lead status", "contact status", "pipeline stage",
+    "מצב", "שלב", "סטטוס ליד",
+  ],
+  createdAt: [
+    "date added", "date created", "created", "created at", "created date",
+    "signup date", "registration date", "added on", "date",
+    "תאריך", "תאריך הוספה", "תאריך רישום", "נוצר ב",
+  ],
+  birthday: [
+    "birthday", "birth date", "date of birth", "dob",
+    "יום הולדת", "תאריך לידה",
+  ],
+  city: ["city", "town", "עיר", "ישוב", "יישוב"],
+  street: ["street", "address", "street address", "address line", "כתובת", "רחוב"],
+  zip: ["zip", "zip code", "postal code", "postcode", "מיקוד"],
+  fax: ["fax", "fax number", "פקס"],
+  utm_source: ["source", "lead source", "utm source", "מקור", "מקור ליד"],
+  utm_medium: ["medium", "utm medium"],
+  utm_platform: ["platform", "utm platform"],
+  utm_landingUrl: ["landing page", "landing url", "landing page url", "utm url"],
+  utm_leadId: ["lead id", "external id"],
+  utm_formName: ["form", "form name"],
+};
+
+/** Attach the alias list to a column so `autoMapColumns` can use it. */
+export function withContactImportAliases<T extends { key: string }>(
+  column: T,
+): T & { aliases?: readonly string[] } {
+  const aliases = CONTACT_IMPORT_ALIASES[column.key];
+  return aliases ? { ...column, aliases } : column;
+}
+
+/**
+ * Parse a spreadsheet date cell into an ISO date string, or null.
+ *
+ * Spreadsheets hand us whatever the author's locale produced. Day-first is
+ * assumed for ambiguous slash/dot formats because this is an Israeli product —
+ * 03/07/2026 is the 3rd of July, not the 7th of March. Anything unrecognisable
+ * returns null rather than throwing, so one bad cell cannot fail a 50-row
+ * import.
+ */
+export function parseImportedDate(raw: string): string | null {
+  const value = raw.trim();
+  if (!value) return null;
+
+  // Already ISO (possibly with a time component) — take the date part.
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+
+  // Day-first with any common separator, 2- or 4-digit year.
+  const dmy = /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})$/.exec(value);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const month = Number(dmy[2]);
+    let year = Number(dmy[3]);
+    if (year < 100) year += year < 70 ? 2000 : 1900;
+    if (day >= 1 && day <= 31 && month >= 1 && month <= 12) {
+      const pad = (n: number) => String(n).padStart(2, "0");
+      return `${year}-${pad(month)}-${pad(day)}`;
+    }
+  }
+
+  // Last resort — textual forms like "12 March 2026".
+  const parsed = Date.parse(value);
+  if (!Number.isNaN(parsed)) {
+    return new Date(parsed).toISOString().slice(0, 10);
+  }
+  return null;
+}
+
 const TOP_LEVEL_COLUMN_KEYS = new Set([
   "fullName",
   "company",
@@ -267,7 +381,13 @@ export function importedRowToContactInput(
     phone,
     status,
     linkedProcesses: get("linkedProcesses") || undefined,
-    birthday: get("birthday") || null,
+    // Both dates go through the tolerant parser. The raw cell used to be
+    // forwarded verbatim, so any non-ISO spelling reached Postgres as a bad
+    // `date` literal and failed the whole batch insert.
+    birthday: parseImportedDate(get("birthday")),
+    // Honoured on import so "date added" from the previous CRM survives the
+    // migration; the column was offered in the mapping UI and then discarded.
+    createdAt: parseImportedDate(get("createdAt")),
     extendedInfo,
     utm,
     customFields: customFieldValues,
@@ -320,7 +440,70 @@ export type ContactInput = {
   linkedProcesses?: string;
   hasWhatsapp?: boolean;
   birthday?: string | null;
+  /** Import-only: preserves the original creation date when migrating from
+   *  another CRM. Omitted/null on normal creation, where the database clock
+   *  is the right answer. Not editable afterwards — see ContactEditPatch. */
+  createdAt?: string | null;
   customFields?: Record<string, CustomFieldValue>;
   extendedInfo?: ContactExtendedInfo;
   utm?: ContactUtm;
 };
+
+/**
+ * Fields an edit may change. `createdAt` is excluded because it is only ever
+ * set at import time — a patch carrying it would also let a null widen
+ * `Contact.createdAt` when the UI merges the patch optimistically.
+ */
+export type ContactEditPatch = Partial<Omit<ContactInput, "createdAt">>;
+
+/**
+ * Fields a complete contact is expected to carry.
+ *
+ * These were previously spelled out only inside the create dialog's markup, so
+ * nothing else in the app could agree with it. Now the dialog, the table's
+ * per-cell warning and the contact card all read this list, and a contact that
+ * arrived incomplete — from an import, a lead webhook, or fast inline typing —
+ * is flagged the same way wherever it is shown.
+ *
+ * Deliberately advisory rather than enforced: the CRM's job is to capture a
+ * lead the moment it exists, and refusing a record because a phone number is
+ * missing loses more than it protects. The indication is what closes the gap.
+ */
+export const CONTACT_REQUIRED_KEYS = ["fullName", "phone", "email"] as const;
+
+export type ContactRequiredKey = (typeof CONTACT_REQUIRED_KEYS)[number];
+
+/** Narrow shape so this works for a saved Contact, a ContactInput, or the
+ *  half-typed draft row in the table. */
+export type ContactCompletenessSource = Partial<
+  Record<ContactRequiredKey, string | null | undefined>
+>;
+
+export function isContactRequiredKey(key: string): key is ContactRequiredKey {
+  return (CONTACT_REQUIRED_KEYS as readonly string[]).includes(key);
+}
+
+/** True when `key` is required and this contact has not filled it in. */
+export function isRequiredFieldMissing(
+  source: ContactCompletenessSource,
+  key: string,
+): boolean {
+  if (!isContactRequiredKey(key)) return false;
+  return (source[key] ?? "").trim() === "";
+}
+
+/** Every required field this contact is still missing, in display order. */
+export function missingRequiredContactKeys(
+  source: ContactCompletenessSource,
+): ContactRequiredKey[] {
+  return CONTACT_REQUIRED_KEYS.filter((k) => isRequiredFieldMissing(source, k));
+}
+
+/** Hebrew "מייל, טלפון" list for a summary message. */
+export function missingRequiredLabels(
+  source: ContactCompletenessSource,
+): string[] {
+  return missingRequiredContactKeys(source).map(
+    (k) => CONTACT_TABLE_COLUMN_LABELS[k] ?? k,
+  );
+}

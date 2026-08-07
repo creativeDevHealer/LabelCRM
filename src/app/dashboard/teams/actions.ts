@@ -9,6 +9,7 @@ import {
   acceptInvitation,
   createInvitation,
   getCurrentTeam,
+  isTeamMemberEmail,
   listMyTeams,
   listTeamInvitations,
   listTeamMembers,
@@ -43,12 +44,17 @@ import { billingGateError, billingReadGateError } from "@/lib/billing/access";
  * Listing + switching
  * ------------------------------------------------------------------------- */
 
+/**
+ * Deliberately NOT billing-gated. Now that the paywall is per team, a member
+ * whose own personal team is unpaid would otherwise get an empty switcher and
+ * be stranded there, unable to reach the paid team they belong to. The team
+ * list is navigation, not CRM data, and RLS still limits it to teams the user
+ * actually belongs to.
+ */
 export async function listMyTeamsAction(): Promise<{
   teams: TeamWithRole[];
   currentTeamId: string | null;
 }> {
-  const gate = await billingReadGateError();
-  if (gate) return { teams: [], currentTeamId: null };
   const teams = await listMyTeams();
   const current = await getCurrentTeam();
   return { teams, currentTeamId: current?.id ?? null };
@@ -119,6 +125,15 @@ export async function createInvitationAction(input: {
     return { error: "אין הרשאה להזמין לצוות זה" };
   }
 
+  // Refuse to invite somebody who is already in the team. Accepting such an
+  // invitation is a no-op — the membership already exists — so the row would
+  // sit "pending" for good while the person visibly has access, which is
+  // indistinguishable from a broken invite.
+  const alreadyIn = await isTeamMemberEmail(input.teamId, email);
+  if (alreadyIn) {
+    return { error: "המשתמש כבר חבר בצוות" };
+  }
+
   const res = await createInvitation({
     teamId: input.teamId,
     email,
@@ -126,6 +141,38 @@ export async function createInvitationAction(input: {
   });
   if (res.error || !res.invitation) {
     return { error: res.error ?? "יצירת ההזמנה נכשלה" };
+  }
+
+  // Put them on the User Management roster straight away, as "pending".
+  // Previously an invitation wrote only an invitation row, so the invitee was
+  // invisible on the page the owner uses to assign a role or deactivate them —
+  // even after they accepted and could read team data. `accept_team_invitation`
+  // flips this row to active.
+  //
+  // Best-effort: the invitation itself is already created, and failing here
+  // would strand the owner with no way to resend.
+  {
+    const { data: role } = input.roleId
+      ? await supabase
+          .from("team_roles")
+          .select("name")
+          .eq("id", input.roleId)
+          .maybeSingle<{ name: string }>()
+      : { data: null };
+    const { error: rosterErr } = await supabase.from("team_members").upsert(
+      {
+        workspace_user_id: team.owner_user_id,
+        email,
+        full_name: "",
+        role_id: input.roleId,
+        role_name: role?.name ?? "",
+        status: "pending",
+      },
+      { onConflict: "workspace_user_id,email", ignoreDuplicates: false },
+    );
+    if (rosterErr) {
+      console.error("[teams] roster upsert failed", rosterErr.message);
+    }
   }
 
   // Fetch the inviter's profile for a personalized email "from" line.
@@ -202,6 +249,7 @@ export async function listTeamRosterAction(teamId: string): Promise<{
     membershipId: string;
     userId: string;
     fullName: string;
+    email: string;
     avatarUrl: string;
     roleId: string | null;
     joinedAt: string;
@@ -229,6 +277,10 @@ export async function listTeamRosterAction(teamId: string): Promise<{
         membershipId: m.id,
         userId: m.userId,
         fullName: u?.fullName ?? "",
+        // Carried through so the UI has something to identify a member by
+        // when their profile has no name yet — previously dropped here, which
+        // left the dialog with nothing but a placeholder.
+        email: u?.email ?? "",
         avatarUrl: u?.avatarUrl ?? "",
         roleId: m.roleId,
         joinedAt: m.joinedAt,

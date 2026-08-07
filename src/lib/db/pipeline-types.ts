@@ -186,14 +186,19 @@ export function systemSegmentForLabel(
  *  pipeline. When no pipeline is supplied (defensive — shouldn't
  *  happen in the actual view) only the `active` predicate succeeds,
  *  matching the historic "default to active opportunities" behavior. */
-export function matchesSystemSegment(
+/**
+ * Whether a stage belongs to a system segment.
+ *
+ * A system segment IS a set of stage types — an item's segment is decided
+ * entirely by which stage it sits in. Exposing that at stage level lets the
+ * kanban board show only the columns the active segment can contain, instead
+ * of rendering every column and filtering the cards out of them (which looked
+ * like the data had disappeared).
+ */
+export function stageTypeMatchesSystemSegment(
   segment: SystemSegmentKey,
-  item: PipelineItem,
-  pipeline: Pipeline | null | undefined,
+  type: PipelineStageType,
 ): boolean {
-  if (!pipeline) return segment === "active";
-  const stage = pipeline.stages.find((s) => s.key === item.stageKey);
-  const type = stage?.type ?? FALLBACK_STAGE_TYPE;
   switch (segment) {
     case "won":
       return type === "success";
@@ -206,6 +211,29 @@ export function matchesSystemSegment(
         type !== "success" && type !== "failure" && type !== "irrelevant"
       );
   }
+}
+
+export function stageMatchesSystemSegment(
+  segment: SystemSegmentKey,
+  stage: PipelineStage,
+): boolean {
+  return stageTypeMatchesSystemSegment(
+    segment,
+    stage.type ?? FALLBACK_STAGE_TYPE,
+  );
+}
+
+export function matchesSystemSegment(
+  segment: SystemSegmentKey,
+  item: PipelineItem,
+  pipeline: Pipeline | null | undefined,
+): boolean {
+  if (!pipeline) return segment === "active";
+  const stage = pipeline.stages.find((s) => s.key === item.stageKey);
+  return stageTypeMatchesSystemSegment(
+    segment,
+    stage?.type ?? FALLBACK_STAGE_TYPE,
+  );
 }
 
 /** Convenience inverse — when editing/creating a stage from a spec

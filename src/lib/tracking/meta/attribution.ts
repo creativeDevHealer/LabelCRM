@@ -14,6 +14,15 @@ export type Attribution = {
   utm_campaign?: string;
   utm_ad?: string;
   utm_adset?: string;
+  /** Paid-search detail. Present in the stored landing URL all along — these
+   *  were simply never extracted, so the marketing webhook reported nothing
+   *  for keyword-level campaigns. */
+  utm_term?: string;
+  utm_content?: string;
+  utm_keyword?: string;
+  utm_device?: string;
+  /** Google Ads click id, the counterpart to fbclid. */
+  gclid?: string;
   lead_id?: string;
   /** Meta browser id cookie (_fbp). */
   fbp?: string;
@@ -49,6 +58,11 @@ export function asAttribution(value: unknown): Attribution | null {
     utm_source: pick("utm_source"),
     utm_medium: pick("utm_medium"),
     utm_campaign: pick("utm_campaign"),
+    utm_term: pick("utm_term"),
+    utm_content: pick("utm_content"),
+    utm_keyword: pick("utm_keyword"),
+    utm_device: pick("utm_device"),
+    gclid: pick("gclid"),
     utm_ad: pick("utm_ad"),
     utm_adset: pick("utm_adset"),
     lead_id: pick("lead_id"),

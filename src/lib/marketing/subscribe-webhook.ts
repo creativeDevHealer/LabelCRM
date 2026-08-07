@@ -54,6 +54,11 @@ type PlanFields = {
    * came from — the client's "track UTM arrival sources" requirement.
    */
   attribution?: Attribution | null;
+  /** Client IP + user agent of the request that triggered the event. Captured
+   *  by the caller via `requestSignals(await headers())` — a webhook fired
+   *  from a background job has no request to read them from, hence optional. */
+  clientIpAddress?: string | null;
+  clientUserAgent?: string | null;
 };
 
 /** Flatten attribution into top-level snake_case keys for the Make scenario. */
@@ -64,7 +69,12 @@ function attributionFields(a?: Attribution | null): Record<string, unknown> {
     utm_campaign: a?.utm_campaign ?? null,
     utm_ad: a?.utm_ad ?? null,
     utm_adset: a?.utm_adset ?? null,
+    utm_term: a?.utm_term ?? null,
+    utm_content: a?.utm_content ?? null,
+    utm_keyword: a?.utm_keyword ?? null,
+    utm_device: a?.utm_device ?? null,
     fbclid: a?.fbclid ?? null,
+    gclid: a?.gclid ?? null,
     landing_url: a?.event_source_url ?? null,
   };
 }
@@ -90,6 +100,16 @@ async function post(
     let fullName = "";
     let company = "";
     let phone = "";
+    if (!admin) {
+      // Every identity field on the payload comes from the admin client. With
+      // no SUPABASE_SERVICE_ROLE_KEY configured they all ship as empty strings
+      // and the webhook looks like it is dropping data, rather than like the
+      // environment is misconfigured. Say so.
+      console.warn(
+        `[subscribe-webhook] ${event}: no service-role key — email, full_name,` +
+          " company and phone will be empty. Set SUPABASE_SERVICE_ROLE_KEY.",
+      );
+    }
     if (admin) {
       const [{ data: profile }, userRes] = await Promise.all([
         admin
@@ -127,6 +147,8 @@ async function post(
         currency: base.currency ?? (base.amount == null ? null : "ILS"),
         source: "labelcrm",
         occurred_at: new Date().toISOString(),
+        user_agent_ip: base.clientIpAddress ?? null,
+        user_agent: base.clientUserAgent ?? null,
         ...attributionFields(base.attribution),
         ...extra,
       }),
@@ -160,8 +182,15 @@ export async function notifySignupCompleted(e: {
   clientVolume?: string | null;
   mainGoal?: string | null;
   leadSources?: string[] | null;
+  clientIpAddress?: string | null;
+  clientUserAgent?: string | null;
 }): Promise<void> {
-  await post("signup_completed", { userId: e.userId, attribution: e.attribution }, {
+  await post("signup_completed", {
+    userId: e.userId,
+    attribution: e.attribution,
+    clientIpAddress: e.clientIpAddress,
+    clientUserAgent: e.clientUserAgent,
+  }, {
     occupation: e.occupation ?? null,
     client_volume: e.clientVolume ?? null,
     main_goal: e.mainGoal ?? null,

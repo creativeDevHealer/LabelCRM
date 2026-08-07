@@ -33,6 +33,7 @@ import {
   type PaidPlanId,
 } from "@/lib/tranzila/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
+import { claimTrialGrant, personalTeamId } from "@/lib/billing/team-scope";
 import {
   notifySubscriptionPaid,
   notifyTrialStarted,
@@ -47,6 +48,11 @@ export type TranzilaProvisionResult =
   | { outcome: "not_approved" }
   | { outcome: "unknown_session" }
   | { outcome: "admin_unavailable" }
+  // Trial checkout by someone who has already had their one lifetime trial.
+  // The UI blocks this before checkout starts; reaching it here means the
+  // guard was bypassed, so we refuse. Nothing was charged — a trial only
+  // tokenises the card — so refusing costs the customer nothing.
+  | { outcome: "trial_unavailable" }
   | { outcome: "db_error"; message: string };
 
 export async function applyTranzilaCheckoutResult(
@@ -66,7 +72,9 @@ export async function applyTranzilaCheckoutResult(
 
   const { data: session, error: sessionErr } = await admin
     .from("tranzila_checkout_sessions")
-    .select("id, user_id, plan_id, cadence, checkout_mode, status, attribution")
+    .select(
+      "id, user_id, team_id, plan_id, cadence, checkout_mode, status, attribution",
+    )
     .eq("id", sessionId)
     .maybeSingle();
 
@@ -81,6 +89,16 @@ export async function applyTranzilaCheckoutResult(
   const plan = session.plan_id as PaidPlanId;
   const cadence = (session.cadence as Cadence) ?? "monthly";
   const userId = session.user_id as string;
+  // Subscriptions are keyed by team. Sessions opened before team-scoped
+  // billing shipped have no team_id, so fall back to the buyer's personal
+  // team — the same team the migration attached their existing subscription
+  // to, so a checkout started before the deploy still provisions correctly.
+  const teamId =
+    (session.team_id as string | null) ?? (await personalTeamId(admin, userId));
+  if (!teamId) {
+    console.error(`tranzila-${via}: no team for session`, { sessionId, userId });
+    return { outcome: "db_error", message: "no owning team for checkout" };
+  }
   const mode = session.checkout_mode as string;
   const isTrial = mode === "trial";
   const isUpdateCard = mode === "update_card";
@@ -143,7 +161,7 @@ export async function applyTranzilaCheckoutResult(
           notify: payload,
         },
       })
-      .eq("user_id", userId);
+      .eq("team_id", teamId);
     if (error) {
       console.error(`tranzila-${via}: card update failed`, error.message);
       return { outcome: "db_error", message: error.message };
@@ -155,7 +173,8 @@ export async function applyTranzilaCheckoutResult(
   const renewalTokenMissing = !token || !expdate;
 
   const baseRow = {
-    user_id: userId,
+    team_id: teamId,
+    purchased_by_user_id: userId,
     plan_id: plan,
     cadence,
     product_identifier: resolveProductIdentifier(plan, cadence),
@@ -173,6 +192,12 @@ export async function applyTranzilaCheckoutResult(
     if (renewalTokenMissing) {
       console.warn(`tranzila-${via}: trial missing token/expdate`, { sessionId });
       return { outcome: "not_approved" };
+    }
+    // One trial per person, claimed atomically. A second team can be created
+    // freely, but it starts unpaid rather than on another free month.
+    if (!(await claimTrialGrant(admin, userId, teamId))) {
+      console.warn(`tranzila-${via}: trial already used`, { sessionId, userId });
+      return { outcome: "trial_unavailable" };
     }
     const { error } = await admin.from("billing_subscriptions").upsert(
       {
@@ -197,7 +222,7 @@ export async function applyTranzilaCheckoutResult(
           attribution,
         },
       },
-      { onConflict: "user_id" },
+      { onConflict: "team_id" },
     );
     if (error) {
       console.error(`tranzila-${via}: trial upsert failed`, error.message);

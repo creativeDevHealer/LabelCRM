@@ -7,6 +7,15 @@ import {
   parseSpreadsheetFile,
   type ParsedTable,
 } from "@/lib/import/parse-table";
+import {
+  HIDDEN_FILE_INPUT_CLS,
+  useBlockStrayFileDrops,
+  useFileDrop,
+} from "@/components/ui/useFileDrop";
+
+/** Kept next to the <input accept> below — the drop zone and the file picker
+ *  must agree on what they take. */
+const ACCEPTED_FILE_TYPES = ".csv,.tsv,.xlsx,.xls";
 
 /**
  * Reusable Excel import/export dialog. Used by Contacts, Tasks, Documents,
@@ -41,16 +50,24 @@ export function ExcelImportExportDialog<T>({
   columns,
   getCellValue,
   fileName,
+  totalCount,
   subtitle,
   importHelpText,
   onImport,
+  requireAnyOf,
   onClose,
 }: {
   items: T[];
   columns: ExcelDialogColumn[];
   getCellValue: (item: T, key: string) => string;
-  /** CSV filename when exporting (extension included). */
+  /** CSV filename when exporting (extension included). Gets a "-מסונן" suffix
+   *  automatically when the export covers a filtered subset. */
   fileName: string;
+  /** How many records exist in total, ignoring filters. When this exceeds
+   *  `items.length` the dialog states that the export is a filtered subset —
+   *  otherwise a partial export is indistinguishable from a complete one,
+   *  both on screen and in the resulting file. */
+  totalCount?: number;
   /** Subtitle shown under the dialog title — describes which list it's
    *  importing / exporting. e.g. "ייבוא או ייצוא של רשימת אנשי הקשר". */
   subtitle: string;
@@ -60,9 +77,18 @@ export function ExcelImportExportDialog<T>({
   /** Persist parsed + mapped rows (keyed by column key). When omitted the
    *  import tab is hidden entirely (export-only dialog). */
   onImport?: (rows: Record<string, string>[]) => Promise<ExcelImportResult>;
+  /** Columns that identify a record — at least one must be mapped for the
+   *  import to produce anything. Without this the dialog happily accepts a
+   *  mapping of only, say, "status", then every row is discarded server-side
+   *  and the user gets a failure they had no way to anticipate. */
+  requireAnyOf?: { keys: string[]; message: string };
   onClose: () => void;
 }) {
   const importable = typeof onImport === "function";
+  // A filtered export has to announce itself. Writing a subset under a name
+  // like "contacts.csv" produces a file that looks complete and is not — and
+  // whoever opens it later has no way to tell.
+  const isFiltered = totalCount != null && totalCount > items.length;
   const [tab, setTab] = React.useState<"import" | "export">("export");
 
   // Import flow state.
@@ -83,12 +109,26 @@ export function ExcelImportExportDialog<T>({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const handleFileRef = React.useRef<(file: File) => void>(() => {});
+  const { dragging, error: dropError, setError: setDropError, dropProps } =
+    useFileDrop({
+      accept: ACCEPTED_FILE_TYPES,
+      // Routed through a ref so the hook's handlers keep a stable identity —
+      // `handleFile` is redefined every render.
+      onFile: React.useCallback((file: File) => handleFileRef.current(file), []),
+    });
+
+  // A drop that misses the dashed box would otherwise navigate the tab to the
+  // file and lose the dialog entirely.
+  useBlockStrayFileDrops(true);
+
   const resetImport = () => {
     setStep("pick");
     setParsed(null);
     setPickedName(null);
     setMapping({});
     setParseError(null);
+    setDropError(null);
     setResult(null);
   };
 
@@ -105,7 +145,11 @@ export function ExcelImportExportDialog<T>({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = fileName;
+    // Marked in the filename rather than as a comment row: a leading comment
+    // line would break the header for anything re-importing the file.
+    a.download = isFiltered
+      ? fileName.replace(/(\.[^.]+)?$/, (ext) => `-מסונן${ext}`)
+      : fileName;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -128,7 +172,18 @@ export function ExcelImportExportDialog<T>({
     }
   };
 
+  handleFileRef.current = (file: File) => void handleFile(file);
+
   const mappedCount = Object.values(mapping).filter(Boolean).length;
+  const missingIdentifier =
+    requireAnyOf != null &&
+    !requireAnyOf.keys.some((k) => Boolean(mapping[k]));
+  const blockReason =
+    mappedCount === 0
+      ? "יש להתאים לפחות עמודה אחת כדי לייבא."
+      : missingIdentifier
+        ? requireAnyOf!.message
+        : null;
 
   const applyImport = async () => {
     if (!parsed || !onImport) return;
@@ -145,8 +200,16 @@ export function ExcelImportExportDialog<T>({
     try {
       const res = await onImport(rows);
       setResult(res);
-    } catch {
-      setResult({ created: 0, error: "הייבוא נכשל. נסה שוב." });
+    } catch (err) {
+      // Show what actually broke. Swallowing it behind "try again" made every
+      // failure look identical and left users (and support) with nothing to go
+      // on — the same import failed repeatedly with no way to tell why.
+      console.error("[import] failed", err);
+      const message = err instanceof Error ? err.message.trim() : "";
+      setResult({
+        created: 0,
+        error: message || "הייבוא נכשל מסיבה לא ידועה. נסו שוב.",
+      });
     }
     setStep("done");
   };
@@ -240,10 +303,14 @@ export function ExcelImportExportDialog<T>({
                 draggable={false}
               />
               <p className="text-[18px] font-bold text-[var(--color-fg)]">
-                ייצוא כל העמודות והנתונים לקובץ Excel / CSV
+                {isFiltered
+                  ? "ייצוא הרשומות המסוננות לקובץ Excel / CSV"
+                  : "ייצוא כל העמודות והנתונים לקובץ Excel / CSV"}
               </p>
               <p className="text-[14px] text-[var(--color-fg-muted)]">
-                ייצוא של כל הנתונים הקיימים במערכת לקובץ אקסל מסודר.
+                {isFiltered
+                  ? `הייצוא כולל ${items.length} מתוך ${totalCount} רשומות, בהתאם לסינון הפעיל. שם הקובץ יסומן כמסונן.`
+                  : "ייצוא של כל הנתונים הקיימים במערכת לקובץ אקסל מסודר."}
               </p>
               <button
                 type="button"
@@ -274,13 +341,29 @@ export function ExcelImportExportDialog<T>({
           {importable && tab === "import" && (
             <div className="mt-5">
               {step === "pick" && (
-                <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--color-border)] px-6 py-10 text-center">
+                // The whole box is the target: it promises both "click to
+                // upload" and "drag here", so both have to actually work.
+                //
+                // Deliberately not role="button" — that would nest the real
+                // "עיון במחשב" button inside another control. The box is a
+                // mouse/drag convenience; keyboard and assistive tech get the
+                // one genuine button below.
+                <div
+                  onClick={() => inputRef.current?.click()}
+                  {...dropProps}
+                  className={[
+                    "flex cursor-pointer flex-col items-center gap-3 rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors",
+                    dragging
+                      ? "border-[var(--color-primary)] bg-[var(--color-primary-bg)]/40"
+                      : "border-[var(--color-border)] hover:border-[var(--color-primary)] hover:bg-[var(--color-bg-soft)]",
+                  ].join(" ")}
+                >
                   <img
                     src="/assets/import.svg"
                     alt=""
                     width={120}
                     height={98}
-                    className="select-none"
+                    className="pointer-events-none select-none"
                     draggable={false}
                   />
                   <p className="text-[18px] font-bold text-[var(--color-fg)]">
@@ -293,8 +376,9 @@ export function ExcelImportExportDialog<T>({
                   <input
                     ref={inputRef}
                     type="file"
-                    accept=".csv,.tsv,.xlsx,.xls"
-                    className="hidden"
+                    accept={ACCEPTED_FILE_TYPES}
+                    tabIndex={-1}
+                    className={HIDDEN_FILE_INPUT_CLS}
                     onChange={(e) => {
                       void handleFile(e.target.files?.[0]);
                       e.target.value = "";
@@ -302,14 +386,19 @@ export function ExcelImportExportDialog<T>({
                   />
                   <button
                     type="button"
-                    onClick={() => inputRef.current?.click()}
+                    onClick={(e) => {
+                      // The zone opens the picker too — without this the click
+                      // bubbles and opens it twice.
+                      e.stopPropagation();
+                      inputRef.current?.click();
+                    }}
                     className="mt-2 h-11 rounded-full border border-[var(--color-border)] bg-white px-6 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
                   >
                     עיון במחשב
                   </button>
-                  {parseError && (
+                  {(dropError || parseError) && (
                     <p className="text-[13px] text-[var(--color-error)]" role="alert">
-                      {parseError}
+                      {dropError ?? parseError}
                     </p>
                   )}
                 </div>
@@ -377,15 +466,15 @@ export function ExcelImportExportDialog<T>({
                     <button
                       type="button"
                       onClick={applyImport}
-                      disabled={mappedCount === 0}
+                      disabled={blockReason !== null}
                       className="h-11 rounded-full bg-[var(--color-fg)] px-6 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       ייבא {parsed.rows.length} שורות
                     </button>
                   </div>
-                  {mappedCount === 0 && (
+                  {blockReason && (
                     <p className="text-[12px] text-[var(--color-error)]">
-                      יש להתאים לפחות עמודה אחת כדי לייבא.
+                      {blockReason}
                     </p>
                   )}
                 </div>

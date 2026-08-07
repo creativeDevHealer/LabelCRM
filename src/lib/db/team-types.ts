@@ -171,6 +171,38 @@ export type TeamMember = {
   invitationAccepted: boolean;
 };
 
+/**
+ * The minimum a person-picker needs to render a row.
+ *
+ * Both a CRM contact and a team member are pickable "people" in the pipeline
+ * UI, but they answer different questions — who the deal is *with* versus who
+ * is *working* it. The pickers were built around `Contact`, which is how the
+ * "מטפל" (assignee) field ended up offering customers as the people
+ * responsible for a project. This shape lets one picker serve both without
+ * either source having to pretend to be the other.
+ */
+export type PersonOption = {
+  id: string;
+  fullName: string;
+  /** Second line in the menu — company for a contact, role for a member. */
+  subtitle: string;
+  phone: string;
+  email: string;
+};
+
+/** Team members who may be assigned work: active, and actually in the team. */
+export function assignableMembers(members: TeamMember[]): PersonOption[] {
+  return members
+    .filter((m) => m.status === "active" && m.fullName.trim())
+    .map((m) => ({
+      id: m.id,
+      fullName: m.fullName,
+      subtitle: m.roleName,
+      phone: m.phone,
+      email: m.email,
+    }));
+}
+
 export type TeamMemberInput = {
   fullName?: string;
   email?: string;

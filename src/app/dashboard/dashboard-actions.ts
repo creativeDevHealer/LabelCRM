@@ -8,7 +8,6 @@ import {
   type DashboardSnapshot,
 } from "@/lib/db/dashboard";
 import {
-  getDashboardLayout,
   saveDashboardLayout,
   type DashboardLayout,
 } from "@/lib/db/dashboard-layout";
@@ -40,25 +39,17 @@ export async function refreshDashboardAction(
   return getDashboardSnapshot(range);
 }
 
-/** Spec 15 follow-up — read the current user's saved layout
- *  (widget order + hidden set). Returns null when nothing is saved
- *  yet so the client falls back to defaults. */
-export async function getDashboardLayoutAction(): Promise<DashboardLayout | null> {
-  const gate = await billingReadGateError();
-  if (gate) return null;
-  try {
-    return await getDashboardLayout();
-  } catch {
-    return null;
-  }
-}
-
 /** Spec 15 follow-up — persist the current user's layout. Debounced
- *  on the client so we don't write on every drag pixel. */
+ *  on the client so we don't write on every drag pixel.
+ *
+ *  The layout is read server-side by the dashboard page (so hidden widgets
+ *  never flash on load); this write is the only half the client needs. */
 export async function saveDashboardLayoutAction(
   layout: DashboardLayout,
 ): Promise<{ error?: string }> {
-  const gate = await billingGateError();
+  // Rearranging your own dashboard is preference, not CRM work — it must not
+  // spend a "pay later" team's metered actions.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   return saveDashboardLayout(layout);
 }
@@ -77,7 +68,9 @@ export async function saveDashboardLayoutAction(
 export async function generateDashboardInsightsAction(
   range: DashboardRange,
 ): Promise<DashboardAiInsight[]> {
-  const gate = await billingGateError();
+  // Summarising data the user can already see is a read — it fires on every
+  // dashboard load, so gating it as a write would meter simply opening the app.
+  const gate = await billingReadGateError();
   if (gate) return [];
   try {
     const { metrics, heuristic } = await getDashboardInsightsData(range);

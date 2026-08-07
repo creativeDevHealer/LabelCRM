@@ -37,6 +37,7 @@ import type {
   ContactType,
   ContactStatus,
   ContactInput,
+  ContactEditPatch,
   CustomFieldValue,
   ContactUtm,
 } from "@/lib/db/contact-types";
@@ -57,6 +58,11 @@ import {
   contactColumnValue,
   contactMatchesTextSearch,
   isContactType,
+  importedRowToContactInput,
+  isRequiredFieldMissing,
+  missingRequiredContactKeys,
+  missingRequiredLabels,
+  withContactImportAliases,
 } from "@/lib/db/contact-types";
 import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
 import type { Task } from "@/lib/db/task-types";
@@ -99,7 +105,6 @@ import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import { Th, Td } from "@/components/dashboard/DataTableCells";
-import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 import {
   addConditionToGroup,
   addGroupToGroup,
@@ -653,6 +658,12 @@ export function ContactsView({
   };
 
   const [newContactOpen, setNewContactOpen] = React.useState(false);
+  // Inline row creation — typing a contact straight into the grid instead of
+  // going through the dialog. `draftKey` remounts the row after each save so
+  // the next one starts empty without a manual reset.
+  const [draftOpen, setDraftOpen] = React.useState(false);
+  const [draftKey, setDraftKey] = React.useState(0);
+  const [savingDraft, setSavingDraft] = React.useState(false);
   // Kanban per-column add: which column's status the new-contact dialog
   // should stamp on save (null = dialog closed / opened without preset).
   const [kanbanAddStatus, setKanbanAddStatus] =
@@ -881,9 +892,24 @@ export function ContactsView({
 
   const [drawerChildrenRefresh, setDrawerChildrenRefresh] = React.useState(0);
 
-  // Optimistic create: show the row immediately with a temp id, then swap in
-  // the persisted row (real id) — or roll it back if the server rejects.
-  const addContact = async (input: ContactInput, files?: File[]) => {
+  /**
+   * Optimistic create: show the row immediately with a temp id, then swap in
+   * the persisted row (real id) — or roll it back if the server rejects.
+   *
+   * Returns whether the contact was created, which is what tells the dialog
+   * whether to close. It never rejects: a thrown error here used to propagate
+   * through the dialog's click handler as an unhandled rejection, leaving an
+   * open dialog over an already-created contact and inviting the user to click
+   * Save again — and again.
+   *
+   * A failed attachment upload is reported but does NOT make this false. The
+   * contact exists at that point, and refusing to close would only tempt the
+   * user into creating a duplicate to fix a file problem.
+   */
+  const addContact = async (
+    input: ContactInput,
+    files?: File[],
+  ): Promise<boolean> => {
     const tempId = `tmp_${Date.now()}`;
     const optimistic: Contact = {
       id: tempId,
@@ -905,35 +931,51 @@ export function ContactsView({
     // Awaiting the server call lets the dialog show its spinner until
     // the row is actually persisted. The optimistic insert above still
     // fires immediately so the row appears the moment the dialog closes.
-    await createContactAction(input).then(async (res) => {
-      if (res.error || !res.data) {
-        setContacts((prev) => prev.filter((c) => c.id !== tempId));
-        setErrorToast(res.error ?? "יצירת איש קשר נכשלה");
-        return;
-      }
-      const saved = res.data;
-      setContacts((prev) =>
-        prev.map((c) => (c.id === tempId ? saved : c)),
-      );
-      setOpenContact((cur) =>
-        cur && (cur.id === tempId || cur.id === saved.id) ? saved : cur,
-      );
-      if (files?.length) {
+    let res: Awaited<ReturnType<typeof createContactAction>>;
+    try {
+      res = await createContactAction(input);
+    } catch (err) {
+      console.error("[contacts] create failed", err);
+      setContacts((prev) => prev.filter((c) => c.id !== tempId));
+      setErrorToast("יצירת איש קשר נכשלה. בדקו את החיבור ונסו שוב.");
+      return false;
+    }
+
+    if (res.error || !res.data) {
+      setContacts((prev) => prev.filter((c) => c.id !== tempId));
+      setErrorToast(res.error ?? "יצירת איש קשר נכשלה");
+      return false;
+    }
+
+    const saved = res.data;
+    setContacts((prev) => prev.map((c) => (c.id === tempId ? saved : c)));
+    setOpenContact((cur) =>
+      cur && (cur.id === tempId || cur.id === saved.id) ? saved : cur,
+    );
+
+    if (files?.length) {
+      try {
         const uploadErrors = await uploadContactFiles(saved.id, files);
         if (uploadErrors.length) {
           setErrorToast(uploadErrors[0] ?? "העלאת קובץ נכשלה");
         } else {
           setDrawerChildrenRefresh((v) => v + 1);
         }
+      } catch (err) {
+        // The contact is already saved — a broken upload must not turn into a
+        // failed create.
+        console.error("[contacts] attachment upload failed", err);
+        setErrorToast("איש הקשר נוצר, אך העלאת הקובץ נכשלה");
       }
-    });
+    }
+    return true;
   };
 
   // Persist an edit. `silent` skips the success toast (used for drawer detail
   // edits, which fire field-by-field and shouldn't notify on each change).
   const editContact = (
     id: string,
-    patch: Partial<ContactInput>,
+    patch: ContactEditPatch,
     opts?: { silent?: boolean },
   ) => {
     const before = contacts.find((c) => c.id === id);
@@ -982,6 +1024,43 @@ export function ContactsView({
     },
     commit: commitCellEdit,
     cancel: () => setEditingCell(null),
+  };
+
+  /**
+   * Persist the inline draft row.
+   *
+   * Reuses `importedRowToContactInput` because the draft is keyed by column
+   * key — exactly the shape the spreadsheet importer already normalises
+   * (English type names, status validation, custom fields, dates). One
+   * normaliser for both entry paths means the grid can't drift from the
+   * importer's idea of a valid contact.
+   */
+  const saveDraftRow = async (values: Record<string, string>) => {
+    const input = importedRowToContactInput(
+      values,
+      customFields.map((f) => ({ id: f.id })),
+    );
+    if (!input) {
+      setErrorToast("יש למלא לפחות שם, טלפון, מייל או שם עסק");
+      return;
+    }
+    setSavingDraft(true);
+    try {
+      // A failed create keeps the typed row on screen (addContact has already
+      // reported why) rather than clearing it and losing the user's work.
+      if (!(await addContact(input))) return;
+      // Keep the draft row open for the next entry — the point of typing in
+      // the grid is adding several contacts without a dialog round-trip.
+      setDraftKey((k) => k + 1);
+      const missing = missingRequiredLabels(input);
+      showToast(
+        missing.length
+          ? `נוסף איש קשר — חסר ${missing.join(", ")}`
+          : "נוסף איש קשר",
+      );
+    } finally {
+      setSavingDraft(false);
+    }
   };
 
   const clearSelection = () => setSelected(new Set());
@@ -2153,10 +2232,23 @@ export function ContactsView({
               return out;
             })()}
 
-            {/* "Add new contact" prompt row — opens the new-contact dialog. */}
-            {canEdit && (
+            {/* Add-a-contact row. Clicking it turns the row into editable
+                cells rather than opening the dialog — the dialog is still one
+                click away for anyone who wants the full form. */}
+            {canEdit && draftOpen && (
+              <DraftContactRow
+                key={draftKey}
+                visibleColumns={visibleColumns}
+                customFields={customFields}
+                selectionMode={selectionMode}
+                saving={savingDraft}
+                onSave={(values) => void saveDraftRow(values)}
+                onCancel={() => setDraftOpen(false)}
+              />
+            )}
+            {canEdit && !draftOpen && (
               <tr
-                onClick={() => setNewContactOpen(true)}
+                onClick={() => setDraftOpen(true)}
                 className="cursor-pointer text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
               >
                 {selectionMode && <Td />}
@@ -2168,7 +2260,21 @@ export function ContactsView({
                     key={col.key}
                     className={ci === 0 ? "text-[var(--color-fg-subtle)]" : ""}
                   >
-                    {ci === 0 ? "הוסף איש קשר חדש..." : null}
+                    {ci === 0 ? (
+                      <span className="flex items-center gap-3">
+                        <span>הוסף איש קשר חדש...</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setNewContactOpen(true);
+                          }}
+                          className="text-[12.5px] text-[var(--color-primary-strong)] underline underline-offset-2"
+                        >
+                          בטופס מלא
+                        </button>
+                      </span>
+                    ) : null}
                   </Td>
                 ))}
               </tr>
@@ -2352,15 +2458,28 @@ export function ContactsView({
 
       {excelOpen && (
         <ExcelImportExportDialog
-          items={contacts}
+          // The filtered rows, not every contact: the export used to ignore
+          // the active tab, search and filter chain entirely.
+          items={filtered}
+          totalCount={contacts.length}
           columns={mergeColumnOrderWithCustomFields(
             DEFAULT_COLUMN_ORDER,
             customFields,
-          ).map((key) => ({ key, label: labelOf(key) }))}
+          ).map((key) =>
+            // Aliases let an export with English headers ("Contact Person",
+            // "Phone Number") map itself instead of leaving the user to pick
+            // every column by hand.
+            withContactImportAliases({ key, label: labelOf(key) }),
+          )}
           getCellValue={valueOf}
           fileName="contacts.csv"
           subtitle="ייבוא או ייצוא של רשימת אנשי הקשר"
           importHelpText="גרור קובץ CSV / Excel של אנשי הקשר לכאן"
+          requireAnyOf={{
+            keys: ["fullName", "company", "phone", "email"],
+            message:
+              "יש להתאים לפחות אחת מהעמודות: שם מלא, שם העסק, טלפון או מייל — אחרת אין דרך לזהות את אנשי הקשר.",
+          }}
           // Omitting onImport hides the import tab (export-only dialog).
           onImport={
             canEdit
@@ -2394,15 +2513,15 @@ export function ContactsView({
             setNewContactOpen(false);
             setKanbanAddStatus(null);
           }}
-          onSave={async (c, files) => {
+          // Closing is the dialog's job now (it calls onClose on success), so
+          // this only reports whether the contact was actually created.
+          onSave={(c, files) =>
             // Kanban per-column add — stamp the originating column's status.
-            await addContact(
+            addContact(
               kanbanAddStatus ? { ...c, status: kanbanAddStatus } : c,
               files,
-            );
-            setNewContactOpen(false);
-            setKanbanAddStatus(null);
-          }}
+            )
+          }
         />
       )}
 
@@ -3281,10 +3400,16 @@ function NewContactDialog({
   customFields = [],
 }: {
   onClose: () => void;
-  // onSave returns a Promise so the dialog can await + show its
-  // spinner while the parent handles the server round-trip. Parents
-  // that need fire-and-forget behavior can simply not await.
-  onSave: (c: ContactInput, files?: File[]) => void | Promise<void>;
+  // Awaited so the dialog can show its spinner during the server
+  // round-trip, and so it knows when to close itself.
+  //
+  // Resolving (with anything but `false`) means saved — the dialog closes.
+  // Resolve `false` or throw to keep it open with the user's input intact;
+  // the dialog reports the failure itself.
+  onSave: (
+    c: ContactInput,
+    files?: File[],
+  ) => void | boolean | Promise<void | boolean>;
   initial?: Contact;
   defaultType?: ContactType;
   customFields?: CustomFieldDef[];
@@ -3321,7 +3446,18 @@ function NewContactDialog({
   const [birthdayAnchor, setBirthdayAnchor] = React.useState<DOMRect | null>(
     null,
   );
-  const [touched, setTouched] = React.useState<Record<string, boolean>>({});
+  // Editing an existing contact that is already missing required values shows
+  // those errors straight away rather than waiting for the field to be
+  // touched: the user opened this form to complete the record, so hiding what
+  // is outstanding until they click into it defeats the point. A brand-new
+  // contact still starts clean — every field would otherwise open in red.
+  const [touched, setTouched] = React.useState<Record<string, boolean>>(() =>
+    initial
+      ? Object.fromEntries(
+          missingRequiredContactKeys(initial).map((k) => [k, true]),
+        )
+      : {},
+  );
 
   const markTouched = (k: string) =>
     setTouched((prev) => ({ ...prev, [k]: true }));
@@ -3359,12 +3495,20 @@ function NewContactDialog({
   // button while the parent's async onSave runs. The button switches to
   // "spinner only" (no text, no icon) until the promise resolves.
   const [submitting, setSubmitting] = React.useState(false);
+  const [saveError, setSaveError] = React.useState<string | null>(null);
+  // Synchronous latch. `submitting` is React state, so two clicks landing
+  // before the re-render both read it as false and both submit — which is
+  // how one contact becomes two.
+  const inFlightRef = React.useRef(false);
+
   const submit = async () => {
     setTouched({ fullName: true, company: true, phone: true, email: true });
-    if (!valid || submitting) return;
+    if (!valid || inFlightRef.current) return;
+    inFlightRef.current = true;
+    setSaveError(null);
     setSubmitting(true);
     try {
-      await onSave({
+      const result = await onSave({
       fullName: fullName.trim(),
       company: company.trim(),
       phone: phone.trim(),
@@ -3378,9 +3522,34 @@ function NewContactDialog({
       extendedInfo,
       utm,
     }, attachments);
-    } finally {
-      setSubmitting(false);
+      // The dialog closes itself rather than trusting the parent to run a
+      // statement after its own await. That indirection is what left this
+      // dialog open after a successful save: anything that rejected midway
+      // skipped the parent's close, the click handler swallowed the rejection,
+      // and every further click wrote another contact.
+      //
+      // An explicit `false` means the save did not happen — stay open so the
+      // typed data isn't lost.
+      if (result !== false) {
+        // Leave the latch closed — the dialog is unmounting, and releasing it
+        // would re-arm the button for the frames before that happens.
+        onClose();
+        return;
+      }
+      setSaveError("שמירת איש הקשר נכשלה. נסו שוב.");
+    } catch (err) {
+      console.error("[contacts] save failed", err);
+      setSaveError(
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : "שמירת איש הקשר נכשלה. נסו שוב.",
+      );
     }
+    // Reached only when the save failed: re-arm so the user can correct and
+    // retry. (Deliberately not a `finally` — that would also run on the
+    // success path, which must stay latched.)
+    inFlightRef.current = false;
+    setSubmitting(false);
   };
 
   const inputCls = NC_INPUT_CLS;
@@ -3787,9 +3956,20 @@ function NewContactDialog({
               </div>
             )}
           </div>
+          {/* A failed save says so here rather than vanishing into an
+              unhandled rejection, which is what made a stuck dialog look
+              like a stuck button. */}
+          {saveError && (
+            <p
+              role="alert"
+              className="me-3 flex-1 text-[13px] font-medium text-[#E11D48]"
+            >
+              {saveError}
+            </p>
+          )}
           <button
             type="button"
-            onClick={submit}
+            onClick={() => void submit()}
             disabled={!valid || submitting}
             aria-busy={submitting || undefined}
             className="relative h-11 rounded-xl bg-[var(--color-fg)] px-6 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
@@ -4377,6 +4557,32 @@ export function ContactDrawer({
             </div>
           </div>
 
+          {/* Missing-required notice. The card is where someone lands after
+              spotting the marker in the grid, so it has to say the same thing
+              — and offer the fix, rather than leaving them to hunt for it. */}
+          {missingRequiredLabels(contact).length > 0 && (
+            <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-[#FFF1F3] px-3.5 py-2.5 text-[13px] text-[#9F1239] shadow-[inset_0_0_0_1px_#FDA4AF]">
+              <span className="flex items-center gap-2">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true" className="shrink-0">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 8v4.5M12 16h.01" />
+                </svg>
+                <span>
+                  חסרים שדות חובה: {missingRequiredLabels(contact).join(", ")}
+                </span>
+              </span>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setEditing(true)}
+                  className="shrink-0 font-semibold underline underline-offset-2"
+                >
+                  השלמה
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Contact action chips — DOM reversed for RTL so screen order is email → phone → WhatsApp */}
           <div className="mt-4 flex items-center gap-2 pr-[60px]">
             <a
@@ -4463,8 +4669,15 @@ export function ContactDrawer({
         onSave={async (patch, files) => {
           onSave(patch);
           if (files?.length) {
-            const ok = await onUploadFiles(contact.id, files);
-            if (ok) onSuccessToast("הפעולה בוצעה בהצלחה");
+            try {
+              const ok = await onUploadFiles(contact.id, files);
+              if (ok) onSuccessToast("הפעולה בוצעה בהצלחה");
+            } catch (err) {
+              // The edit itself is already applied — a failed attachment must
+              // not keep the dialog open and invite a second save.
+              console.error("[contacts] attachment upload failed", err);
+              onErrorToast("השינויים נשמרו, אך העלאת הקובץ נכשלה");
+            }
           }
           setEditing(false);
         }}
@@ -4474,12 +4687,198 @@ export function ContactDrawer({
   );
 }
 
+/**
+ * Styling for a cell whose required value is missing.
+ *
+ * A thin border plus a wash — deliberately quiet. This state is common and
+ * usually transient (a lead arrives from a webhook with no email, someone is
+ * still typing the row), so it has to read as "outstanding", not "error".
+ * `inset` ring rather than a border so the table's grid lines stay aligned.
+ */
+const MISSING_CELL_CLS =
+  "bg-[#FFF1F3] shadow-[inset_0_0_0_1px_#FDA4AF] rounded-[6px]";
+
+/** Placeholder shown instead of an empty value in a missing required cell. */
+function MissingFieldMarker({ colKey }: { colKey: string }) {
+  const label = CONTACT_TABLE_COLUMN_LABELS[colKey] ?? "";
+  return (
+    <span
+      className="flex items-center gap-1.5 text-[13px] font-medium text-[#E11D48]"
+      title={`${label} הוא שדה חובה וטרם מולא`}
+    >
+      <svg
+        width="13"
+        height="13"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        aria-hidden="true"
+        className="shrink-0"
+      >
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 8v4.5M12 16h.01" />
+      </svg>
+      <span>חסר {label}</span>
+    </span>
+  );
+}
+
 type CellEdit = {
   editingCell: { id: string; col: string } | null;
   start: (c: Contact, col: string) => void;
   commit: (c: Contact, col: string, raw: string) => void;
   cancel: () => void;
 };
+
+/**
+ * The "type a new contact straight into the grid" row.
+ *
+ * Sits under the last row and starts as a single "+ הוספת איש קשר" affordance.
+ * Activating it turns the row into editable cells that behave exactly like the
+ * inline editors above, so there is nothing new to learn — the difference is
+ * that nothing is persisted until the row is explicitly saved.
+ *
+ * Saving is explicit (the ✓ button / Enter on a filled row) rather than
+ * autosaving on the first typed cell: a grid that creates records as a
+ * side-effect of clicking around produces junk contacts, and a half-row the
+ * user abandons should cost nothing.
+ *
+ * Required fields are surfaced but never block the save — the same rule the
+ * rest of the app follows. A row saved without a phone number keeps its
+ * marker in the grid until someone fills it in.
+ */
+function DraftContactRow({
+  visibleColumns,
+  customFields,
+  selectionMode,
+  saving,
+  onSave,
+  onCancel,
+}: {
+  visibleColumns: { key: string; label: string }[];
+  customFields: CustomFieldDef[];
+  selectionMode: boolean;
+  saving: boolean;
+  onSave: (values: Record<string, string>) => void;
+  onCancel: () => void;
+}) {
+  const [values, setValues] = React.useState<Record<string, string>>({});
+  const [editingCol, setEditingCol] = React.useState<string | null>(
+    // Open the name for typing immediately — the row exists because the user
+    // asked to add a contact, so making them click once more is friction.
+    visibleColumns[0]?.key ?? null,
+  );
+
+  // Same rule the importer applies: a row is a contact once it carries
+  // anything that could identify a person.
+  const identified = ["fullName", "company", "phone", "email"].some((k) =>
+    (values[k] ?? "").trim(),
+  );
+
+  const commit = (colKey: string, raw: string) => {
+    setEditingCol(null);
+    setValues((v) => ({ ...v, [colKey]: raw }));
+  };
+
+  return (
+    <tr
+      className="bg-[var(--color-primary-bg)]/25 text-[14px]"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+    >
+      {selectionMode && <Td />}
+      <Td className="whitespace-nowrap text-center">
+        <span className="flex items-center justify-center gap-1">
+          <button
+            type="button"
+            onClick={() => identified && onSave(values)}
+            disabled={!identified || saving}
+            aria-label="שמירת איש הקשר"
+            title={
+              identified
+                ? "שמירה"
+                : "יש למלא שם, טלפון, מייל או שם עסק כדי לשמור"
+            }
+            className="grid h-7 w-7 place-items-center rounded-full bg-[var(--color-primary)] text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M20 6 9 17l-5-5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="ביטול"
+            className="grid h-7 w-7 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </span>
+      </Td>
+
+      {visibleColumns.map((col) => {
+        const value = values[col.key] ?? "";
+        // Read-only in the grid: stamped by the server on save.
+        const inert = col.key === "createdAt";
+        const missing = isRequiredFieldMissing(values, col.key);
+        const ltr = col.key === "email" || col.key === "phone";
+        return (
+          <Td
+            key={col.key}
+            className={[
+              ltr && !missing ? "text-left" : "",
+              missing ? MISSING_CELL_CLS : "",
+            ].join(" ")}
+            dir={ltr && !missing ? "ltr" : undefined}
+          >
+            {inert ? (
+              <span className="text-[var(--color-fg-subtle)]">—</span>
+            ) : (
+              <InlineEditCell
+                editing={editingCol === col.key}
+                editable
+                display={
+                  value ? (
+                    <span className="truncate">{value}</span>
+                  ) : missing ? (
+                    <MissingFieldMarker colKey={col.key} />
+                  ) : (
+                    <span className="text-[var(--color-fg-subtle)]">
+                      {col.label}
+                    </span>
+                  )
+                }
+                value={value}
+                kind={
+                  col.key === "status"
+                    ? "select"
+                    : contactColKind(col.key, customFields)
+                }
+                options={
+                  col.key === "type"
+                    ? CONTACT_TYPE_OPTIONS
+                    : col.key === "status"
+                      ? CONTACT_STATUSES.map((s) => ({ value: s, label: s }))
+                      : undefined
+                }
+                dir={ltr ? "ltr" : undefined}
+                placeholder={col.label}
+                onStart={() => setEditingCol(col.key)}
+                onCommit={(raw) => commit(col.key, raw)}
+                onCancel={() => setEditingCol(null)}
+              />
+            )}
+          </Td>
+        );
+      })}
+    </tr>
+  );
+}
 
 function renderContactRow(
   c: Contact,
@@ -4593,6 +4992,9 @@ function buildContactPatch(
     case "birthday":
       return { birthday: raw || null };
     case "fullName":
+      // Editable inline now that the table is a first-class entry surface;
+      // `updateContact` has always accepted it.
+      return { fullName: raw };
     case "createdAt":
     case "status":
       return null;
@@ -4642,19 +5044,22 @@ function BodyCell({
   query: string;
 }) {
   const hl = (t: string) => highlightMatch(t, query);
-  // Name opens the drawer; created date is read-only; status keeps its own
-  // dropdown. Everything else is editable inline (but not while selecting).
+  // Created date is derived; status keeps its own dropdown. Everything else —
+  // the name included, now that the table is a real entry surface — edits
+  // inline (but not while selecting rows).
   const editable =
-    !selectionMode &&
-    colKey !== "fullName" &&
-    colKey !== "createdAt" &&
-    colKey !== "status";
+    !selectionMode && colKey !== "createdAt" && colKey !== "status";
+
+  // A required field left empty. Flagged on the cell alone, never the row:
+  // a whole red row reads as "this record is broken" when the truth is "one
+  // detail is outstanding".
+  const missing = !editing && isRequiredFieldMissing(c, colKey);
 
   const wrap = (display: React.ReactNode, dir?: "ltr" | "rtl") => (
     <InlineEditCell
       editing={editing}
       editable={editable}
-      display={display}
+      display={missing ? <MissingFieldMarker colKey={colKey} /> : display}
       value={contactColEditValue(c, colKey)}
       kind={contactColKind(colKey, customFields)}
       options={colKey === "type" ? CONTACT_TYPE_OPTIONS : undefined}
@@ -4668,20 +5073,49 @@ function BodyCell({
   switch (colKey) {
     case "fullName":
       return (
-        <Td className="group p-0 font-bold text-[var(--color-fg)]">
-          {/* Whole cell is clickable (the button fills the Td with
-              `w-full h-full px-4`), not just the name text. The
-              `group` class on the Td triggers the OpenItemIndicator's
-              hover-visibility — the arrow pill at the visual left
-              fades in only while the cell is hovered. */}
-          <button
-            type="button"
-            onClick={onOpenDrawer}
-            className="flex h-full w-full items-center justify-between gap-2 px-4 text-right hover:underline"
-          >
-            <span className="min-w-0 truncate">{hl(c.fullName)}</span>
-            <OpenItemIndicator />
-          </button>
+        <Td
+          className={[
+            "group font-bold text-[var(--color-fg)]",
+            missing ? MISSING_CELL_CLS : "",
+          ].join(" ")}
+        >
+          {/* The name text edits in place like every other cell; the pill
+              opens the card.
+
+              Deliberately NOT `OpenItemIndicator`, whose arrow is `opacity-0`
+              until the row is hovered. That was fine while the whole cell
+              opened the drawer and the arrow was a hint. Now it is the only
+              way in, and a hover-only control does not exist at all on
+              touch — so this one is always visible. */}
+          <span className="flex items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate">
+              {wrap(hl(c.fullName))}
+            </span>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenDrawer();
+              }}
+              title="פתיחת כרטיס"
+              aria-label={`פתיחת כרטיס ${c.fullName || "איש קשר"}`}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-primary-bg)] hover:text-[var(--color-primary-strong)]"
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 21V11M3 21h10M3 21l8-8M14 3h7v7M21 3l-8 8" />
+              </svg>
+            </button>
+          </span>
         </Td>
       );
     case "company":
@@ -4695,8 +5129,11 @@ function BodyCell({
     case "email":
       return (
         <Td
-          className="group/cell text-left text-[var(--color-fg-muted)]"
-          dir="ltr"
+          className={[
+            "group/cell text-left text-[var(--color-fg-muted)]",
+            missing ? MISSING_CELL_CLS : "",
+          ].join(" ")}
+          dir={missing ? "rtl" : "ltr"}
         >
           {wrap(
             <span className="flex items-center justify-between gap-2">
@@ -4718,8 +5155,11 @@ function BodyCell({
     case "phone":
       return (
         <Td
-          className="group/cell text-left text-[var(--color-fg-muted)]"
-          dir="ltr"
+          className={[
+            "group/cell text-left text-[var(--color-fg-muted)]",
+            missing ? MISSING_CELL_CLS : "",
+          ].join(" ")}
+          dir={missing ? "rtl" : "ltr"}
         >
           {wrap(
             <span className="flex items-center justify-between gap-2">

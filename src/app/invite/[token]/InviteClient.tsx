@@ -21,6 +21,8 @@ export function InviteSignupCard({
   roleName: string;
 }) {
   const router = useRouter();
+  const [fullName, setFullName] = React.useState("");
+  const [phone, setPhone] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [confirm, setConfirm] = React.useState("");
   const [error, setError] = React.useState<string | null>(null);
@@ -34,6 +36,8 @@ export function InviteSignupCard({
     setBusy(true);
     const fd = new FormData();
     fd.set("token", token);
+    fd.set("fullName", fullName);
+    fd.set("phone", phone);
     fd.set("password", password);
     fd.set("confirm", confirm);
     const res = await signUpFromInviteAction(fd);
@@ -52,6 +56,33 @@ export function InviteSignupCard({
       </p>
 
       <form onSubmit={(e) => void onSubmit(e)} className="mt-6 space-y-4">
+        <label className="block text-right">
+          <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
+            שם מלא
+          </span>
+          <input
+            type="text"
+            value={fullName}
+            onChange={(e) => setFullName(e.target.value)}
+            className="mt-1 h-11 w-full rounded-xl border border-[var(--color-border)] px-4 text-[14px] outline-none focus:border-[var(--color-primary)]"
+            autoComplete="name"
+            required
+          />
+        </label>
+        <label className="block text-right">
+          <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
+            מספר טלפון
+          </span>
+          <input
+            type="tel"
+            dir="ltr"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            className="mt-1 h-11 w-full rounded-xl border border-[var(--color-border)] px-4 text-right text-[14px] outline-none focus:border-[var(--color-primary)]"
+            autoComplete="tel"
+            required
+          />
+        </label>
         <label className="block text-right">
           <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
             סיסמא

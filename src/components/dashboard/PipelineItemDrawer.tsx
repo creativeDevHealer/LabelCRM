@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
 import {
   DrawerResizeHandle,
   useDrawerResize,
@@ -20,6 +19,11 @@ import {
   SkeletonEntityList,
 } from "@/components/ui/Skeleton";
 import type { Contact } from "@/lib/db/contact-types";
+import {
+  assignableMembers,
+  type PersonOption,
+  type TeamMember,
+} from "@/lib/db/team-types";
 import {
   type DynamicFieldDef,
   type DynamicFieldValue,
@@ -55,6 +59,7 @@ import {
 } from "@/lib/allowed-attachments";
 import { TaskFormDialog } from "@/components/dashboard/TasksView";
 import { ContactDrawer } from "@/components/dashboard/ContactsView";
+import { listContactsAction } from "@/app/dashboard/contacts/actions";
 import { createTaskAction } from "@/app/dashboard/tasks/actions";
 import {
   updateContactAction,
@@ -68,6 +73,8 @@ type Props = {
   item: PipelineItem;
   pipeline: Pipeline;
   linkableContacts: Contact[];
+  /** Assignable people for the "מטפל" field — team members, not customers. */
+  teamMembers?: TeamMember[];
   currentUser: string;
   onClose: () => void;
   onUpdate: (
@@ -110,6 +117,7 @@ export function PipelineItemDrawer({
   item,
   pipeline,
   linkableContacts,
+  teamMembers = [],
   currentUser,
   onClose,
   onUpdate,
@@ -117,6 +125,23 @@ export function PipelineItemDrawer({
   onToast,
   mentionOptions = [],
 }: Props) {
+  // The two pickers below answer different questions: who the project is
+  // *with* (a contact) and who is *working* it (a team member).
+  const contactOptions = React.useMemo<PersonOption[]>(
+    () =>
+      linkableContacts.map((c) => ({
+        id: c.id,
+        fullName: c.fullName,
+        subtitle: c.company,
+        phone: c.phone,
+        email: c.email,
+      })),
+    [linkableContacts],
+  );
+  const memberOptions = React.useMemo(
+    () => assignableMembers(teamMembers),
+    [teamMembers],
+  );
   const [activities, setActivities] = React.useState<PipelineItemActivity[]>(
     [],
   );
@@ -175,11 +200,10 @@ export function PipelineItemDrawer({
   // full contact list passed in from PipelinesView). If the contact isn't
   // in scope locally (deleted, RLS hidden, etc.) we fall back to the
   // legacy navigation so the recipient at least lands on the right page.
-  const router = useRouter();
   const [openLinkedContact, setOpenLinkedContact] =
     React.useState<Contact | null>(null);
   const contactUndoRef = React.useRef<(() => void) | null>(null);
-  const goToLinkedContact = () => {
+  const goToLinkedContact = async () => {
     if (!item.contactId) {
       onToast("אין איש קשר מקושר לפריט זה");
       return;
@@ -187,9 +211,22 @@ export function PipelineItemDrawer({
     const found = linkableContacts.find((c) => c.id === item.contactId);
     if (found) {
       setOpenLinkedContact(found);
-    } else {
-      router.push(`/dashboard/contacts?openContact=${item.contactId}`);
+      return;
     }
+    // Not in the list this page was rendered with — it can be stale, or the
+    // contact may have arrived since. Re-fetch before giving up.
+    const fresh = (await listContactsAction()).find(
+      (c) => c.id === item.contactId,
+    );
+    if (fresh) {
+      setOpenLinkedContact(fresh);
+      return;
+    }
+    // Deliberately does NOT navigate to /dashboard/contacts. If the contact
+    // can't be read here it can't be read there either — the old fallback
+    // threw away the user's place in the project and landed them on a page
+    // that shows nothing.
+    onToast("לא ניתן להציג את איש הקשר — ייתכן שנמחק או שאין לך הרשאה אליו");
   };
   const handleContactSave = (patch: Partial<ContactInput>) => {
     if (!openLinkedContact) return;
@@ -530,7 +567,7 @@ export function PipelineItemDrawer({
             <QuickActionButton
               icon={<PersonPlusGlyph />}
               label="גש לאיש קשר"
-              onClick={goToLinkedContact}
+              onClick={() => void goToLinkedContact()}
             />
             <QuickActionButton
               icon={<TaskCheckGlyph />}
@@ -604,12 +641,13 @@ export function PipelineItemDrawer({
                 >
             <div className="grid grid-cols-1 gap-x-8 gap-y-5 @[560px]:grid-cols-2">
               <DrawerMeta label="קשר ל" icon={<LinkGlyph />}>
-                <ContactQuickPicker
-                  contacts={linkableContacts}
+                <PersonQuickPicker
+                  people={contactOptions}
                   current={
-                    linkableContacts.find((c) => c.id === item.contactId) ??
-                    null
+                    contactOptions.find((c) => c.id === item.contactId) ?? null
                   }
+                  searchPlaceholder="חיפוש איש קשר…"
+                  emptyText="אין אנשי קשר"
                   onPick={(c) =>
                     onUpdate(item.id, {
                       contactId: c.id,
@@ -647,12 +685,26 @@ export function PipelineItemDrawer({
               </DrawerMeta>
 
               <DrawerMeta label="מטפל" icon={<PersonGlyph />}>
-                <ContactQuickPicker
-                  contacts={linkableContacts}
+                <PersonQuickPicker
+                  people={memberOptions}
+                  // Items assigned before this field moved from contacts to
+                  // team members hold a contact id that matches no member.
+                  // Fall back to the stored name so the drawer still shows who
+                  // is on it instead of appearing unassigned.
                   current={
-                    linkableContacts.find((c) => c.id === item.assigneeId) ??
-                    null
+                    memberOptions.find((m) => m.id === item.assigneeId) ??
+                    (item.assignee
+                      ? {
+                          id: item.assigneeId ?? item.assignee,
+                          fullName: item.assignee,
+                          subtitle: "",
+                          phone: "",
+                          email: "",
+                        }
+                      : null)
                   }
+                  searchPlaceholder="חיפוש איש צוות…"
+                  emptyText="אין אנשי צוות פעילים"
                   onPick={(c) =>
                     onUpdate(item.id, {
                       assigneeId: c.id,
@@ -1468,15 +1520,19 @@ function PriorityCell({
   );
 }
 
-function ContactQuickPicker({
-  contacts,
+function PersonQuickPicker({
+  people,
   current,
+  searchPlaceholder,
+  emptyText,
   onPick,
   onClear,
 }: {
-  contacts: Contact[];
-  current: Contact | null;
-  onPick: (c: Contact) => void;
+  people: PersonOption[];
+  current: PersonOption | null;
+  searchPlaceholder: string;
+  emptyText: string;
+  onPick: (p: PersonOption) => void;
   onClear: () => void;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -1492,14 +1548,14 @@ function ContactQuickPicker({
     return () => document.removeEventListener("mousedown", onPointer);
   }, [open]);
 
-  const filtered = contacts
+  const filtered = people
     .filter((c) => {
       if (current && c.id === current.id) return false;
       if (!search.trim()) return true;
       const q = search.toLowerCase();
       return (
         c.fullName.toLowerCase().includes(q) ||
-        c.company.toLowerCase().includes(q) ||
+        c.subtitle.toLowerCase().includes(q) ||
         c.phone.includes(q) ||
         c.email.toLowerCase().includes(q)
       );
@@ -1547,12 +1603,12 @@ function ContactQuickPicker({
             autoFocus
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="חיפוש איש קשר…"
+            placeholder={searchPlaceholder}
             className="block w-full border-b border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)]"
           />
           {filtered.length === 0 && (
             <p className="px-3 py-4 text-center text-[12px] text-[var(--color-fg-muted)]">
-              אין תוצאות
+              {search.trim() ? "אין תוצאות" : emptyText}
             </p>
           )}
           {filtered.map((c) => (

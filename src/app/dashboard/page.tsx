@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { billingReadAllowed } from "@/lib/billing/access";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getDashboardSnapshot, defaultDashboardRange } from "@/lib/db/dashboard";
+import { getDashboardLayout } from "@/lib/db/dashboard-layout";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 
 /**
@@ -36,6 +37,9 @@ export default async function DashboardPage() {
   const userEmail = (claims.email as string | undefined) ?? "";
   const profile = await getCurrentProfile();
   const canRead = await billingReadAllowed();
+  // Read with the snapshot, not from the client after mount: a layout that
+  // arrives later means hidden widgets render on every reload and then vanish.
+  const layout = canRead ? await getDashboardLayout() : null;
   const snapshot = canRead
     ? await getDashboardSnapshot()
     : {
@@ -55,7 +59,13 @@ export default async function DashboardPage() {
   const greetingName =
     extractFirstName(profile?.full_name) ?? userEmail.split("@")[0] ?? "";
 
-  return <DashboardView greetingName={greetingName} snapshot={snapshot} />;
+  return (
+    <DashboardView
+      greetingName={greetingName}
+      snapshot={snapshot}
+      initialLayout={layout}
+    />
+  );
 }
 
 function extractFirstName(fullName: string | null | undefined): string | null {

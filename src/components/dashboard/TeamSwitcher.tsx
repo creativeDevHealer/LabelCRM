@@ -108,10 +108,17 @@ export function TeamSwitcher({
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="flex h-9 items-center gap-2 rounded-full border border-[var(--color-border-soft)] bg-white px-3 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+        title={currentName}
+        className="flex h-9 max-w-full items-center gap-2 rounded-full border border-[var(--color-border-soft)] bg-white px-2.5 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] sm:px-3"
       >
         <TeamLogo url={currentTeam?.logoUrl ?? ""} name={currentName} size={20} />
-        <span className="max-w-[160px] truncate">{currentName}</span>
+        {/* The name is the first thing to give ground as the header narrows —
+            the logo and chevron still identify the control, and the full name
+            is in the tooltip and the open menu. A fixed 160px cap here is what
+            pushed the chip into the search bar on mid-size screens. */}
+        <span className="max-w-[72px] truncate sm:max-w-[110px] lg:max-w-[160px]">
+          {currentName}
+        </span>
         <ChevronGlyph open={open} />
       </button>
 

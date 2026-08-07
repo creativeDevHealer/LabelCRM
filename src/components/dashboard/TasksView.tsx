@@ -2166,7 +2166,10 @@ export function TasksView({
 
       {excelOpen && (
         <ExcelImportExportDialog
-          items={contacts}
+          // `contacts` is the full task list here; `filtered` is what the
+          // user is actually looking at.
+          items={filtered}
+          totalCount={contacts.length}
           columns={columnOrder.map((key) => ({
             key,
             label: labelOf(key),

@@ -16,6 +16,9 @@ import { DatePicker } from "@/components/ui/DatePicker";
 import { DatePickerField } from "@/components/ui/DatePickerField";
 import { TimePickerField } from "@/components/ui/TimePickerField";
 import type { Contact } from "@/lib/db/contact-types";
+import { assignableMembers, type PersonOption } from "@/lib/db/team-types";
+import { listActiveTeamMembersAction } from "@/app/dashboard/users/actions";
+import { ConfirmDeleteDialog } from "@/components/dashboard/TasksView";
 
 /**
  * "אירוע חדש" — minimal first-pass event-create dialog. Title, date+time
@@ -76,6 +79,7 @@ export function NewEventDialog({
   initialMode = "event",
   initialValues,
   editingEventId,
+  onDelete,
   googleConnected = false,
   onClose,
   onSave,
@@ -130,6 +134,10 @@ export function NewEventDialog({
     participants?: string[];
   };
   editingEventId?: string;
+  /** Delete this event. Only supplied in edit mode; when omitted the delete
+   *  button is hidden. The dialog confirms before calling it — undo is the
+   *  caller's job, since only it holds the row snapshot needed to restore. */
+  onDelete?: () => void;
   /** Whether Google Calendar is connected for this user. Real Meet rooms
    *  can only be provisioned through Google, so the "add Meet" affordance
    *  is disabled (with a hint) when this is false. */
@@ -173,6 +181,7 @@ export function NewEventDialog({
         return d;
       })();
   const isEdit = !!editingEventId;
+  const [confirmingDelete, setConfirmingDelete] = React.useState(false);
 
   const [title, setTitle] = React.useState(initialValues?.title ?? "");
   const [description, setDescription] = React.useState(
@@ -737,6 +746,19 @@ export function NewEventDialog({
             (visual left), "ביטול" as a centered text link next to it,
             error inline at the visual right when present. */}
         <div className="flex items-center gap-4 px-4 pb-5 pt-2 sm:px-6">
+          {/* Deliberately at the opposite end from "עדכן/שמור" so a
+              destructive action is never adjacent to the one users click
+              reflexively. Edit mode only — there is nothing to delete
+              while creating. */}
+          {isEdit && onDelete && (
+            <button
+              type="button"
+              onClick={() => setConfirmingDelete(true)}
+              className="text-[14px] font-medium text-[#FF2056] transition-colors hover:underline"
+            >
+              מחיקה
+            </button>
+          )}
           {error && (
             <span className="text-[13px] font-medium text-[#FF2056]">
               {error}
@@ -799,6 +821,26 @@ export function NewEventDialog({
             // the user isn't left with an unconfigured "custom" rule.
             setRecurrence("none");
             setCustomRecurrenceOpen(false);
+          }}
+        />
+      )}
+
+      {confirmingDelete && onDelete && (
+        <ConfirmDeleteDialog
+          title={mode === "task" ? "מחיקת משימה" : "מחיקת אירוע"}
+          message={
+            mode === "task"
+              ? "האם למחוק את המשימה? ניתן לבטל את הפעולה מיד לאחר המחיקה."
+              : "האם למחוק את האירוע? ניתן לבטל את הפעולה מיד לאחר המחיקה."
+          }
+          onCancel={() => setConfirmingDelete(false)}
+          onConfirm={() => {
+            setConfirmingDelete(false);
+            // Close first: the caller removes the row and shows the undo
+            // toast, and leaving an edit dialog open over a deleted event
+            // would let the user "save" it back into existence.
+            onClose();
+            onDelete();
           }}
         />
       )}
@@ -1485,6 +1527,16 @@ function BellIcon() {
  *     external email addresses) if Enter is pressed without a contact
  *     match, OR on blur if the field has content.
  * --------------------------------------------------------------------- */
+/** A pickable participant: a colleague or a CRM contact, normalised so the
+ *  list can mix both. `label` is what becomes the chip. */
+type ParticipantSuggestion = {
+  key: string;
+  label: string;
+  name: string;
+  email: string;
+  isTeamMember: boolean;
+};
+
 function ParticipantsChipPicker({
   value,
   onChange,
@@ -1509,6 +1561,21 @@ function ParticipantsChipPicker({
   const wrapRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
+  // Colleagues are participants too. The picker only ever searched contacts,
+  // so there was no way to put a teammate on an event — only customers and
+  // leads. Fetched here rather than threaded through every caller, matching
+  // how the tasks assignee picker sources the same roster.
+  const [teamMembers, setTeamMembers] = React.useState<PersonOption[]>([]);
+  React.useEffect(() => {
+    let live = true;
+    void listActiveTeamMembersAction().then((m) => {
+      if (live) setTeamMembers(assignableMembers(m));
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
   // Click-outside closes the suggestion dropdown.
   React.useEffect(() => {
     if (!open) return;
@@ -1521,7 +1588,7 @@ function ParticipantsChipPicker({
 
   const filtered = React.useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return [] as Contact[];
+    if (!q) return [] as ParticipantSuggestion[];
     // Skip contacts already added (matched via either their name or
     // their email, both of which can end up as the chip label).
     // The filter matches ONLY name + email — company isn't searched
@@ -1529,18 +1596,46 @@ function ParticipantsChipPicker({
     // results (the user expects participants to be searched by their
     // own identity, not by who they work for).
     const taken = new Set(items.map((it) => it.toLowerCase()));
-    return contacts
-      .filter((c) => {
-        const nameKey = c.fullName.trim().toLowerCase();
-        const emailKey = c.email?.trim().toLowerCase() ?? "";
-        if (taken.has(nameKey)) return false;
-        if (emailKey && taken.has(emailKey)) return false;
-        return (
-          nameKey.includes(q) || (emailKey && emailKey.includes(q))
-        );
-      })
-      .slice(0, 8);
-  }, [query, contacts, items]);
+
+    const usable = (name: string, email: string) => {
+      const nameKey = name.trim().toLowerCase();
+      const emailKey = email.trim().toLowerCase();
+      if (nameKey && taken.has(nameKey)) return false;
+      if (emailKey && taken.has(emailKey)) return false;
+      return nameKey.includes(q) || (!!emailKey && emailKey.includes(q));
+    };
+
+    const out: ParticipantSuggestion[] = [];
+    // Colleagues first: on a shared calendar they are the likelier pick, and
+    // it makes the new capability visible instead of buried under customers.
+    for (const m of teamMembers) {
+      if (!usable(m.fullName, m.email)) continue;
+      out.push({
+        key: `member-${m.id}`,
+        label: m.fullName.trim() || m.email.trim(),
+        name: m.fullName.trim() || m.email.trim(),
+        email: m.email.trim(),
+        isTeamMember: true,
+      });
+    }
+    // Same person can exist as both a colleague and a contact row.
+    const memberEmails = new Set(
+      out.map((o) => o.email.toLowerCase()).filter(Boolean),
+    );
+    for (const c of contacts) {
+      const email = c.email?.trim() ?? "";
+      if (email && memberEmails.has(email.toLowerCase())) continue;
+      if (!usable(c.fullName, email)) continue;
+      out.push({
+        key: `contact-${c.id}`,
+        label: c.fullName.trim(),
+        name: c.fullName.trim(),
+        email,
+        isTeamMember: false,
+      });
+    }
+    return out.slice(0, 8);
+  }, [query, contacts, teamMembers, items]);
 
   const addItem = (label: string) => {
     const t = label.trim();
@@ -1648,7 +1743,7 @@ function ParticipantsChipPicker({
               // an email (external participant). Anything else stays
               // in the input so the user can correct it.
               if (filtered.length > 0) {
-                addItem(filtered[0].fullName.trim());
+                addItem(filtered[0].label);
               } else {
                 tryAddExternal(query);
               }
@@ -1671,7 +1766,7 @@ function ParticipantsChipPicker({
         <div className="absolute inset-x-0 top-full z-30 mt-1 max-h-[220px] overflow-y-auto rounded-xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)]">
           {filtered.map((c) => (
             <button
-              key={c.id}
+              key={c.key}
               type="button"
               // `onMouseDown` (with preventDefault) fires BEFORE the
               // input's `onBlur`, which is the only way to stop the
@@ -1683,17 +1778,31 @@ function ParticipantsChipPicker({
               onMouseDown={(e) => {
                 e.preventDefault();
                 setQuery("");
-                addItem(c.fullName.trim());
+                addItem(c.label);
                 inputRef.current?.focus();
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-right text-[13px] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
-              <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[#9DD9B8] text-[10px] font-bold text-white">
-                {participantInitials(c.fullName)}
+              <span
+                className={[
+                  "grid h-6 w-6 shrink-0 place-items-center rounded-full text-[10px] font-bold text-white",
+                  // Colour separates the two kinds at a glance, so a colleague
+                  // is never mistaken for a customer of the same name.
+                  c.isTeamMember ? "bg-[var(--color-primary)]" : "bg-[#9DD9B8]",
+                ].join(" ")}
+              >
+                {participantInitials(c.name)}
               </span>
               <span className="min-w-0 flex-1 text-right">
-                <span className="block truncate font-semibold text-[var(--color-fg)]">
-                  {c.fullName}
+                <span className="flex items-center gap-1.5">
+                  <span className="min-w-0 truncate font-semibold text-[var(--color-fg)]">
+                    {c.name}
+                  </span>
+                  {c.isTeamMember && (
+                    <span className="shrink-0 rounded-full bg-[var(--color-primary-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary-strong)]">
+                      צוות
+                    </span>
+                  )}
                 </span>
                 {c.email && (
                   <span

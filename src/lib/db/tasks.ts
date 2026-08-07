@@ -164,15 +164,27 @@ export async function updateTask(
     row.linked_entity_type = patch.linkedEntityType;
   if (patch.customFields !== undefined) row.custom_fields = patch.customFields;
 
+  // An empty patch reaches PostgREST as `update({})`, which fails with a raw
+  // parser error that then gets shown to whoever asked for the change.
+  if (Object.keys(row).length === 0) {
+    return { error: "לא התקבלו שדות לעדכון" };
+  }
+
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("tasks")
     .update(row)
     .eq("id", id)
     .select(SELECT)
-    .single();
+    .maybeSingle();
 
-  if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
+  if (error) return { error: error.message };
+  // Zero rows means the row is gone or RLS hid it — the update was refused,
+  // not malformed. `.single()` used to turn this into "Cannot coerce the
+  // result to a single JSON object", which reads as a system fault.
+  if (!data) {
+    return { error: "המשימה לא נמצאה או שאין לך הרשאה לעדכן אותה" };
+  }
   return { data: rowToTask(data as TaskRow) };
 }
 

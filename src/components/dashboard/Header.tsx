@@ -34,39 +34,41 @@ export function Header({
     // and post-translation DOM. Main-content translation still works.
     <header
       translate="no"
-      className="relative flex h-[80px] shrink-0 items-center justify-end gap-3 border-b border-[var(--color-border-soft)] bg-white px-4 sm:gap-5 sm:px-6 lg:px-8"
+      className="relative flex h-[80px] shrink-0 items-center justify-end gap-3 border-b border-[var(--color-border-soft)] bg-white px-4 sm:gap-4 sm:px-6 lg:gap-5 lg:px-8"
     >
-      {/* Search bar — absolutely centered in the header so it stays in the
-          middle regardless of how much room the profile cluster takes.
-          Live cross-entity command palette (contacts / pipeline / tasks /
-          documents) with ⌘K focus and keyboard navigation. */}
+      {/* Live cross-entity command palette (contacts / pipeline / tasks /
+          documents) with ⌘K focus and keyboard navigation. Sized by the
+          flex row rather than absolutely positioned — see GlobalSearch. */}
       <GlobalSearch />
 
-      {/* Team switcher chip — sits between the search bar and the
-          notification cluster on the RTL end. Lists every team the
-          user can switch into (their owned team + any team they
-          accepted an invitation to). Clicking sets a cookie and
-          full-reloads the page. */}
-      {currentTeamName && <TeamSwitcher initialTeamName={currentTeamName} />}
+      {/* Everything on the RTL end (left), kept as one non-shrinking group so
+          the search can only ever take the space this cluster does not need.
+          `justify-end` on the header keeps the group flush left on narrow
+          screens, where the search is hidden entirely. */}
+      <div className="flex shrink-0 items-center gap-3 sm:gap-4 lg:gap-5">
+        {/* Team switcher chip. Lists every team the user can switch into
+            (their owned team + any team they accepted an invitation to).
+            Clicking sets a cookie and full-reloads the page. */}
+        {currentTeamName && <TeamSwitcher initialTeamName={currentTeamName} />}
 
-      {/* Spec 14 — bell now opens the full Notification Center
-          slide-in panel (Unread / Read / All tabs). The dropdown
-          chrome is gone; the bell is just a launcher with a live
-          unread-count badge. */}
-      <NotificationLauncher />
+        {/* Spec 14 — bell opens the full Notification Center slide-in panel
+            (Unread / Read / All tabs) and carries a live unread badge. */}
+        <NotificationLauncher />
 
-      {/* Divider between notification and profile. */}
-      <span
-        aria-hidden="true"
-        className="h-8 w-px shrink-0 bg-[var(--color-border-soft)]"
-      />
+        {/* Divider between notification and profile. Dropped on narrow
+            screens, where the gap alone is enough separation and every
+            pixel is contested. */}
+        <span
+          aria-hidden="true"
+          className="hidden h-8 w-px shrink-0 bg-[var(--color-border-soft)] sm:block"
+        />
 
-      {/* Profile cluster — RTL end (left). Click opens the user dropdown. */}
-      <ProfileMenu
-        fullName={fullName}
-        role={role}
-        avatarUrl={avatarUrl ?? null}
-      />
+        <ProfileMenu
+          fullName={fullName}
+          role={role}
+          avatarUrl={avatarUrl ?? null}
+        />
+      </div>
     </header>
   );
 }

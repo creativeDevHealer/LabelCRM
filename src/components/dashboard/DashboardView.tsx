@@ -16,10 +16,10 @@ import type {
 } from "@/lib/db/dashboard";
 import {
   generateDashboardInsightsAction,
-  getDashboardLayoutAction,
   refreshDashboardAction,
   saveDashboardLayoutAction,
 } from "@/app/dashboard/dashboard-actions";
+import type { DashboardLayout } from "@/lib/db/dashboard-layout";
 // Shared task drawer + create dialog — clicking a widget row opens the full
 // editable drawer IN PLACE (same as the Tasks page / assistant), and
 // "+ משימה חדשה" creates in place (spec 15).
@@ -127,6 +127,30 @@ const DEFAULT_WIDGET_ORDER: WidgetKey[] = [
 const STORAGE_KEY_ORDER = "labelcrm-dashboard-widget-order";
 const STORAGE_KEY_HIDDEN = "labelcrm-dashboard-widget-hidden";
 
+/**
+ * Normalise a stored layout into renderable state.
+ *
+ * Tolerates anything: unknown keys (a widget that was removed since the layout
+ * was saved) are dropped, and widgets added since are appended in their default
+ * position rather than vanishing. An empty/absent order falls back to the
+ * default — but an empty `hidden` is taken literally, since "nothing hidden" is
+ * a legitimate saved state.
+ */
+function resolveLayout(layout: DashboardLayout | null | undefined): {
+  order: WidgetKey[];
+  hidden: Set<WidgetKey>;
+} {
+  const known = (k: string): k is WidgetKey =>
+    (DEFAULT_WIDGET_ORDER as string[]).includes(k);
+
+  const valid = (layout?.order ?? []).filter(known);
+  const missing = DEFAULT_WIDGET_ORDER.filter((k) => !valid.includes(k));
+  return {
+    order: valid.length > 0 ? [...valid, ...missing] : DEFAULT_WIDGET_ORDER,
+    hidden: new Set((layout?.hidden ?? []).filter(known)),
+  };
+}
+
 /* ===========================================================================
  * Entry — the full dashboard view
  * ========================================================================= */
@@ -134,14 +158,26 @@ const STORAGE_KEY_HIDDEN = "labelcrm-dashboard-widget-hidden";
 export function DashboardView({
   greetingName,
   snapshot: initialSnapshot,
+  initialLayout = null,
 }: {
   greetingName: string;
   snapshot: DashboardSnapshot;
+  /** The saved layout, read on the server so the first paint is already
+   *  correct. Null when this user has never saved one. */
+  initialLayout?: DashboardLayout | null;
 }) {
   const [snapshot, setSnapshot] = React.useState(initialSnapshot);
   const [snapshotLoading, setSnapshotLoading] = React.useState(false);
-  const [order, setOrder] = React.useState<WidgetKey[]>(DEFAULT_WIDGET_ORDER);
-  const [hidden, setHidden] = React.useState<Set<WidgetKey>>(new Set());
+  // Seeded from the server, NOT fetched in an effect. Hidden widgets used to
+  // render on every reload and then disappear once a client-side round-trip
+  // resolved — the layout has to be known before the first paint, which means
+  // it has to arrive as a prop.
+  const [order, setOrder] = React.useState<WidgetKey[]>(
+    () => resolveLayout(initialLayout).order,
+  );
+  const [hidden, setHidden] = React.useState<Set<WidgetKey>>(
+    () => resolveLayout(initialLayout).hidden,
+  );
   const [customizeOpen, setCustomizeOpen] = React.useState(false);
 
   // Spec 14 — clicking a widget row opens the full editable drawer IN PLACE
@@ -165,55 +201,40 @@ export function DashboardView({
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
   const { toast, showToast, dismissToast } = useToast();
 
-  // Hydrate layout — DB first, localStorage fallback. The DB read
-  // happens in parallel with the page render; until it resolves we
-  // use the default order so the UI doesn't flash.
+  // One-shot rescue for layouts that only ever lived in localStorage — users
+  // who last customised the dashboard before it was persisted server-side.
+  //
+  // This is the only path that can still flash, because localStorage is not
+  // readable on the server. It heals itself: the layout is copied to the
+  // database immediately, so every later load is server-rendered like everyone
+  // else's. Skipped entirely once a saved layout exists.
   React.useEffect(() => {
+    if (initialLayout) return;
     let cancelled = false;
-    (async () => {
-      // 1. Try DB.
-      try {
-        const dbLayout = await getDashboardLayoutAction();
-        if (cancelled) return;
-        if (dbLayout && dbLayout.order.length > 0) {
-          applyLayoutString(dbLayout.order, dbLayout.hidden);
-          return;
-        }
-      } catch {
-        /* fall through to localStorage */
-      }
+    try {
+      const rawOrder = localStorage.getItem(STORAGE_KEY_ORDER);
+      const rawHidden = localStorage.getItem(STORAGE_KEY_HIDDEN);
+      if (!rawOrder && !rawHidden) return;
+
+      const stored = resolveLayout({
+        order: rawOrder ? (JSON.parse(rawOrder) as string[]) : [],
+        hidden: rawHidden ? (JSON.parse(rawHidden) as string[]) : [],
+      });
       if (cancelled) return;
-      // 2. Fallback: localStorage (for users who haven't synced yet,
-      //    or before the migration has run).
-      try {
-        const rawOrder = localStorage.getItem(STORAGE_KEY_ORDER);
-        const rawHidden = localStorage.getItem(STORAGE_KEY_HIDDEN);
-        applyLayoutString(
-          rawOrder ? (JSON.parse(rawOrder) as string[]) : [],
-          rawHidden ? (JSON.parse(rawHidden) as string[]) : [],
-        );
-      } catch {
-        /* corrupt storage — fall back to defaults */
-      }
-    })();
+      setOrder(stored.order);
+      setHidden(stored.hidden);
+      void saveDashboardLayoutAction({
+        order: stored.order,
+        hidden: [...stored.hidden],
+      });
+    } catch {
+      /* corrupt storage — keep the defaults already on screen */
+    }
     return () => {
       cancelled = true;
     };
-    // We only ever hydrate once on mount.
-     
-  }, []);
-
-  const applyLayoutString = (rawOrder: string[], rawHidden: string[]) => {
-    const valid = rawOrder.filter((k): k is WidgetKey =>
-      (DEFAULT_WIDGET_ORDER as string[]).includes(k),
-    );
-    const missing = DEFAULT_WIDGET_ORDER.filter((k) => !valid.includes(k));
-    if (valid.length > 0) setOrder([...valid, ...missing]);
-    const validHidden = rawHidden.filter((k) =>
-      (DEFAULT_WIDGET_ORDER as string[]).includes(k),
-    ) as WidgetKey[];
-    setHidden(new Set(validHidden));
-  };
+    // Runs once: `initialLayout` is fixed for the lifetime of the page.
+  }, [initialLayout]);
 
   // Debounced DB write — batches rapid drag events. localStorage is
   // updated immediately so a tab refresh during the debounce window

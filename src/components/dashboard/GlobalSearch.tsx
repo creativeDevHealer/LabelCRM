@@ -160,15 +160,26 @@ export function GlobalSearch() {
   return (
     <div
       ref={wrapperRef}
-      // Hidden below md — on phones the centered command palette would
-      // collide with the notification/profile cluster. From md it shows
-      // narrower (the persistent sidebar is gone but width is still tight),
-      // regaining the full 520px design width at lg.
-      className="absolute left-1/2 top-1/2 hidden w-full max-w-[320px] -translate-x-1/2 -translate-y-1/2 md:block lg:max-w-[520px]"
+      // In flow, not absolutely centered. It used to be positioned at
+      // `left-1/2` regardless of the header cluster's width, so it had no way
+      // to know how much room the team switcher and profile actually needed —
+      // and simply overlapped them once the window narrowed.
+      //
+      // As a flex item it grows into whatever space is left, capped at the
+      // 520px design width, and `mx-auto` absorbs the remaining free space so
+      // it still reads as centered when the header is wide.
+      //
+      // Still hidden below md: at that width there is no room for a search
+      // field and the cluster, and shrinking it further makes it unusable
+      // rather than merely tight.
+      className="relative mx-auto hidden min-w-0 max-w-[320px] flex-1 md:block lg:max-w-[520px]"
     >
       <label
         ref={labelRef}
-        className="flex h-11 w-full items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4"
+        // Focus ring matters more here than on a normal input: the search box
+        // is always on screen, so pressing ⌘K used to produce no visible
+        // change at all — the shortcut landed, but looked like it did nothing.
+        className="flex h-11 w-full items-center gap-3 rounded-full bg-[var(--color-bg-soft)] px-4 transition-shadow focus-within:bg-white focus-within:ring-2 focus-within:ring-[var(--color-primary)]"
       >
         <SearchIcon
           size={18}
@@ -181,10 +192,19 @@ export function GlobalSearch() {
           onChange={(e) => setQuery(e.target.value)}
           onFocus={() => setOpen(true)}
           onKeyDown={onKeyDown}
-          placeholder="חיפוש מהיר בדשבורד..."
+          // Names what is actually searchable. "חיפוש מהיר בדשבורד" described
+          // where the box lives rather than what it finds, which left the
+          // whole control — shortcut included — reading as decoration.
+          placeholder="חיפוש אנשי קשר, פרויקטים, משימות, פגישות ומסמכים..."
           className="min-w-0 flex-1 bg-transparent text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-muted)]"
         />
-        <div className="flex shrink-0 items-center gap-1">
+        {/* The badge is a hint, not a control — but it sits at the far end of
+            a 520px bar, so on its own it reads as a stray pill. The tooltip
+            makes it self-explanatory on hover. */}
+        <div
+          className="flex shrink-0 items-center gap-1"
+          title={`${shortcutKey}+K — מעבר מהיר לחיפוש מכל מקום במערכת`}
+        >
           <Kbd>{shortcutKey}</Kbd>
           <Kbd>K</Kbd>
         </div>

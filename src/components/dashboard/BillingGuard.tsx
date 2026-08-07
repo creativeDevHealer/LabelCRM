@@ -2,8 +2,8 @@
 
 import * as React from "react";
 import { BILLING_PLANS } from "@/lib/db/settings-types";
-import type { BillingSubscription } from "@/lib/db/billing-types";
-import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
+import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
+import { graceRemaining, subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import {
   createHostedFieldsCheckoutAction,
@@ -33,13 +33,27 @@ function daysUntil(iso: string | null): number | null {
  * without keys are never gated). When it is, a lapsed/absent subscription
  * renders a blocking full-screen paywall over the dashboard; an in-trial
  * subscription renders a slim countdown banner instead.
+ *
+ * When `canStartTrial` is set the paywall leads with the free trial rather
+ * than the price. That is the path a member who joined someone else's team
+ * takes on first entering a team of their own: they never saw the onboarding
+ * plan step, so this is the only place their one trial is ever offered.
+ *
+ * `grace` covers the third state: a team that imported its CRM at onboarding
+ * and chose to pay later. While the grant is live they see a countdown of the
+ * actions left, not a paywall; once it is spent the paywall returns with copy
+ * that explains why, rather than the generic "your subscription lapsed".
  */
 export function BillingGuard({
   subscription,
   enforced,
+  canStartTrial = false,
+  grace = null,
 }: {
   subscription: BillingSubscription | null;
   enforced: boolean;
+  canStartTrial?: boolean;
+  grace?: BillingGrace | null;
 }) {
   const [checkout, setCheckout] = React.useState<Extract<
     HostedFieldsCheckoutResult,
@@ -71,7 +85,12 @@ export function BillingGuard({
 
   if (!enforced) return null;
 
-  const hasAccess = subscriptionGrantsAccess(subscription);
+  const graceActive = grace?.active === true;
+  // A live grant is access in its own right — the server already decided this
+  // (resolveBillingGate); mirroring it here keeps the overlay off the screen.
+  const hasAccess = subscriptionGrantsAccess(subscription) || graceActive;
+  // Had a grant, no longer live: budget spent or window closed.
+  const graceSpent = grace != null && !grace.active;
 
   const successDialog = successVariant && (
     <BillingSuccessDialog
@@ -84,7 +103,14 @@ export function BillingGuard({
   const startCheckout = async (plan: PaidPlanId) => {
     setPendingPlan(plan);
     try {
-      const res = await createHostedFieldsCheckoutAction({ plan, cadence: "monthly" });
+      const res = await createHostedFieldsCheckoutAction({
+        plan,
+        cadence: "monthly",
+        // Trial checkout only tokenises the card; the first charge lands when
+        // the trial ends. The server re-checks eligibility, so a stale page
+        // cannot mint a second trial.
+        mode: canStartTrial ? "trial" : undefined,
+      });
       if (res.ok) setCheckout(res);
     } finally {
       setPendingPlan(null);
@@ -102,6 +128,27 @@ export function BillingGuard({
   };
 
   if (hasAccess) {
+    if (graceActive && grace) {
+      const left = graceRemaining(grace);
+      return (
+        <>
+          <div
+            dir="rtl"
+            className="flex items-center justify-center gap-2 bg-[var(--color-primary)]/10 px-4 py-1.5 text-[12.5px] font-medium text-[var(--color-primary)]"
+          >
+            <span>
+              {left > 0
+                ? `נותרו ${left} פעולות לפני הוספת אמצעי תשלום`
+                : "יש להוסיף אמצעי תשלום כדי להמשיך"}
+            </span>
+            <a href="/dashboard/settings?tab=billing" className="underline">
+              הוספת אמצעי תשלום
+            </a>
+          </div>
+          {successDialog}
+        </>
+      );
+    }
     if (subscription?.trialActive) {
       const days = daysUntil(subscription.trialEndsAt);
       return (
@@ -134,10 +181,23 @@ export function BillingGuard({
     >
       <div className="max-h-[92dvh] w-full max-w-[560px] overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.3)] sm:p-8">
         <h2 className="text-center text-[18px] font-extrabold text-[var(--color-fg)] sm:text-[20px]">
-          נדרש מנוי פעיל
+          {graceSpent
+            ? "זה הזמן להוסיף אמצעי תשלום"
+            : canStartTrial
+              ? "התחילו 30 ימים חינם"
+              : "נדרש מנוי פעיל"}
         </h2>
         <p className="mt-2 text-center text-[13.5px] text-[var(--color-fg-muted)]">
-          המנוי שלך אינו פעיל. בחר מסלול כדי להמשיך להשתמש במערכת.
+          {/* A "pay later" user never lapsed — they reached an agreed limit.
+              Naming what they got keeps the return of the paywall from feeling
+              like a bait-and-switch. */}
+          {graceSpent
+            ? canStartTrial
+              ? `השתמשת ב-${grace?.actionLimit ?? 0} הפעולות הראשונות ללא כרטיס. הוסיפו כרטיס לאימות כדי להמשיך — 30 הימים הראשונים ללא עלות, והנתונים שייבאת נשארים במקומם.`
+              : "השתמשת בתקופת ההתנסות ללא כרטיס. בחרו מסלול כדי להמשיך — הנתונים שייבאת נשארים במקומם."
+            : canStartTrial
+              ? "בחרו מסלול והתחילו תקופת ניסיון של 30 ימים. לא תחויבו היום."
+              : "המנוי שלך אינו פעיל. בחר מסלול כדי להמשיך להשתמש במערכת."}
         </p>
         <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
           {PAID_PLANS.map((plan) => (
@@ -163,13 +223,22 @@ export function BillingGuard({
                   / חודש
                 </span>
               </div>
+              {canStartTrial && (
+                <div className="mt-1 text-[12px] font-medium text-[var(--color-primary)]">
+                  30 ימים ראשונים ללא עלות
+                </div>
+              )}
               <button
                 type="button"
                 disabled={pendingPlan !== null}
                 onClick={() => void startCheckout(plan.id)}
                 className="mt-4 inline-flex h-[44px] items-center justify-center rounded-xl bg-[var(--color-primary)] text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-70"
               >
-                {pendingPlan === plan.id ? "טוען…" : "בחירת מסלול"}
+                {pendingPlan === plan.id
+                  ? "טוען…"
+                  : canStartTrial
+                    ? "התחלת ניסיון חינם"
+                    : "בחירת מסלול"}
               </button>
             </div>
           ))}

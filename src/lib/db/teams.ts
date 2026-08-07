@@ -292,23 +292,34 @@ export async function listTeamMembers(teamId: string): Promise<{
   if (!memberships?.length) return { memberships: [], users: new Map() };
 
   const userIds = memberships.map((m) => m.user_id);
-  const { data: profiles } = await supabase
-    .from("profiles")
-    .select("id, full_name, avatar_url")
-    .in("id", userIds);
 
-  // Email lives on auth.users — RLS doesn't let us join. Fall back to
-  // empty string; the UI will show the full_name only.
+  // Resolved through `team_member_profiles()`, NOT a direct select on
+  // `profiles`. That table's RLS is `auth.uid() = id`, so selecting it here
+  // returned only the caller's own row — every teammate came back nameless and
+  // the UI rendered them all as "משתמש". The rpc is security-definer and
+  // returns identity fields only (see 20260807120000_team_member_profiles.sql).
+  const { data: identities } = await supabase.rpc("team_member_profiles", {
+    p_team_id: teamId,
+  });
+  const byId = new Map(
+    ((identities ?? []) as {
+      user_id: string;
+      full_name: string;
+      email: string;
+      avatar_url: string;
+    }[]).map((r) => [r.user_id, r]),
+  );
+
   const users = new Map<
     string,
     { id: string; email: string | null; fullName: string; avatarUrl: string }
   >();
   for (const id of userIds) {
-    const p = profiles?.find((x) => x.id === id);
+    const p = byId.get(id);
     users.set(id, {
       id,
-      email: null,
-      fullName: p?.full_name ?? "",
+      email: p?.email?.trim() || null,
+      fullName: p?.full_name?.trim() ?? "",
       avatarUrl: p?.avatar_url ?? "",
     });
   }
@@ -323,6 +334,55 @@ export async function listTeamMembers(teamId: string): Promise<{
     })),
     users,
   };
+}
+
+/**
+ * Identity of everyone holding a membership in `teamId`.
+ *
+ * `team_members` (the roster the users page edits) and `team_memberships`
+ * (who actually accepted an invitation and can sign in) are separate tables,
+ * and nothing keeps them in step — accepting an invitation creates a
+ * membership but no roster row. Callers that need "everyone on this team"
+ * have to consult both.
+ */
+export async function listTeamMemberIdentities(teamId: string): Promise<
+  { userId: string; fullName: string; email: string; avatarUrl: string }[]
+> {
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc("team_member_profiles", {
+    p_team_id: teamId,
+  });
+  if (error || !data) return [];
+  return (
+    data as {
+      user_id: string;
+      full_name: string;
+      email: string;
+      avatar_url: string;
+    }[]
+  ).map((r) => ({
+    userId: r.user_id,
+    fullName: (r.full_name ?? "").trim(),
+    email: (r.email ?? "").trim(),
+    avatarUrl: r.avatar_url ?? "",
+  }));
+}
+
+/**
+ * Whether `email` already belongs to a member of `teamId`.
+ *
+ * Resolved through `team_member_profiles()` because `profiles` is readable
+ * own-row only — a direct lookup would always say "no" for everyone but the
+ * caller, which is how an invitation to an existing member became possible.
+ */
+export async function isTeamMemberEmail(
+  teamId: string,
+  email: string,
+): Promise<boolean> {
+  const needle = email.trim().toLowerCase();
+  if (!needle) return false;
+  const identities = await listTeamMemberIdentities(teamId);
+  return identities.some((i) => i.email.toLowerCase() === needle);
 }
 
 /** Pending invitations on a team. */

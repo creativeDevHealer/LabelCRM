@@ -33,6 +33,31 @@ export type BillingInvoice = {
   transactionIndex: string | null;
 };
 
+/**
+ * A team's "skip and pay later" grant — temporary access given to a team that
+ * imported its CRM during onboarding instead of paying on the spot.
+ *
+ * `active` is computed by the database (see `billing_grace()`), which is the
+ * only place that can compare `expiresAt` against a trustworthy clock. Clients
+ * render `remaining` but must not decide access from it.
+ */
+export type BillingGrace = {
+  actionsUsed: number;
+  actionLimit: number;
+  /** Contacts present when the grant was issued — the import it was given for. */
+  importedContacts: number;
+  grantedAt: string;
+  expiresAt: string;
+  exhaustedAt: string | null;
+  active: boolean;
+};
+
+/** Actions left before the paywall returns. Never negative. */
+export function graceRemaining(grace: BillingGrace | null): number {
+  if (!grace) return 0;
+  return Math.max(0, grace.actionLimit - grace.actionsUsed);
+}
+
 /** True when the subscription currently grants access (paid or in-trial). */
 export function subscriptionGrantsAccess(
   sub: BillingSubscription | null,

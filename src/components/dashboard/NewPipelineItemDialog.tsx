@@ -7,6 +7,11 @@ import { DatePickerField } from "@/components/ui/DatePickerField";
 import { Dropdown } from "@/components/ui/Dropdown";
 import type { Contact } from "@/lib/db/contact-types";
 import {
+  assignableMembers,
+  type PersonOption,
+  type TeamMember,
+} from "@/lib/db/team-types";
+import {
   type DynamicFieldDef,
   type DynamicFieldValue,
   type Pipeline,
@@ -22,6 +27,9 @@ type Props = {
    *  drawer's "Add Opportunity" quick action). */
   initialContactId?: string;
   linkableContacts: Contact[];
+  /** Who can be made responsible for the project. Team members, not
+   *  contacts — a customer is who the project is *with*, never who works it. */
+  teamMembers?: TeamMember[];
   onClose: () => void;
   onSave: (input: PipelineItemInput) => void | Promise<void>;
   /** Hide the "Linked Contact" field. Set by callers that already know
@@ -36,10 +44,26 @@ export function NewPipelineItemDialog({
   initialStageKey,
   initialContactId,
   linkableContacts,
+  teamMembers = [],
   onClose,
   onSave,
   hideLinkedContact = false,
 }: Props) {
+  const contactOptions = React.useMemo<PersonOption[]>(
+    () =>
+      linkableContacts.map((c) => ({
+        id: c.id,
+        fullName: c.fullName,
+        subtitle: c.company,
+        phone: c.phone,
+        email: c.email,
+      })),
+    [linkableContacts],
+  );
+  const memberOptions = React.useMemo(
+    () => assignableMembers(teamMembers),
+    [teamMembers],
+  );
   const [title, setTitle] = React.useState("");
   const [description, setDescription] = React.useState("");
   const [stageKey, setStageKey] = React.useState(
@@ -73,8 +97,8 @@ export function NewPipelineItemDialog({
   const reminderRef = React.useRef<HTMLButtonElement>(null);
 
   const recipient = linkableContacts.find((c) => c.id === contactId) ?? null;
-  const assignedContact =
-    linkableContacts.find((c) => c.id === assigneeId) ?? null;
+  const assignedMember =
+    memberOptions.find((m) => m.id === assigneeId) ?? null;
 
   const submit = async () => {
     if (!title.trim()) {
@@ -91,8 +115,8 @@ export function NewPipelineItemDialog({
       contactPhone: recipient?.phone ?? "",
       contactEmail: recipient?.email ?? "",
       source: source.trim(),
-      assigneeId: assignedContact?.id ?? null,
-      assignee: assignedContact?.fullName ?? "",
+      assigneeId: assignedMember?.id ?? null,
+      assignee: assignedMember?.fullName ?? "",
       priority,
       valueAmount: valueAmount.trim() ? Number(valueAmount) : null,
       deadline,
@@ -173,10 +197,12 @@ export function NewPipelineItemDialog({
               linked. */}
           {!hideLinkedContact && (
             <Field label="איש קשר">
-              <ContactSelect
-                contacts={linkableContacts}
+              <PersonSelect
+                people={contactOptions}
                 value={contactId}
                 onChange={setContactId}
+                placeholder="בחר איש קשר…"
+                emptyText="לא נמצאו אנשי קשר"
               />
             </Field>
           )}
@@ -192,10 +218,12 @@ export function NewPipelineItemDialog({
           </Field>
 
           <Field label="מטפל">
-            <ContactSelect
-              contacts={linkableContacts}
+            <PersonSelect
+              people={memberOptions}
               value={assigneeId}
               onChange={setAssigneeId}
+              placeholder="בחר איש צוות…"
+              emptyText="אין אנשי צוות פעילים — ניתן להזמין דרך ניהול משתמשים"
             />
           </Field>
 
@@ -343,17 +371,26 @@ export function NewPipelineItemDialog({
   );
 }
 
-/** Rich contact picker — trigger looks like a Dropdown, but the menu shows
+/** Rich person picker — trigger looks like a Dropdown, but the menu shows
  *  avatar + name + phone/email per row plus a search input on top.
- *  Mirrors the recipient picker in DocumentDrawerPanel. */
-function ContactSelect({
-  contacts,
+ *  Mirrors the recipient picker in DocumentDrawerPanel.
+ *
+ *  Takes `PersonOption`s rather than `Contact`s so the same control can offer
+ *  contacts for "who the project is with" and team members for "who is
+ *  responsible" — the two are not interchangeable, and typing it to `Contact`
+ *  is what let customers be listed as assignees. */
+function PersonSelect({
+  people,
   value,
   onChange,
+  placeholder,
+  emptyText,
 }: {
-  contacts: Contact[];
+  people: PersonOption[];
   value: string;
   onChange: (id: string) => void;
+  placeholder: string;
+  emptyText: string;
 }) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
@@ -381,16 +418,16 @@ function ContactSelect({
     };
   }, [open]);
 
-  const current = contacts.find((c) => c.id === value) ?? null;
-  const filtered = contacts
-    .filter((c) => {
+  const current = people.find((p) => p.id === value) ?? null;
+  const filtered = people
+    .filter((p) => {
       if (!search.trim()) return true;
       const q = search.toLowerCase();
       return (
-        c.fullName.toLowerCase().includes(q) ||
-        c.company.toLowerCase().includes(q) ||
-        c.phone.includes(q) ||
-        c.email.toLowerCase().includes(q)
+        p.fullName.toLowerCase().includes(q) ||
+        p.subtitle.toLowerCase().includes(q) ||
+        p.phone.includes(q) ||
+        p.email.toLowerCase().includes(q)
       );
     })
     .slice(0, 30);
@@ -429,7 +466,7 @@ function ContactSelect({
             </span>
           </span>
         ) : (
-          <span className="text-[var(--color-fg-subtle)]">בחר איש קשר…</span>
+          <span className="text-[var(--color-fg-subtle)]">{placeholder}</span>
         )}
       </button>
 
@@ -455,14 +492,14 @@ function ContactSelect({
               autoFocus
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="חיפוש איש קשר / יישות..."
+              placeholder="חיפוש לפי שם, טלפון או מייל..."
               className="min-w-0 flex-1 bg-transparent text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)]"
             />
           </div>
           <div className="max-h-[260px] overflow-y-auto py-1">
             {filtered.length === 0 && (
               <p className="px-3 py-4 text-center text-[12px] text-[var(--color-fg-muted)]">
-                אין תוצאות
+                {search.trim() ? "אין תוצאות" : emptyText}
               </p>
             )}
             {filtered.map((c) => {
@@ -504,9 +541,9 @@ function ContactSelect({
                         {c.email}
                       </span>
                     )}
-                    {!c.phone && !c.email && c.company && (
+                    {!c.phone && !c.email && c.subtitle && (
                       <span className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]">
-                        {c.company}
+                        {c.subtitle}
                       </span>
                     )}
                   </span>

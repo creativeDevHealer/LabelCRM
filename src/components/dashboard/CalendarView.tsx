@@ -1141,6 +1141,13 @@ export function CalendarView({
           // Spec 6.3 — edit-mode props. Both fall back to undefined in
           // create mode so the dialog behaves identically to before.
           editingEventId={editingEvent?.id}
+          // Delete was only reachable from the quick-view and the right-click
+          // menu — never from the dialog people open to change an event.
+          onDelete={
+            editingEvent && canEdit
+              ? () => handleDeleteEvent(editingEvent.id)
+              : undefined
+          }
           googleConnected={gcalStatus.connected}
           initialValues={
             editingEvent

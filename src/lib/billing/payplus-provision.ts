@@ -38,6 +38,7 @@ import {
   type PaidPlanId,
 } from "@/lib/payplus/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
+import { claimTrialGrant, personalTeamId } from "@/lib/billing/team-scope";
 import {
   notifySubscriptionPaid,
   notifyTrialStarted,
@@ -52,6 +53,9 @@ export type PayplusProvisionResult =
   | { outcome: "not_approved" }
   | { outcome: "unknown_session" }
   | { outcome: "admin_unavailable" }
+  // See TranzilaProvisionResult — one lifetime trial per person, refused here
+  // if the pre-checkout guard was bypassed. Nothing was charged.
+  | { outcome: "trial_unavailable" }
   | { outcome: "db_error"; message: string };
 
 export async function applyPayplusCheckoutResult(
@@ -68,7 +72,7 @@ export async function applyPayplusCheckoutResult(
   const { data: session, error: sessionErr } = await admin
     .from("payplus_checkout_sessions")
     .select(
-      "id, user_id, plan_id, cadence, checkout_mode, status, amount_total, attribution",
+      "id, user_id, team_id, plan_id, cadence, checkout_mode, status, amount_total, attribution",
     )
     .eq("id", sessionId)
     .maybeSingle();
@@ -84,6 +88,15 @@ export async function applyPayplusCheckoutResult(
   const plan = session.plan_id as PaidPlanId;
   const cadence = (session.cadence as Cadence) ?? "monthly";
   const userId = session.user_id as string;
+  // Subscriptions are keyed by team; sessions opened before team-scoped
+  // billing shipped carry no team_id, so fall back to the buyer's personal
+  // team — where the migration put their existing subscription.
+  const teamId =
+    (session.team_id as string | null) ?? (await personalTeamId(admin, userId));
+  if (!teamId) {
+    console.error(`payplus-${via}: no team for session`, { sessionId, userId });
+    return { outcome: "db_error", message: "no owning team for checkout" };
+  }
   const mode = session.checkout_mode as string;
   const isTrial = mode === "trial";
   const isUpdateCard = mode === "update_card";
@@ -162,7 +175,7 @@ export async function applyPayplusCheckoutResult(
           callback: payload,
         },
       })
-      .eq("user_id", userId);
+      .eq("team_id", teamId);
     if (error) {
       console.error(`payplus-${via}: card update failed`, error.message);
       return { outcome: "db_error", message: error.message };
@@ -173,7 +186,8 @@ export async function applyPayplusCheckoutResult(
   const chargeAmount = resolveChargeAmount(plan, cadence);
 
   const baseRow = {
-    user_id: userId,
+    team_id: teamId,
+    purchased_by_user_id: userId,
     plan_id: plan,
     cadence,
     product_identifier: resolveProductIdentifier(plan, cadence),
@@ -191,6 +205,12 @@ export async function applyPayplusCheckoutResult(
     if (renewalTokenMissing) {
       console.warn(`payplus-${via}: trial missing token/customer_uid`, { sessionId });
       return { outcome: "not_approved" };
+    }
+    // One trial per person, claimed atomically — a second team starts unpaid
+    // rather than on another free month.
+    if (!(await claimTrialGrant(admin, userId, teamId))) {
+      console.warn(`payplus-${via}: trial already used`, { sessionId, userId });
+      return { outcome: "trial_unavailable" };
     }
     const { error } = await admin.from("billing_subscriptions").upsert(
       {
@@ -263,7 +283,7 @@ export async function applyPayplusCheckoutResult(
         attribution,
       },
     },
-    { onConflict: "user_id" },
+    { onConflict: "team_id" },
   );
   if (error) {
     console.error(`payplus-${via}: billing upsert failed`, error.message);

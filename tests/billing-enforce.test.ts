@@ -2,13 +2,24 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { BillingSubscription } from "@/lib/db/billing-types";
 
 const getCurrentSubscription = vi.fn();
+const trialAvailable = vi.fn();
 const isTranzilaConfigured = vi.fn();
+const getCurrentGrace = vi.fn();
+const consumeGraceAction = vi.fn();
 
 vi.mock("@/lib/db/billing", () => ({
   getCurrentSubscription: () => getCurrentSubscription(),
+  trialAvailable: () => trialAvailable(),
 }));
 vi.mock("@/lib/tranzila/client", () => ({
   isTranzilaConfigured: () => isTranzilaConfigured(),
+}));
+// Real grace lookups reach for cookies() and blow up outside a request scope.
+// This suite covers the subscription path only — the grant path has its own
+// suite in billing-grace.test.ts — so stub it to "no grant, nothing to spend".
+vi.mock("@/lib/billing/grace", () => ({
+  getCurrentGrace: () => getCurrentGrace(),
+  consumeGraceAction: () => consumeGraceAction(),
 }));
 
 import {
@@ -41,6 +52,8 @@ function activeSub(overrides: Partial<BillingSubscription> = {}): BillingSubscri
 beforeEach(() => {
   vi.clearAllMocks();
   delete process.env.BILLING_ENFORCE;
+  getCurrentGrace.mockResolvedValue(null);
+  consumeGraceAction.mockResolvedValue(false);
 });
 
 describe("billingEnforced", () => {
@@ -61,8 +74,16 @@ describe("resolveBillingGate", () => {
   it("grants access without a DB read when enforcement is off", async () => {
     isTranzilaConfigured.mockReturnValue(true); // flag unset -> not enforced
     const gate = await resolveBillingGate();
-    expect(gate).toEqual({ enforced: false, hasAccess: true, subscription: null });
+    expect(gate).toEqual({
+      enforced: false,
+      hasAccess: true,
+      subscription: null,
+      canStartTrial: false,
+      grace: null,
+    });
     expect(getCurrentSubscription).not.toHaveBeenCalled();
+    expect(trialAvailable).not.toHaveBeenCalled();
+    expect(getCurrentGrace).not.toHaveBeenCalled();
   });
 
   it("reflects the subscription when enforced", async () => {
@@ -72,6 +93,38 @@ describe("resolveBillingGate", () => {
     const gate = await resolveBillingGate();
     expect(gate.enforced).toBe(true);
     expect(gate.hasAccess).toBe(true);
+  });
+
+  it("never offers a trial to someone who already has access", async () => {
+    process.env.BILLING_ENFORCE = "true";
+    isTranzilaConfigured.mockReturnValue(true);
+    getCurrentSubscription.mockResolvedValue(activeSub());
+    const gate = await resolveBillingGate();
+    expect(gate.canStartTrial).toBe(false);
+    // Not even asked — an active subscriber can't be shown a trial offer.
+    expect(trialAvailable).not.toHaveBeenCalled();
+  });
+
+  it("offers a trial in an unpaid team when the person still has theirs", async () => {
+    // The invited-member case: they joined someone else's paid team, never saw
+    // the onboarding plan step, and have now switched into a team of their own.
+    process.env.BILLING_ENFORCE = "true";
+    isTranzilaConfigured.mockReturnValue(true);
+    getCurrentSubscription.mockResolvedValue(null);
+    trialAvailable.mockResolvedValue(true);
+    const gate = await resolveBillingGate();
+    expect(gate.hasAccess).toBe(false);
+    expect(gate.canStartTrial).toBe(true);
+  });
+
+  it("shows paid plans only once the trial has been consumed", async () => {
+    process.env.BILLING_ENFORCE = "true";
+    isTranzilaConfigured.mockReturnValue(true);
+    getCurrentSubscription.mockResolvedValue(null);
+    trialAvailable.mockResolvedValue(false);
+    const gate = await resolveBillingGate();
+    expect(gate.hasAccess).toBe(false);
+    expect(gate.canStartTrial).toBe(false);
   });
 });
 

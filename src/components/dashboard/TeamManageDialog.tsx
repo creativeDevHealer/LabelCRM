@@ -32,6 +32,7 @@ type Member = {
   membershipId: string;
   userId: string;
   fullName: string;
+  email: string;
   avatarUrl: string;
   roleId: string | null;
   joinedAt: string;
@@ -239,7 +240,12 @@ export function TeamManageDialog({
         onClick={(e) => e.stopPropagation()}
         className="dialog-anim-card flex w-full max-w-[540px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
       >
+        {/* Source order is [title, close] so that under dir="rtl" the title
+            lands at the RTL start (right) and the close button at the RTL end
+            (left) — matching every other dialog in the app. Reversed here, the
+            close button was rendering where the title belongs. */}
         <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
+          <h2 className="text-[17px] font-bold text-[var(--color-fg)]">ניהול צוות</h2>
           <button
             type="button"
             onClick={onClose}
@@ -249,7 +255,6 @@ export function TeamManageDialog({
           >
             <XGlyph />
           </button>
-          <h2 className="text-[17px] font-bold text-[var(--color-fg)]">ניהול צוות</h2>
         </div>
 
         <div className="max-h-[70vh] space-y-6 overflow-y-auto px-4 py-5 sm:px-6">
@@ -301,7 +306,15 @@ export function TeamManageDialog({
             ) : (
               <ul className="space-y-1">
                 {members.map((m) => {
-                  const displayName = m.fullName.trim() || "משתמש";
+                  // Name first, email second, placeholder only as a last
+                  // resort. A roster of identical "משתמש" rows is unusable —
+                  // you can't tell who to promote or remove.
+                  const name = m.fullName.trim();
+                  const email = m.email.trim();
+                  const displayName = name || email || "משתמש ללא שם";
+                  // Only a secondary line when it adds something the title
+                  // doesn't already say.
+                  const secondary = name && email ? email : "";
                   const isRowBusy = rowBusy === m.userId;
                   return (
                     <li
@@ -320,8 +333,18 @@ export function TeamManageDialog({
                           {initials(displayName)}
                         </span>
                       )}
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--color-fg)]">
-                        {displayName}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
+                          {displayName}
+                        </span>
+                        {secondary && (
+                          <span
+                            dir="ltr"
+                            className="block truncate text-right text-[11px] text-[var(--color-fg-muted)]"
+                          >
+                            {secondary}
+                          </span>
+                        )}
                       </span>
                       {m.isOwner ? (
                         <span className="shrink-0 rounded-full bg-[var(--color-primary-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary-strong)]">

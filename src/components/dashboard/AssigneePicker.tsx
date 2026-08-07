@@ -93,16 +93,31 @@ export function AssigneePicker({
     };
   }, [open]);
 
+  /**
+   * What this member is shown as, and stored as.
+   *
+   * `Task.assignee` is a plain string keyed on the member's name, so a member
+   * whose profile has no name yet used to render as a blank row that stored an
+   * empty assignee when clicked — indistinguishable from "not in the list".
+   * Falling back to the email keeps such a member both visible and assignable.
+   */
+  const labelOf = React.useCallback(
+    (m: TeamMember) => m.fullName.trim() || m.email.trim(),
+    [],
+  );
+
   const filtered = React.useMemo(() => {
+    // Nothing to label with means nothing to store — never offer the row.
+    const usable = members.filter((m) => labelOf(m));
     const q = query.trim().toLowerCase();
-    if (!q) return members;
-    return members.filter(
+    if (!q) return usable;
+    return usable.filter(
       (m) =>
         m.fullName.toLowerCase().includes(q) ||
         (m.email && m.email.toLowerCase().includes(q)) ||
         (m.phone && m.phone.includes(q)),
     );
-  }, [members, query]);
+  }, [members, query, labelOf]);
 
   const triggerCls =
     size === "sm"
@@ -190,7 +205,8 @@ export function AssigneePicker({
                 </p>
               ) : (
                 filtered.map((m) => {
-                  const active = m.fullName === value;
+                  const label = labelOf(m);
+                  const active = label === value;
                   return (
                     <button
                       key={m.id}
@@ -198,7 +214,7 @@ export function AssigneePicker({
                       role="option"
                       aria-selected={active}
                       onClick={() => {
-                        onChange(m.fullName);
+                        onChange(label);
                         setOpen(false);
                       }}
                       className={[
@@ -209,11 +225,11 @@ export function AssigneePicker({
                       ].join(" ")}
                     >
                       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[#9DD9B8] text-[11px] font-bold text-white">
-                        {initials(m.fullName)}
+                        {initials(label)}
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-[13px] font-semibold text-[var(--color-fg)]">
-                          {m.fullName}
+                          {label}
                         </span>
                         {(m.email || m.phone) && (
                           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--color-fg-muted)]">

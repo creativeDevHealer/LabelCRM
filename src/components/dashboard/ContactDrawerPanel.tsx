@@ -483,9 +483,13 @@ function EntityCard({
             <UnlinkGlyph />
           </button>
         )}
-        <span className="grid h-7 w-7 place-items-center">
-          <ChevronGlyph open={false} />
-        </span>
+        {/* No chevron here.
+            It was decoration, not a control — a plain <span>, so it was never
+            clickable, while the whole row already is (role="button",
+            cursor-pointer, hover background). Worse, a chevron reads as
+            "navigate" or "expand" when the row actually opens an edit panel,
+            and it rendered even on non-interactive cards where nothing
+            happens on click at all. The remaining icons are real actions. */}
       </div>
     </div>
   );
@@ -1173,7 +1177,15 @@ export function ContactDrawerPanel({
               iconBg="#E8F0FF"
               defaultOpen
             >
-              <MainContactDetailsForm contact={contact} onSave={onSave} />
+              <MainContactDetailsForm
+                contact={contact}
+                onSave={onSave}
+                // The real links, not the legacy `linkedProcesses` string.
+                linkedProjects={liveOpportunities
+                  .filter(opportunityMatches)
+                  .map((o) => ({ id: o.id, title: o.title }))}
+                onLinkProject={() => setAttachKind("process")}
+              />
             </DrawerSection>
           ),
 
@@ -2318,6 +2330,23 @@ export function ContactDrawerPanel({
           meetings={attachMeetings}
           documents={attachDocuments}
           onClose={() => setAttachKind(null)}
+          onCreate={
+            attachKind === "process"
+              ? () => {
+                  if (pipelines.length === 0) {
+                    onErrorToast(
+                      "אין פרויקט מוגדר. יש להגדיר פרויקט במודול הפרויקטים תחילה",
+                    );
+                    return;
+                  }
+                  // Hand off to the same dialog the section CTA uses; it
+                  // creates the project already linked to this contact.
+                  setAttachKind(null);
+                  setPipelineForDialog(pipelines[0]);
+                  setPipelineDialogOpen(true);
+                }
+              : undefined
+          }
           onPick={async (recordId) => {
             try {
               if (attachKind === "task") {
@@ -2542,6 +2571,7 @@ function AttachExistingPicker({
   documents,
   onClose,
   onPick,
+  onCreate,
 }: {
   kind: "task" | "process" | "meeting" | "signature";
   tasks: Task[];
@@ -2550,6 +2580,8 @@ function AttachExistingPicker({
   documents: CrmDocument[];
   onClose: () => void;
   onPick: (recordId: string) => void | Promise<void>;
+  /** Offered when the list is empty, so "nothing to attach" isn't a dead end. */
+  onCreate?: () => void;
 }) {
   const [query, setQuery] = React.useState("");
 
@@ -2647,11 +2679,26 @@ function AttachExistingPicker({
         </div>
         <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto">
           {filtered.length === 0 ? (
-            <p className="px-5 py-8 text-center text-[13px] text-[var(--color-fg-subtle)]">
-              {rows.length === 0
-                ? "אין רשומות זמינות"
-                : "אין תוצאות לחיפוש"}
-            </p>
+            <div className="px-5 py-8 text-center">
+              <p className="text-[13px] text-[var(--color-fg-subtle)]">
+                {rows.length === 0
+                  ? "אין רשומות זמינות"
+                  : "אין תוצאות לחיפוש"}
+              </p>
+              {/* Nothing to attach is a dead end otherwise — offer the way
+                  out rather than making the user close this, navigate to the
+                  projects module, create one, and come back. */}
+              {onCreate && (
+                <button
+                  type="button"
+                  onClick={onCreate}
+                  className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-full border border-dashed border-[var(--color-primary)] px-4 text-[13px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]"
+                >
+                  <span className="text-[15px] leading-none">+</span>
+                  <span>יצירת פרויקט חדש</span>
+                </button>
+              )}
+            </div>
           ) : (
             <ul>
               {filtered.map((r) => (

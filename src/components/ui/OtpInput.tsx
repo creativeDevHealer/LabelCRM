@@ -10,11 +10,16 @@ type Props = {
 };
 
 /**
- * RTL-friendly OTP input.
+ * OTP input — laid out LEFT-TO-RIGHT inside an otherwise RTL page.
  *
- * Logical index 0 = first digit typed (rendered visually on the RIGHT in RTL).
- * Container uses dir="rtl" so the user types right-to-left.
- * Latin digits inside each cell stay LTR via dir="ltr" on the input itself.
+ * The page is Hebrew, but a 6-digit code is not Hebrew text: it is read and
+ * transcribed left-to-right from an email. Rendering the cells RTL put the
+ * first digit in the rightmost box, so anyone copying a code by eye entered it
+ * mirrored. Only the surrounding prose is RTL; the code itself follows the
+ * digits.
+ *
+ * Logical index 0 = first digit = leftmost cell, and arrow keys follow the
+ * same visual order.
  */
 export function OtpInput({ length = 6, value, onChange, autoFocus }: Props) {
   const refs = React.useRef<(HTMLInputElement | null)[]>([]);
@@ -66,11 +71,12 @@ export function OtpInput({ length = 6, value, onChange, autoFocus }: Props) {
         focus(i - 1);
         return;
       }
-      if (e.key === "ArrowRight" && i > 0) {
+      // Visual order is LTR, so the arrows mean what they look like.
+      if (e.key === "ArrowLeft" && i > 0) {
         e.preventDefault();
         focus(i - 1);
       }
-      if (e.key === "ArrowLeft" && i < length - 1) {
+      if (e.key === "ArrowRight" && i < length - 1) {
         e.preventDefault();
         focus(i + 1);
       }
@@ -86,7 +92,7 @@ export function OtpInput({ length = 6, value, onChange, autoFocus }: Props) {
   };
 
   return (
-    <div dir="rtl" className="flex items-center gap-2.5">
+    <div dir="ltr" className="flex items-center gap-2.5">
       {Array.from({ length }).map((_, i) => {
         const filled = Boolean(value[i]);
         return (

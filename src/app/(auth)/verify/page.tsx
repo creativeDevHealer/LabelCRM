@@ -24,6 +24,17 @@ function VerifyForm() {
   const [info, setInfo] = React.useState<string | null>(null);
   const [pending, startTransition] = React.useTransition();
   const [resending, startResending] = React.useTransition();
+  // Seconds left before "send again" is allowed. Supabase enforces its own
+  // per-email limit; without a visible cooldown the button stays clickable,
+  // users press it repeatedly, and every press after the first is refused —
+  // which reads as "resend is broken" rather than "too soon".
+  const [cooldown, setCooldown] = React.useState(0);
+
+  React.useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((s) => s - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
 
   const token = code.join("");
 
@@ -48,8 +59,12 @@ function VerifyForm() {
     setInfo(null);
     startResending(async () => {
       const result = await resendSignupOtp(email);
-      if (result?.error) setError(result.error);
-      else setInfo("שלחנו קוד חדש לתיבת הדוא׳ל שלך");
+      if (result?.error) {
+        setError(result.error);
+        return;
+      }
+      setInfo("שלחנו קוד חדש לתיבת הדוא׳ל שלך. הגעה עשויה לקחת דקה.");
+      setCooldown(60);
     });
   };
 
@@ -78,10 +93,14 @@ function VerifyForm() {
           <button
             type="button"
             onClick={handleResend}
-            disabled={resending || !email}
+            disabled={resending || !email || cooldown > 0}
             className="font-medium text-[var(--color-primary-strong)] hover:underline disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {resending ? "שולח..." : "שלח שוב"}
+            {resending
+              ? "שולח..."
+              : cooldown > 0
+                ? `שלח שוב (${cooldown})`
+                : "שלח שוב"}
           </button>
         </p>
 

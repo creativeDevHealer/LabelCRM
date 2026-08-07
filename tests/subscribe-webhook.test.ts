@@ -161,6 +161,48 @@ describe("marketing subscribe webhook", () => {
     expect(body.landing_url).toBe("https://x.io/?utm_source=fb");
   });
 
+  it("carries paid-search attribution and request signals on signup_completed", async () => {
+    // These arrive in the landing URL and were previously dropped, so the
+    // scenario saw nothing for keyword-level or Google Ads traffic.
+    await notifySignupCompleted({
+      userId: "u1",
+      attribution: {
+        utm_source: "google",
+        utm_term: "crm בעברית",
+        utm_content: "headline-b",
+        utm_keyword: "crm",
+        utm_device: "mobile",
+        gclid: "Cj0KEQ",
+      },
+      clientIpAddress: "203.0.113.9",
+      clientUserAgent: "Mozilla/5.0",
+    });
+    const body = sentBody(fetchMock);
+    expect(body.utm_term).toBe("crm בעברית");
+    expect(body.utm_content).toBe("headline-b");
+    expect(body.utm_keyword).toBe("crm");
+    expect(body.utm_device).toBe("mobile");
+    expect(body.gclid).toBe("Cj0KEQ");
+    expect(body.user_agent_ip).toBe("203.0.113.9");
+    expect(body.user_agent).toBe("Mozilla/5.0");
+  });
+
+  it("sends explicit nulls for the new fields too, so Make's mapping is stable", async () => {
+    await notifySignupCompleted({ userId: "u1" });
+    const body = sentBody(fetchMock);
+    for (const key of [
+      "utm_term",
+      "utm_content",
+      "utm_keyword",
+      "utm_device",
+      "gclid",
+      "user_agent_ip",
+      "user_agent",
+    ]) {
+      expect(body).toHaveProperty(key, null);
+    }
+  });
+
   it("sends explicit nulls when there is no attribution, so Make's mapping is stable", async () => {
     await notifySubscriptionPaid({
       userId: "u1",

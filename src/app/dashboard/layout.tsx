@@ -33,8 +33,13 @@ export default async function DashboardLayout({
   // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
   // when Tranzila is configured — otherwise there's no way to pay, so we
   // never gate. This prevents a config-less deploy from locking everyone out.
-  const { enforced: enforceBilling, hasAccess, subscription } =
-    await resolveBillingGate();
+  const {
+    enforced: enforceBilling,
+    hasAccess,
+    subscription,
+    canStartTrial,
+    grace,
+  } = await resolveBillingGate();
 
   // Dev Corrections §16 + client request (2026-07-17): the sidebar upgrade
   // upsell is fully hidden for now. The card/pill components and the
@@ -93,7 +98,12 @@ export default async function DashboardLayout({
           />
         }
       >
-        <BillingGuard subscription={subscription} enforced={enforceBilling} />
+        <BillingGuard
+          subscription={subscription}
+          enforced={enforceBilling}
+          canStartTrial={canStartTrial}
+          grace={grace}
+        />
         {/* When enforcement is on and access has lapsed we deliberately do NOT
             render protected pages — BillingGuard's paywall overlays the empty
             area, and no page data is fetched/streamed server-side. */}

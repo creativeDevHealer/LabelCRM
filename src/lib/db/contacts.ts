@@ -183,6 +183,12 @@ export async function createContacts(
   const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
+  // A bulk insert must send the same columns for every row: PostgREST derives
+  // one column list for the batch, so a `created_at` present on only some rows
+  // would be sent as NULL for the rest and trip the NOT NULL default. Decide
+  // once for the whole batch, then give every row an explicit value.
+  const importsDates = inputs.some((i) => i.createdAt);
+  const now = new Date().toISOString();
   const rows = inputs.map((input) => ({
     user_id: userId,
     team_id: teamId,
@@ -198,6 +204,8 @@ export async function createContacts(
     custom_fields: input.customFields ?? {},
     extended_info: input.extendedInfo ?? EMPTY_EXTENDED,
     utm: input.utm ?? EMPTY_UTM,
+    // Omitted entirely for ordinary creation so the column default applies.
+    ...(importsDates ? { created_at: input.createdAt ?? now } : {}),
   }));
 
   const { data, error } = await supabase

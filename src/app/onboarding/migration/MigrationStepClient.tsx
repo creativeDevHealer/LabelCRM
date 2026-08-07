@@ -27,19 +27,20 @@ import {
   CONTACT_EXTENDED_COLUMNS,
   CONTACT_UTM_COLUMNS,
   importedRowToContactInput,
+  withContactImportAliases,
   type ContactInput,
 } from "@/lib/db/contact-types";
 
-/** Columns the migration importer tries to recognize in the uploaded file. */
+/** Columns the migration importer tries to recognize in the uploaded file.
+ *  `createdAt` is included: a migration is exactly the case where the previous
+ *  system's "date added" is worth keeping. Aliases let English-headed exports
+ *  map themselves — this step has no manual mapping UI to fall back on. */
 const CONTACT_IMPORT_COLUMNS = [
-  ...CONTACT_CORE_COLUMNS.filter((c) => c.key !== "createdAt").map((c) => ({
-    key: c.key,
-    label: c.label,
-  })),
+  ...CONTACT_CORE_COLUMNS.map((c) => ({ key: c.key, label: c.label })),
   ...CONTACT_EXTENDED_COLUMNS.map((c) => ({ key: c.key, label: c.label })),
   ...CONTACT_UTM_COLUMNS.map((c) => ({ key: c.key, label: c.label })),
   { key: CONTACT_BIRTHDAY_COLUMN.key, label: CONTACT_BIRTHDAY_COLUMN.label },
-];
+].map(withContactImportAliases);
 
 export function MigrationStepClient({ userId }: { userId: string }) {
   const router = useRouter();
@@ -329,16 +330,25 @@ export function MigrationStepClient({ userId }: { userId: string }) {
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
           >
+            {/* Names the decision instead of asking "are you sure?" about
+                nothing in particular — with a vague title the buttons carry
+                the entire meaning, which is how "המשך העלאה" (stay and
+                upload) got read as "המשך הלאה" (carry on / skip). */}
             <h2
               id="skip-modal-title"
               className="text-[22px] font-bold text-[var(--color-fg)]"
             >
-              האם אתה בטוח?
+              לדלג על ייבוא הנתונים?
             </h2>
             <p className="mt-2 text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
               העלאת קובץ Excel תעזור לארגן את כל הנתונים אוטומטית ב-CRM. ללא
               קובץ, תצטרך להוסיף את הלקוחות והלידים באופן ידני.
             </p>
+            {/* Both labels name their OUTCOME rather than a direction.
+                "המשך" is deliberately absent from the button that does not
+                move the user forward — it was one letter away from "המשך
+                הלאה" and sat on the dark button, so the safe choice looked
+                like the one that proceeds. */}
             <div className="mt-6 flex justify-end gap-3">
               <button
                 type="button"
@@ -346,7 +356,7 @@ export function MigrationStepClient({ userId }: { userId: string }) {
                 disabled={pending}
                 className="inline-flex h-[44px] items-center rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {pending ? <SpinnerIcon size={16} /> : "דלג בכל זאת"}
+                {pending ? <SpinnerIcon size={16} /> : "להמשיך בלי קובץ"}
               </button>
               <button
                 type="button"
@@ -354,7 +364,7 @@ export function MigrationStepClient({ userId }: { userId: string }) {
                 disabled={pending}
                 className="inline-flex h-[44px] items-center rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
               >
-                המשך העלאה
+                העלאת קובץ
               </button>
             </div>
           </div>

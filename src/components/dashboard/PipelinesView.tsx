@@ -19,6 +19,7 @@ import { Dropdown } from "@/components/ui/Dropdown";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import type { Contact } from "@/lib/db/contact-types";
+import type { TeamMember } from "@/lib/db/team-types";
 import type { Task } from "@/lib/db/task-types";
 import {
   type DynamicFieldDef,
@@ -51,6 +52,7 @@ import {
   type SystemSegmentKey,
   stageColor,
   stageLifecycleCategory,
+  stageMatchesSystemSegment,
   LIFECYCLE_CATEGORIES,
   LIFECYCLE_CATEGORY_ORDER,
   type LifecycleCategory,
@@ -420,12 +422,16 @@ export function PipelinesView({
   initialPipelines = [],
   initialItems = [],
   linkableContacts = [],
+  teamMembers = [],
   tasks = [],
   currentUser = "אני",
 }: {
   initialPipelines?: Pipeline[];
   initialItems?: PipelineItem[];
   linkableContacts?: Contact[];
+  /** Roster for the "מטפל" (responsible) picker. Kept distinct from
+   *  `linkableContacts`: a customer is never who works the project. */
+  teamMembers?: TeamMember[];
   /** Real Task rows surfaced as @-mention candidates. */
   tasks?: Task[];
   currentUser?: string;
@@ -529,6 +535,13 @@ export function PipelinesView({
     ...DEFAULT_PIPELINE_SEGMENTS,
   ]);
   const [activeSegment, setActiveSegment] = React.useState(0);
+  // Which system segment the active tab is, or null for a custom (saved
+  // filter) segment. Used both to filter rows and to scope the kanban board's
+  // columns, so the two can't disagree about what the tab means.
+  const activeSystemSegment = React.useMemo<SystemSegmentKey | null>(() => {
+    const name = segments[activeSegment];
+    return name ? systemSegmentForLabel(name) : null;
+  }, [segments, activeSegment]);
   const [editingSegment, setEditingSegment] = React.useState<number | null>(
     null,
   );
@@ -1272,10 +1285,6 @@ export function PipelinesView({
     // (NOT the projected LifecycleCategory — "irrelevant" is a
     // distinct outcome from "failure" per spec). Custom user segments
     // skip this branch and only apply the user's saved filter chain.
-    const activeSegmentName = segments[activeSegment];
-    const activeSystemSegment: SystemSegmentKey | null = activeSegmentName
-      ? systemSegmentForLabel(activeSegmentName)
-      : null;
     if (activeSystemSegment) {
       rows = rows.filter((it) =>
         matchesSystemSegment(activeSystemSegment, it, activePipeline),
@@ -1364,6 +1373,10 @@ export function PipelinesView({
     sortDir,
     segments,
     activeSegment,
+    // Derived from `segments` + `activeSegment` above, so listing it is
+    // currently redundant — but the memo reads it directly now, and relying on
+    // its inputs happening to be listed is how a stale filter creeps in later.
+    activeSystemSegment,
   ]);
 
   // Build groups based on groupKey (list-view grouping).
@@ -1939,6 +1952,7 @@ export function PipelinesView({
             pipeline={activePipeline}
             items={filtered}
             hiddenStages={hiddenStages}
+            segmentScope={activeSystemSegment}
             onOpen={setOpenItem}
             onAdd={(stageKey) => {
               setNewItemStage(stageKey);
@@ -2286,6 +2300,7 @@ export function PipelinesView({
           initialStageKey={newItemStage}
           initialContactId={newItemContactId}
           linkableContacts={linkableContacts}
+          teamMembers={teamMembers}
           onClose={() => {
             setNewItemOpen(false);
             setNewItemContactId(undefined);
@@ -2299,6 +2314,7 @@ export function PipelinesView({
           item={openItemLive}
           pipeline={activePipeline}
           linkableContacts={linkableContacts}
+          teamMembers={teamMembers}
           currentUser={currentUser}
           onClose={() => setOpenItem(null)}
           onUpdate={handleUpdateItem}
@@ -2345,6 +2361,7 @@ export function PipelinesView({
       {excelOpen && activePipeline && (
         <ExcelImportExportDialog
           items={filtered}
+          totalCount={items.length}
           columns={[
             ...columnOrder
               .filter((k) => !hiddenCols.has(k))
@@ -3924,6 +3941,7 @@ function KanbanBoard({
   pipeline,
   items,
   hiddenStages,
+  segmentScope,
   onOpen,
   onAdd,
   onMove,
@@ -3935,6 +3953,10 @@ function KanbanBoard({
    *  menu. Hidden stages don't render as columns; cards still exist
    *  inside them and reappear once the stage is unhidden. */
   hiddenStages: Set<string>;
+  /** The active tab's system segment, or null for a custom segment.
+   *  Lifecycle segments scope the board to their own columns; custom
+   *  segments are arbitrary saved filters and keep every column. */
+  segmentScope: SystemSegmentKey | null;
   onOpen: (item: PipelineItem) => void;
   onAdd: (stageKey: string) => void;
   onMove: (itemId: string, stageKey: string) => void;
@@ -3953,9 +3975,18 @@ function KanbanBoard({
     return map;
   }, [pipeline.stages, items]);
 
+  // Columns the active segment can actually contain. Rendering every column
+  // under a terminal segment produced a board of empty columns: the cards were
+  // filtered out but their columns stayed, so it read as missing data rather
+  // than an applied filter.
   const visibleStages = React.useMemo(
-    () => pipeline.stages.filter((s) => !hiddenStages.has(s.key)),
-    [pipeline.stages, hiddenStages],
+    () =>
+      pipeline.stages.filter(
+        (s) =>
+          !hiddenStages.has(s.key) &&
+          (segmentScope === null || stageMatchesSystemSegment(segmentScope, s)),
+      ),
+    [pipeline.stages, hiddenStages, segmentScope],
   );
 
   // Spec 5.3 — group kanban columns under their lifecycle category
@@ -4045,7 +4076,18 @@ function KanbanColumn({
 }) {
   const canEdit = useCanEdit("pipeline");
   const [over, setOver] = React.useState(false);
-  const [collapsed, setCollapsed] = React.useState(false);
+  // Empty columns start collapsed so the board leads with the ones holding
+  // work. A row of full-width empty columns pushes the populated ones off
+  // screen, which is how a project in a later stage becomes invisible.
+  //
+  // `null` means "follow the count"; once the user collapses or expands a
+  // column by hand their choice sticks. Dropping a card into a collapsed
+  // column re-expands it, because the count changes and no override is set.
+  const [collapseOverride, setCollapseOverride] = React.useState<
+    boolean | null
+  >(null);
+  const collapsed = collapseOverride ?? items.length === 0;
+  const setCollapsed = (next: boolean) => setCollapseOverride(next);
   const total = items.reduce((sum, it) => sum + (it.valueAmount ?? 0), 0);
 
   return (

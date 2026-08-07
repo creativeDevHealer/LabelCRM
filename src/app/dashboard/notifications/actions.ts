@@ -45,7 +45,8 @@ export async function countUnreadNotificationsAction(): Promise<number> {
 export async function markNotificationReadAction(
   id: string,
 ): Promise<{ data?: Notification; error?: string }> {
-  const gate = await billingGateError();
+  // Housekeeping, not CRM work — must not spend a grace action.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const res = await markNotificationRead(id);
   if (!res.error) touch();
@@ -55,7 +56,8 @@ export async function markNotificationReadAction(
 export async function markNotificationUnreadAction(
   id: string,
 ): Promise<{ data?: Notification; error?: string }> {
-  const gate = await billingGateError();
+  // Housekeeping, not CRM work — must not spend a grace action.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const res = await markNotificationUnread(id);
   if (!res.error) touch();
@@ -65,7 +67,8 @@ export async function markNotificationUnreadAction(
 export async function markAllNotificationsReadAction(): Promise<{
   error?: string;
 }> {
-  const gate = await billingGateError();
+  // Housekeeping, not CRM work — must not spend a grace action.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const res = await markAllNotificationsRead();
   if (!res.error) touch();
@@ -75,7 +78,8 @@ export async function markAllNotificationsReadAction(): Promise<{
 export async function deleteNotificationAction(
   id: string,
 ): Promise<{ error?: string }> {
-  const gate = await billingGateError();
+  // Housekeeping, not CRM work — must not spend a grace action.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const res = await deleteNotification(id);
   if (!res.error) touch();
@@ -85,7 +89,8 @@ export async function deleteNotificationAction(
 export async function deleteAllNotificationsAction(): Promise<{
   error?: string;
 }> {
-  const gate = await billingGateError();
+  // Housekeeping, not CRM work — must not spend a grace action.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const res = await deleteAllNotifications();
   if (!res.error) touch();
@@ -140,7 +145,8 @@ export async function setNotificationPreferenceAction(
   category: NotificationDomain,
   enabled: boolean,
 ): Promise<{ error?: string }> {
-  const gate = await billingGateError();
+  // Housekeeping, not CRM work — must not spend a grace action.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const res = await setNotificationPreference(category, enabled);
   if (res.error) return { error: res.error };

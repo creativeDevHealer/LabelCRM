@@ -1,6 +1,18 @@
 /**
  * Server-side billing access enforcement.
  *
+ * The gate is per TEAM, not per user: `getCurrentSubscription()` resolves the
+ * subscription of the team the caller is currently working in. So an invited
+ * member has full access inside a team whose owner pays, and no access inside
+ * their own personal team until they subscribe there themselves. Switching
+ * teams switches the answer.
+ *
+ * A team can also hold access without a subscription: a "skip and pay later"
+ * grant issued at onboarding to a team that imported its CRM (see
+ * lib/billing/grace.ts). It is checked only after the subscription fails, and
+ * it is metered — `billingGateError` spends one action per write, which is why
+ * reads must keep going through `billingReadGateError` instead.
+ *
  * Enforcement is opt-in (BILLING_ENFORCE=true) and only active when Tranzila
  * is configured — a keyless dev install is never gated, so we can't lock
  * ourselves out. Used in two places:
@@ -12,13 +24,20 @@
  * Server-only.
  */
 
-import { getCurrentSubscription } from "@/lib/db/billing";
+import { getCurrentSubscription, trialAvailable } from "@/lib/db/billing";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
-import type { BillingSubscription } from "@/lib/db/billing-types";
+import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
+import { consumeGraceAction, getCurrentGrace } from "@/lib/billing/grace";
 import { isTranzilaConfigured } from "@/lib/tranzila/client";
 
 export const BILLING_REQUIRED_MESSAGE =
   "נדרש מנוי פעיל כדי לבצע פעולה זו.";
+
+/** Shown when a "pay later" team has spent its grace. Distinct from the
+ *  message above because the user never lapsed — they were told this moment
+ *  would come, and the ask now is a card, not a purchase decision. */
+export const BILLING_GRACE_SPENT_MESSAGE =
+  "תקופת ההתנסות ללא כרטיס הסתיימה. יש להוסיף אמצעי תשלום כדי להמשיך.";
 
 /** Whether the paywall is switched on for this deploy. */
 export function billingEnforced(): boolean {
@@ -29,37 +48,114 @@ export type BillingGate = {
   enforced: boolean;
   hasAccess: boolean;
   subscription: BillingSubscription | null;
+  /** Whether the paywall should offer a free trial rather than only paid
+   *  plans. True for anyone who has never consumed their one trial —
+   *  typically a member who joined someone else's team and has now switched
+   *  into a team of their own, which the standard onboarding never showed
+   *  them a trial for. */
+  canStartTrial: boolean;
+  /** The team's "skip and pay later" grant, when it ever took one. Present
+   *  even once spent, so the paywall can explain why it is back. */
+  grace: BillingGrace | null;
 };
 
 /**
  * Resolve the current access state. When enforcement is off, access is always
- * granted and no subscription is fetched (avoids a needless query).
+ * granted and nothing is fetched (avoids needless queries).
+ *
+ * Order matters: a subscription is checked first and short-circuits, so the
+ * grace lookup only costs a query for teams that have no other way in.
  */
 export async function resolveBillingGate(): Promise<BillingGate> {
   if (!billingEnforced()) {
-    return { enforced: false, hasAccess: true, subscription: null };
+    return {
+      enforced: false,
+      hasAccess: true,
+      subscription: null,
+      canStartTrial: false,
+      grace: null,
+    };
   }
   const subscription = await getCurrentSubscription();
+  if (subscriptionGrantsAccess(subscription)) {
+    return {
+      enforced: true,
+      hasAccess: true,
+      subscription,
+      // Someone already inside doesn't need a trial offer.
+      canStartTrial: false,
+      // Nor does their grant matter any more — they converted.
+      grace: null,
+    };
+  }
+
+  const grace = await getCurrentGrace();
   return {
     enforced: true,
-    hasAccess: subscriptionGrantsAccess(subscription),
+    hasAccess: grace?.active === true,
     subscription,
+    // A spent grant still leaves the trial unclaimed: skipping payment was
+    // never the trial, so the paywall that follows it should still offer one.
+    canStartTrial: grace?.active === true ? false : await trialAvailable(),
+    grace,
   };
 }
 
 /**
  * Backstop for data-mutating server actions. Returns a localized error string
  * when the caller is gated, or `null` when the action may proceed.
+ *
+ * This is also where grace is metered. Every write path already calls it, which
+ * makes it the one place that sees "the user did something meaningful" without
+ * instrumenting ~150 call sites — and, because reads go through
+ * `billingReadGateError` instead, browsing never spends the budget.
+ *
+ * Pass `{ meter: false }` for writes that are housekeeping rather than work —
+ * dismissing a notification, flipping a preference. They still require access;
+ * they just shouldn't cost a user one of their counted actions.
  */
-export async function billingGateError(): Promise<string | null> {
+export async function billingGateError(
+  opts: { meter?: boolean } = {},
+): Promise<string | null> {
   if (!billingEnforced()) return null;
   const subscription = await getCurrentSubscription();
-  return subscriptionGrantsAccess(subscription) ? null : BILLING_REQUIRED_MESSAGE;
+  if (subscriptionGrantsAccess(subscription)) return null;
+
+  if (opts.meter === false) {
+    const grace = await getCurrentGrace();
+    if (grace?.active === true) return null;
+    return grace ? BILLING_GRACE_SPENT_MESSAGE : BILLING_REQUIRED_MESSAGE;
+  }
+
+  // Charge the action. False means no live grant — never granted, spent, or
+  // expired — so the paywall applies.
+  if (await consumeGraceAction()) return null;
+  return (await hasSpentGrace())
+    ? BILLING_GRACE_SPENT_MESSAGE
+    : BILLING_REQUIRED_MESSAGE;
 }
 
-/** Same gate for read/list/search server actions and the public REST API. */
+/**
+ * Same gate for read/list/search server actions and the public REST API.
+ *
+ * Deliberately NOT a call through to `billingGateError`: reading a list is not
+ * a meaningful action, and charging for it would burn a grace team's budget
+ * just for opening the app.
+ */
 export async function billingReadGateError(): Promise<string | null> {
-  return billingGateError();
+  if (!billingEnforced()) return null;
+  const subscription = await getCurrentSubscription();
+  if (subscriptionGrantsAccess(subscription)) return null;
+  const grace = await getCurrentGrace();
+  if (grace?.active === true) return null;
+  return grace ? BILLING_GRACE_SPENT_MESSAGE : BILLING_REQUIRED_MESSAGE;
+}
+
+/** Whether this team had a grant and used it up — the difference between
+ *  "add a card to carry on" and "you have no subscription". */
+async function hasSpentGrace(): Promise<boolean> {
+  const grace = await getCurrentGrace();
+  return grace != null && !grace.active;
 }
 
 /** True when server pages / actions may fetch CRM data. */
@@ -72,6 +168,7 @@ export async function billingReadAllowed(): Promise<boolean> {
  * without a paid subscription):
  *   - billing-actions (checkout, cancel, card update, reconcile)
  *   - profile-actions (account / password)
- *   - auth + onboarding + invitation accept/lookup
+ *   - auth + onboarding + invitation accept/lookup, including the plan step's
+ *     skip-and-pay-later actions (onboarding/plan/actions.ts)
  *   - public document signing (`submitSignature`, `unlockDocument`)
  */

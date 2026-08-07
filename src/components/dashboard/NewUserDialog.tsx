@@ -5,6 +5,7 @@ import { SpinnerIcon } from "@/components/icons";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
+import { AVATAR_ACCEPT, avatarFileError } from "@/lib/avatar-image";
 import {
   PERMISSION_MODULES,
   summarizeRoleAccess,
@@ -264,12 +265,19 @@ export function NewUserDialog({
               </span>
               <input
                 type="file"
-                accept="image/*"
+                accept={AVATAR_ACCEPT}
                 className="hidden"
                 disabled={uploadingAvatar}
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (!f) return;
+                  const problem = avatarFileError(f);
+                  if (problem) {
+                    setError(problem);
+                    e.target.value = "";
+                    return;
+                  }
+                  setError(null);
                   handleAvatarFile(f);
                   // Reset the input so picking the same file twice still
                   // fires `onChange` (browsers skip the event when the

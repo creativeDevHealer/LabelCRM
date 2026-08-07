@@ -22,6 +22,7 @@ import {
   stripConfirmationArg,
 } from "@/lib/ai/confirmation";
 import { listTasks, createTask, updateTask, deleteTasks } from "@/lib/db/tasks";
+import type { TaskInput } from "@/lib/db/task-types";
 import {
   listPipelineItems,
   listPipelines,
@@ -160,6 +161,11 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             enum: ["קריטית", "גבוהה", "בינונית", "נמוכה"],
           },
           assignee: { type: "string" },
+          linkedContactId: {
+            type: "string",
+            description:
+              "Link the task to a contact. Pass a contact id from contacts_search; pass an empty string to unlink. The contact's display name is resolved server-side.",
+          },
           ...USER_CONFIRMED_PROP,
         },
         required: ["id"],
@@ -626,9 +632,14 @@ export async function executeToolCall(
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    // The real text goes to the server log; the model gets something it can
+    // safely repeat. Raw PostgREST strings ("Cannot coerce the result to a
+    // single JSON object") were reaching users verbatim and reading as a
+    // broken system rather than a refused action.
+    console.error(`[ai] tool ${name} threw`, msg);
     return {
-      result: { error: msg },
-      summary: `שגיאה בהפעלת ${name}: ${msg}`,
+      result: { error: "הפעולה נכשלה" },
+      summary: `שגיאה בהפעלת ${name}`,
       mutated: false,
     };
   }
@@ -679,6 +690,49 @@ async function exec_tasks_list(args: Record<string, unknown>): Promise<ToolCallR
   };
 }
 
+/**
+ * Resolve a contact id into the three fields a link actually needs.
+ *
+ * A link is only half-written if you store `linked_contact_id` alone: every
+ * surface in the app renders `linked_entity`, the display text. Writing the id
+ * with an empty label produces a task that is linked in the database and shows
+ * "no linked entity" in the UI — which is indistinguishable from not linking.
+ *
+ * Shared by create and update so the two cannot drift apart again.
+ */
+type ContactLinkFields = Pick<
+  TaskInput,
+  "linkedContactId" | "linkedEntityType" | "linkedEntity"
+>;
+
+async function resolveContactLink(
+  contactId: string,
+): Promise<{ ok: true; fields: ContactLinkFields } | { ok: false }> {
+  const id = contactId.trim();
+  if (!id) {
+    return {
+      ok: true,
+      fields: {
+        linkedContactId: null,
+        linkedEntityType: "",
+        linkedEntity: "",
+      },
+    };
+  }
+  const contact = (await listContacts()).find((c) => c.id === id);
+  if (!contact) return { ok: false };
+  return {
+    ok: true,
+    fields: {
+      linkedContactId: contact.id,
+      linkedEntityType: "contact",
+      linkedEntity: contact.company
+        ? `${contact.fullName} • ${contact.company}`
+        : contact.fullName,
+    },
+  };
+}
+
 async function exec_tasks_create(args: Record<string, unknown>): Promise<ToolCallResult> {
   const title = String(args.title ?? "").trim();
   if (!title) {
@@ -688,6 +742,15 @@ async function exec_tasks_create(args: Record<string, unknown>): Promise<ToolCal
       mutated: false,
     };
   }
+  const link = await resolveContactLink(String(args.linkedContactId ?? ""));
+  if (!link.ok) {
+    return {
+      result: { error: "contact_not_found" },
+      summary: "יצירת משימה נכשלה: איש הקשר לא נמצא",
+      mutated: false,
+    };
+  }
+
   const res = await createTask({
     title,
     description: (args.description as string) ?? "",
@@ -696,15 +759,15 @@ async function exec_tasks_create(args: Record<string, unknown>): Promise<ToolCal
     priority: (args.priority as never) ?? "בינונית",
     status: "פתוח",
     assignee: (args.assignee as string) ?? "",
-    linkedEntity: "",
-    linkedContactId: (args.linkedContactId as string) || null,
-    linkedEntityType: "",
     customFields: {},
+    // Spreads linkedContactId + linkedEntityType + linkedEntity together.
+    // These three must always be written as a set.
+    ...link.fields,
   });
   if (res.error || !res.data) {
     return {
       result: { error: res.error ?? "create failed" },
-      summary: `יצירת משימה נכשלה: ${res.error}`,
+      summary: `יצירת משימה נכשלה: ${res.error ?? "שגיאה לא ידועה"}`,
       mutated: false,
     };
   }
@@ -731,16 +794,34 @@ async function exec_tasks_update(args: Record<string, unknown>): Promise<ToolCal
   if (args.status !== undefined) patch.status = args.status;
   if (args.priority !== undefined) patch.priority = args.priority;
   if (args.assignee !== undefined) patch.assignee = args.assignee;
+
+  // Linking to a contact was simply not expressible before: the tool accepted
+  // no such field, so "link this task to Sharon Levy" could only turn into an
+  // update the database rejected.
+  if (args.linkedContactId !== undefined) {
+    const link = await resolveContactLink(String(args.linkedContactId ?? ""));
+    if (!link.ok) {
+      return {
+        result: { error: "contact_not_found" },
+        summary: "עדכון משימה נכשל: איש הקשר לא נמצא",
+        mutated: false,
+      };
+    }
+    Object.assign(patch, link.fields);
+  }
+
   const res = await updateTask(id, patch as never);
   if (res.error || !res.data) {
     return {
       result: { error: res.error ?? "update failed" },
-      summary: `עדכון משימה נכשל: ${res.error}`,
+      summary: `עדכון משימה נכשל: ${res.error ?? "שגיאה לא ידועה"}`,
       mutated: false,
     };
   }
   return {
-    result: { id: res.data.id, title: res.data.title, status: res.data.status },
+    // No id: it is a database key, meaningless to the user, and the model
+    // repeats whatever it is given.
+    result: { title: res.data.title, status: res.data.status },
     summary: `עודכנה משימה: "${res.data.title}"`,
     mutated: true,
   };

@@ -32,7 +32,11 @@ import {
   type PaidPlanId,
 } from "@/lib/tranzila/config";
 import { applyTranzilaCheckoutResult } from "@/lib/billing/provision";
-import { getCurrentSubscription } from "@/lib/db/billing";
+import {
+  getCurrentSubscription,
+  resolveBillingTeam,
+  trialAvailable,
+} from "@/lib/db/billing";
 
 /** ₪1 J5 verify hold for capture-only modes (wallets/token need a non-zero sum). */
 const VERIFY_SUM_ILS = 1;
@@ -69,6 +73,19 @@ async function startCheckout(input: {
   const admin = tryCreateAdminClient();
   if (!admin) return { ok: false, error: "שירות התשלומים אינו זמין כרגע." };
 
+  // Subscriptions belong to a team, so a checkout has to name one — and only
+  // the owner may buy for it.
+  const target = await resolveBillingTeam();
+  if ("error" in target) return { ok: false, error: target.error };
+
+  // One trial per person, however many teams they create.
+  if (input.mode === "trial" && !(await trialAvailable())) {
+    return {
+      ok: false,
+      error: "כבר נוצלה תקופת הניסיון החינם שלך. ניתן להתחיל מנוי בתשלום.",
+    };
+  }
+
   const captureOnly = isCaptureOnlyMode(input.mode);
   const planAmount = resolveChargeAmount(input.plan, input.cadence);
   const sum = captureOnly ? VERIFY_SUM_ILS : planAmount;
@@ -78,6 +95,7 @@ async function startCheckout(input: {
     .from("tranzila_checkout_sessions")
     .insert({
       user_id: input.userId,
+      team_id: target.teamId,
       plan_id: input.plan,
       cadence: input.cadence,
       checkout_mode: input.mode,
