@@ -91,11 +91,20 @@ export function WhatsAppView() {
 
   React.useEffect(() => {
     void (async () => {
-      const status = await wahaStatusAction();
-      const live = status.status === "WORKING";
-      setConnected(live);
-      if (live) await refreshChats();
-      else setChats([]);
+      try {
+        const status = await wahaStatusAction();
+        const live = status.status === "WORKING";
+        setConnected(live);
+        if (live) await refreshChats();
+        else setChats([]);
+      } catch (err) {
+        // An unreachable WAHA server, a missing env var, or a rejected action
+        // all mean the same thing to this screen: there is no usable session.
+        // Leaving `connected` at null would strand it on the inbox forever.
+        console.error("[whatsapp] status check failed", err);
+        setConnected(false);
+        setChats([]);
+      }
     })();
   }, [refreshChats]);
 
@@ -142,7 +151,24 @@ export function WhatsAppView() {
 
   /* -------------------------------- views ------------------------------- */
 
-  if (connected === false) {
+  // `connected` is null until the status call resolves. That is NOT the same as
+  // connected — rendering the inbox during it showed a full conversation UI to
+  // someone who has never paired a number, and showed it permanently whenever
+  // the status call failed.
+  if (connected === null) {
+    return (
+      <div dir="rtl" className="mx-auto max-w-[560px] px-6 py-10">
+        <div className="flex items-center justify-center gap-3 rounded-3xl border border-[var(--color-border-soft)] bg-white p-10">
+          <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--color-border)] border-t-[var(--color-primary)]" />
+          <span className="text-[14px] text-[var(--color-fg-muted)]">
+            בודק את חיבור ה-WhatsApp…
+          </span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!connected) {
     return (
       <div dir="rtl" className="mx-auto max-w-[560px] px-6 py-10">
         <div className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-6">
