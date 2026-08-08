@@ -25,9 +25,11 @@ import {
   listChatsAction,
   loadThreadAction,
   sendWhatsAppReplyAction,
-  type WhatsAppChat,
-  type WhatsAppMessage,
 } from "@/app/dashboard/whatsapp/actions";
+// Types come from the DAL, not from the "use server" module — see the note
+// there. `import type` is fully erased, so this pulls no server code into the
+// client bundle.
+import type { WhatsAppChat, WhatsAppMessage } from "@/lib/db/whatsapp";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { wahaStatusAction } from "@/app/dashboard/integrations/waha-actions";
 import { ButtonSpinner } from "@/components/ui/Spinner";

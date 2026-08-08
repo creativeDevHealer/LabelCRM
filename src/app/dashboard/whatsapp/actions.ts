@@ -24,7 +24,12 @@ import { recordOutboundMessage } from "@/lib/waha/messages";
 import { sessionNameFor } from "@/lib/waha/client";
 import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
 
-export type { WhatsAppChat, WhatsAppMessage };
+// NB: no `export type { ... }` here. A "use server" module may only export
+// async functions, and Turbopack compiles any other export into a runtime
+// re-export — so re-exporting these types produced
+// `ReferenceError: WhatsAppChat is not defined` when the module was evaluated,
+// taking the whole page down with a 500 before a single line of it ran.
+// Consumers import the types straight from the DAL instead.
 
 export async function listChatsAction(): Promise<WhatsAppChat[]> {
   // An inbox that cannot load its conversations should render "no
