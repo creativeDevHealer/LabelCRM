@@ -27,10 +27,32 @@ import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
 export type { WhatsAppChat, WhatsAppMessage };
 
 export async function listChatsAction(): Promise<WhatsAppChat[]> {
-  return listWhatsAppChats();
+  // An inbox that cannot load its conversations should render "no
+  // conversations", not take the page down with a 500. The real reason goes to
+  // the server log where it is actionable, rather than reaching the user as
+  // "an error occurred in the Server Components render" with the detail
+  // stripped out by the production build.
+  try {
+    return await listWhatsAppChats();
+  } catch (err) {
+    console.error("[whatsapp] listChats failed", err);
+    return [];
+  }
 }
 
 export async function loadThreadAction(chatRowId: string): Promise<{
+  chat: WhatsAppChat | null;
+  messages: WhatsAppMessage[];
+}> {
+  try {
+    return await loadThread(chatRowId);
+  } catch (err) {
+    console.error("[whatsapp] loadThread failed", err);
+    return { chat: null, messages: [] };
+  }
+}
+
+async function loadThread(chatRowId: string): Promise<{
   chat: WhatsAppChat | null;
   messages: WhatsAppMessage[];
 }> {
