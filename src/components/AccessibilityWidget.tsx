@@ -1,4 +1,5 @@
 import Script from "next/script";
+import { AccessibilityWidgetPosition } from "./AccessibilityWidgetPosition";
 
 /**
  * Negishot (נגישות) accessibility toolbar — the third-party widget from the
@@ -27,10 +28,13 @@ export function AccessibilityWidget() {
   if (!code) return null;
 
   return (
-    <Script
-      id="negishot-widget"
-      src={`https://negishot.co.il/cdn/widget.php?code=${encodeURIComponent(code)}`}
-      strategy="lazyOnload"
-    />
+    <>
+      <Script
+        id="negishot-widget"
+        src={`https://negishot.co.il/cdn/widget.php?code=${encodeURIComponent(code)}`}
+        strategy="lazyOnload"
+      />
+      <AccessibilityWidgetPosition />
+    </>
   );
 }
