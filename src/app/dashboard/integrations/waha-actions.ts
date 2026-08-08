@@ -39,6 +39,9 @@ export type WahaStatus = {
   /** Data-URL PNG while a scan is pending. */
   qr: string | null;
   phone: string | null;
+  /** Set when the WAHA server could not be reached or refused us. The feature
+   *  is configured but currently unusable — distinct from "not connected". */
+  error?: string;
 };
 
 const OFFLINE: WahaStatus = {
@@ -106,8 +109,39 @@ export async function wahaStatusAction(): Promise<WahaStatus> {
     return { ...OFFLINE, available: true };
   }
 
-  const { status, me } = await getSessionStatus(saved.session);
-  const qr = status === "SCAN_QR_CODE" ? await getQrDataUrl(saved.session) : null;
+  // The WAHA client throws on any non-OK response (a wrong API key, a 502, a
+  // DNS failure, a 20s timeout). This action is polled by the WhatsApp page, so
+  // an uncaught throw here turns every poll into a 500 and leaves the UI stuck
+  // on a loading skeleton — it never gets to render the "connect" panel that
+  // would tell the user what is actually wrong.
+  let status: Awaited<ReturnType<typeof getSessionStatus>>["status"];
+  let me: Awaited<ReturnType<typeof getSessionStatus>>["me"];
+  try {
+    ({ status, me } = await getSessionStatus(saved.session));
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    console.error("[waha] status poll failed", detail);
+    return {
+      available: true,
+      configured: true,
+      status: "DISCONNECTED",
+      qr: null,
+      phone: saved.phone ?? null,
+      error: "לא ניתן להתחבר לשרת WhatsApp כרגע",
+    };
+  }
+
+  let qr: string | null = null;
+  if (status === "SCAN_QR_CODE") {
+    try {
+      qr = await getQrDataUrl(saved.session);
+    } catch (err) {
+      // A missing QR is not fatal — the panel can still show the state and
+      // let the user retry.
+      console.error("[waha] qr fetch failed", err);
+    }
+  }
+
   const phone =
     (typeof me?.id === "string" ? me.id.split("@")[0] : undefined) ?? saved.phone ?? null;
 
