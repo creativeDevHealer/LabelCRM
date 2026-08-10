@@ -30,8 +30,17 @@ const talent = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "Label — CRM",
-  description: "Label CRM platform",
+  // The product name is "Label" — plain, with no qualifier. It must match the
+  // name registered on the Google OAuth consent screen exactly: Google's
+  // verification review rejects a homepage whose <title> brands the app
+  // differently from the consent screen ("Label — CRM" read as a different
+  // product). For the same reason the description below never pairs "Label"
+  // with a qualifier that could be mistaken for part of the name.
+  // Child routes that set their own `title` (the legal pages) still override
+  // this — they already brand themselves "... | Label".
+  title: "Label",
+  description:
+    "Label — כל הלידים, המשימות והתהליכים שלכם במקום אחד. מערכת ניהול קלילה בעברית לעסקים.",
   // No `icons` block: the icons come from the app-router file conventions —
   // app/favicon.ico (16/32/48), app/icon.svg (crisp at any size) and
   // app/apple-icon.png (180px, white ground — iOS paints transparency black).

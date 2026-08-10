@@ -40,7 +40,7 @@ function wrapHtml(body: string): string {
 <head><meta charset="utf-8" /></head>
 <body style="margin:0;background:#F4F5F8;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0F1115;">
   <div style="max-width:560px;margin:32px auto;background:#fff;border-radius:16px;padding:32px;text-align:right;">
-    <p style="margin:0 0 20px;font-size:13px;font-weight:700;color:#7C5CFF;">Label CRM</p>
+    <p style="margin:0 0 20px;font-size:13px;font-weight:700;color:#7C5CFF;">Label</p>
     ${body}
     <p style="margin:28px 0 0;font-size:12px;color:#9CA3AF;line-height:1.5;">
       אם לא ביקשת פעולה זו, אפשר להתעלם מהמייל.
@@ -69,7 +69,7 @@ export function renderAuthEmail(
     case "signup":
       return {
         subject: "קוד אימות להרשמה ל-Label",
-        text: `שלום,\n\nקוד האימות שלך: ${token}\n\nהזן את הקוד בדף האימות כדי להשלים את ההרשמה.\n\nLabel CRM`,
+        text: `שלום,\n\nקוד האימות שלך: ${token}\n\nהזן את הקוד בדף האימות כדי להשלים את ההרשמה.\n\nLabel`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">ברוכים הבאים ל-Label</h1>
           <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">הזן את קוד האימות הבא כדי להשלים את ההרשמה:</p>
@@ -80,7 +80,7 @@ export function renderAuthEmail(
     case "recovery":
       return {
         subject: "איפוס סיסמה — Label",
-        text: `שלום,\n\nלאיפוס הסיסמה לחץ על הקישור:\n${verifyUrl}\n\nLabel CRM`,
+        text: `שלום,\n\nלאיפוס הסיסמה לחץ על הקישור:\n${verifyUrl}\n\nLabel`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">איפוס סיסמה</h1>
           <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">קיבלנו בקשה לאיפוס הסיסמה שלך. לחץ על הכפתור כדי לבחור סיסמה חדשה.</p>
@@ -92,7 +92,7 @@ export function renderAuthEmail(
     case "magiclink":
       return {
         subject: "קישור התחברות ל-Label",
-        text: `שלום,\n\nלהתחברות לחץ על הקישור:\n${verifyUrl}\n\nLabel CRM`,
+        text: `שלום,\n\nלהתחברות לחץ על הקישור:\n${verifyUrl}\n\nLabel`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">התחברות ל-Label</h1>
           <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">לחץ על הכפתור כדי להתחבר. הקישור חד-פעמי ותקף לזמן מוגבל.</p>
@@ -103,7 +103,7 @@ export function renderAuthEmail(
     case "invite":
       return {
         subject: "הזמנה ל-Label",
-        text: `שלום,\n\nהוזמנת ליצור חשבון ב-Label:\n${verifyUrl}\n\nLabel CRM`,
+        text: `שלום,\n\nהוזמנת ליצור חשבון ב-Label:\n${verifyUrl}\n\nLabel`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">הוזמנת ל-Label</h1>
           <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">לחץ על הכפתור כדי לקבל את ההזמנה ולהשלים את ההרשמה.</p>
@@ -117,7 +117,7 @@ export function renderAuthEmail(
           opts?.variant === "new"
             ? "אימות כתובת אימייל חדשה — Label"
             : "אישור שינוי אימייל — Label",
-        text: `שלום,\n\nלאישור שינוי האימייל לחץ על הקישור:\n${verifyUrl}\n\nLabel CRM`,
+        text: `שלום,\n\nלאישור שינוי האימייל לחץ על הקישור:\n${verifyUrl}\n\nLabel`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">אישור שינוי אימייל</h1>
           <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">לאישור כתובת האימייל ${escapeHtml(user.email_new ?? to)} לחץ על הכפתור.</p>
@@ -128,7 +128,7 @@ export function renderAuthEmail(
     case "reauthentication":
       return {
         subject: "קוד אימות — Label",
-        text: `קוד האימות שלך: ${token}\n\nLabel CRM`,
+        text: `קוד האימות שלך: ${token}\n\nLabel`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">אימות זהות</h1>
           <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">הזן את הקוד הבא כדי לאשר את הפעולה:</p>
@@ -161,7 +161,7 @@ export function renderAuthEmail(
         subject: "הודעה מ-Label",
         text: token
           ? `קוד: ${token}\n${verifyUrl}`
-          : `הודעה מ-Label CRM.\n${verifyUrl}`,
+          : `הודעה מ-Label.\n${verifyUrl}`,
         html: wrapHtml(`
           <h1 style="margin:0 0 12px;font-size:22px;">הודעה מ-Label</h1>
           ${token ? `<p dir="ltr" style="font-size:24px;font-weight:700;">${escapeHtml(token)}</p>` : ""}
