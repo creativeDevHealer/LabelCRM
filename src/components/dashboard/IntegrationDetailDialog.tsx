@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   connectIntegrationAction,
   disconnectIntegrationAction,
@@ -817,7 +818,14 @@ function FacebookPagesSection() {
                   )}
                 </div>
               </div>
-              {p.isSubscribed && <FacebookFormPicker pageId={p.pageId} />}
+              {p.isSubscribed && (
+                <>
+                  <FacebookFormPicker pageId={p.pageId} />
+                  {/* Import is scoped by the form selection above, so it
+                      follows it — pick the forms, then pull their history. */}
+                  <FacebookLeadImport pageId={p.pageId} />
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -1014,6 +1022,210 @@ function FacebookFormPicker({ pageId }: { pageId: string }) {
                 </button>
               </div>
             </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ---------------------- Facebook lead import ----------------------
+ * Per-SUBSCRIBED-page recovery control.
+ *
+ * Meta never replays leadgen webhooks, so a lead submitted BEFORE the
+ * page was switched on here — or missed while the receiver was down —
+ * can only be recovered by pulling it back out of the Graph API. This
+ * is that pull.
+ *
+ * Safe to press repeatedly: the importer keys on `facebook_leads`
+ * (workspace_user_id, leadgen_id) and skips anything already present,
+ * so a re-run reports "already in the CRM" rather than duplicating a
+ * contact. The result deliberately separates newly-imported from
+ * already-present, so a run that finds nothing new reads as success
+ * rather than as a failure.
+ * -------------------------------------------------------------- */
+
+/** Meta retains lead data for 90 days; anything older is unfetchable,
+ *  so a longer window would only promise what we can't deliver. */
+const IMPORT_RANGES = [
+  { days: 7, label: "7 ימים" },
+  { days: 30, label: "30 יום" },
+  { days: 90, label: "90 יום" },
+] as const;
+
+type ImportResult = {
+  scanned: number;
+  imported: number;
+  alreadyImported: number;
+  failed: number;
+  forms: number;
+  warnings: string[];
+};
+
+function FacebookLeadImport({ pageId }: { pageId: string }) {
+  const [open, setOpen] = React.useState(false);
+  const [days, setDays] = React.useState<number>(30);
+  const [running, setRunning] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [result, setResult] = React.useState<ImportResult | null>(null);
+
+  const run = async () => {
+    setRunning(true);
+    setError(null);
+    setResult(null);
+    const mod = await import("@/app/dashboard/integrations/facebook-actions");
+    try {
+      const res = await mod.importFacebookLeadsAction({
+        pageId,
+        sinceDays: days,
+      });
+      if (res.error) {
+        setError(res.error);
+      } else {
+        setResult({
+          scanned: res.scanned ?? 0,
+          imported: res.imported ?? 0,
+          alreadyImported: res.alreadyImported ?? 0,
+          failed: res.failed ?? 0,
+          forms: res.forms ?? 0,
+          warnings: res.warnings ?? [],
+        });
+      }
+    } catch {
+      setError("הייבוא נכשל. נסה שוב.");
+    }
+    setRunning(false);
+  };
+
+  return (
+    <div className="mt-2 border-t border-[var(--color-border-soft)] pt-2">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+      >
+        <span
+          aria-hidden="true"
+          className={[
+            "inline-block text-[9px] transition-transform",
+            open ? "rotate-90" : "",
+          ].join(" ")}
+        >
+          ◀
+        </span>
+        ייבוא לידים קודמים
+      </button>
+
+      {open && (
+        <div className="mt-2">
+          <p className="text-[11.5px] leading-relaxed text-[var(--color-fg-muted)]">
+            פייסבוק שולח רק לידים שנוצרו אחרי הפעלת המעקב. כאן אפשר למשוך לידים
+            קיימים מהטפסים שנבחרו. אפשר להריץ שוב בלי חשש — לידים שכבר נקלטו לא
+            ייווצרו פעמיים.
+          </p>
+
+          <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+            {/* Unlike the form-selection save next door, this fires several
+                Graph round trips — so it carries a spinner, matching the
+                other genuinely-slow submits in this dialog. */}
+            <button
+              type="button"
+              onClick={() => void run()}
+              disabled={running}
+              aria-busy={running || undefined}
+              className="relative rounded-lg bg-[var(--color-fg)] px-3 py-1 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              <span className={running ? "invisible" : ""}>ייבא לידים</span>
+              <ButtonSpinner loading={running} />
+            </button>
+            {/* dir="ltr" on the group only: the range reads as a physical
+                left-to-right progression (7 → 90), while its labels stay RTL. */}
+            <div
+              dir="ltr"
+              role="group"
+              aria-label="טווח זמן לייבוא"
+              className="inline-flex overflow-hidden rounded-lg ring-1 ring-[var(--color-border-soft)]"
+            >
+              {IMPORT_RANGES.map((r) => (
+                <button
+                  key={r.days}
+                  type="button"
+                  aria-pressed={days === r.days}
+                  disabled={running}
+                  onClick={() => setDays(r.days)}
+                  className={[
+                    "px-2.5 py-1 text-[11.5px] font-semibold transition-colors disabled:opacity-50",
+                    days === r.days
+                      ? "bg-[var(--color-fg)] text-white"
+                      : "bg-white text-[var(--color-fg-muted)] hover:bg-[var(--color-bg-soft)]",
+                  ].join(" ")}
+                >
+                  {r.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {running && (
+            <p className="mt-2 text-[11.5px] text-[var(--color-fg-muted)]">
+              סורק את הטפסים בפייסבוק — זה עשוי לקחת מספר שניות.
+            </p>
+          )}
+
+          {error && (
+            <p className="mt-2 text-[11.5px] font-medium text-[#FF2056]">
+              {error}
+            </p>
+          )}
+
+          {result && (
+            <div className="mt-2 rounded-lg bg-[var(--color-bg-soft)] p-2.5">
+              {result.scanned === 0 ? (
+                <p className="text-[11.5px] text-[var(--color-fg-muted)]">
+                  לא נמצאו לידים בטווח שנבחר.
+                </p>
+              ) : (
+                <>
+                  <p className="text-[12px] font-semibold text-[var(--color-fg)]">
+                    {result.imported > 0
+                      ? `יובאו ${result.imported} לידים חדשים`
+                      : "כל הלידים בטווח כבר נמצאים ב-CRM"}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[var(--color-fg-muted)]">
+                    נסרקו {result.scanned} לידים ב-{result.forms} טפסים
+                    {result.alreadyImported > 0 &&
+                      ` · ${result.alreadyImported} כבר היו קיימים`}
+                  </p>
+                  {result.failed > 0 && (
+                    <p className="mt-0.5 text-[11px] font-medium text-[#FF2056]">
+                      {result.failed} לידים לא נקלטו — בדוק את הגדרות הסטטוסים
+                      של הצוות ונסה שוב.
+                    </p>
+                  )}
+                  {result.imported > 0 && (
+                    <Link
+                      href="/dashboard/contacts"
+                      className="mt-1.5 inline-block text-[11.5px] font-semibold text-[var(--color-primary-strong)] hover:underline"
+                    >
+                      מעבר לאנשי הקשר
+                    </Link>
+                  )}
+                </>
+              )}
+              {result.warnings.length > 0 && (
+                <ul className="mt-1.5 space-y-0.5 border-t border-[var(--color-border-soft)] pt-1.5">
+                  {result.warnings.map((w, i) => (
+                    <li
+                      key={i}
+                      className="text-[10.5px] text-[var(--color-fg-subtle)]"
+                    >
+                      {w}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           )}
         </div>
       )}
