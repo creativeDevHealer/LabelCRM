@@ -39,8 +39,8 @@ export const metadata: Metadata = {
   // Child routes that set their own `title` (the legal pages) still override
   // this — they already brand themselves "... | Label".
   title: "Label",
-  description:
-    "Label — כל הלידים, המשימות והתהליכים שלכם במקום אחד. מערכת ניהול קלילה בעברית לעסקים.",
+  // Wording supplied by the client for the Google OAuth verification review.
+  description: "Label - מערכת חכמה לניהול העסק",
   // No `icons` block: the icons come from the app-router file conventions —
   // app/favicon.ico (16/32/48), app/icon.svg (crisp at any size) and
   // app/apple-icon.png (180px, white ground — iOS paints transparency black).
