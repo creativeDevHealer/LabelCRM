@@ -86,18 +86,44 @@ export async function GET(req: Request) {
       const { data: claims } = await supabase.auth.getClaims();
       const userId = claims?.claims?.sub;
       if (userId) {
-        // Leads from these pages land in the team that was selected when
-        // the integration was connected.
-        const teamId = await getCurrentTeamId();
+        // Re-connecting must NOT disturb pages we already track. Writing a
+        // flat `is_subscribed: false` here reset every page's toggle on each
+        // reconnect (users reconnect whenever the token lapses or they
+        // re-grant pages) — the page stayed subscribed on Meta's side while
+        // our processor, which filters on is_subscribed, dropped every
+        // incoming lead without a trace. Same for team_id: leads must keep
+        // landing in the team chosen at first connect, not silently move to
+        // whichever team happens to be active during a reconnect.
+        const { data: existing } = await supabase
+          .from("facebook_pages")
+          .select("page_id, is_subscribed, team_id")
+          .eq("workspace_user_id", userId);
+        const previous = new Map(
+          (existing ?? []).map((r) => [
+            r.page_id as string,
+            {
+              isSubscribed: r.is_subscribed as boolean,
+              teamId: (r.team_id as string | null) ?? null,
+            },
+          ]),
+        );
+        // Leads from newly-added pages land in the team that is selected
+        // when the integration is connected.
+        const currentTeamId = await getCurrentTeamId();
         await supabase.from("facebook_pages").upsert(
-          pages.map((p) => ({
-            workspace_user_id: userId,
-            team_id: teamId,
-            page_id: p.id,
-            page_name: p.name,
-            page_access_token: p.access_token,
-            is_subscribed: false,
-          })),
+          pages.map((p) => {
+            const prev = previous.get(p.id);
+            return {
+              workspace_user_id: userId,
+              team_id: prev?.teamId ?? currentTeamId,
+              page_id: p.id,
+              page_name: p.name,
+              page_access_token: p.access_token,
+              // Preserve an existing toggle; default new pages to off so
+              // nothing starts forwarding leads without the user asking.
+              is_subscribed: prev?.isSubscribed ?? false,
+            };
+          }),
           { onConflict: "workspace_user_id,page_id" },
         );
       }

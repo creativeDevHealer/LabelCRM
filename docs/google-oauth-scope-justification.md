@@ -226,8 +226,12 @@ them so they aren't a surprise later, not because this notice requested them:
 - **Homepage** on the same verified domain explaining what the app does.
 - **Domain ownership** verified in Search Console for `uselabel.io`.
 - **Demo video** — a distinct item in Google's OAuth reference guides, requested
-  for some sensitive/restricted-scope reviews. Do **not** treat it as part of this
-  rejection; only produce one if a reviewer explicitly asks.
+  for some sensitive/restricted-scope reviews. **The reviewer asked for one on
+  7 Aug 2026** — see [google-oauth-demo-video.md](./google-oauth-demo-video.md)
+  for the shot list, the blockers to clear before recording, and the reply draft.
+  Note that doc's B5 and B6: the `calendar.calendarlist` and `gmail.send`
+  justifications below both describe behaviour the shipped app does not match,
+  and the video will expose the gap.
 
 ---
 

@@ -1,6 +1,12 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
+import {
+  DEFAULT_BACKFILL_DAYS,
+  importLeadsForPage,
+  MAX_BACKFILL_DAYS,
+} from "@/lib/facebook/lead-backfill";
 import {
   disconnectFacebook,
   getFacebookConfig,
@@ -74,27 +80,39 @@ export async function syncFacebookPagesAction(): Promise<{
 
   const { data: existing } = await supabase
     .from("facebook_pages")
-    .select("page_id, is_subscribed")
+    .select("page_id, is_subscribed, team_id")
     .eq("workspace_user_id", userId);
 
   const previous = new Map(
-    (existing ?? []).map((r) => [r.page_id as string, r.is_subscribed as boolean]),
+    (existing ?? []).map((r) => [
+      r.page_id as string,
+      {
+        isSubscribed: r.is_subscribed as boolean,
+        teamId: (r.team_id as string | null) ?? null,
+      },
+    ]),
   );
   const grantedIds = new Set(pages.map((p) => p.id));
 
   if (pages.length > 0) {
-    const teamId = await getCurrentTeamId();
+    const currentTeamId = await getCurrentTeamId();
     const { error } = await supabase.from("facebook_pages").upsert(
-      pages.map((p) => ({
-        workspace_user_id: userId,
-        team_id: teamId,
-        page_id: p.id,
-        page_name: p.name,
-        page_access_token: p.access_token,
-        // Preserve an existing toggle; default new pages to off so nothing
-        // starts forwarding leads without the user asking for it.
-        is_subscribed: previous.get(p.id) ?? false,
-      })),
+      pages.map((p) => {
+        const prev = previous.get(p.id);
+        return {
+          workspace_user_id: userId,
+          // Keep an already-tracked page pointed at its original team — a
+          // routine page re-sync must not re-route live lead flow just
+          // because a different team is active in the UI right now.
+          team_id: prev?.teamId ?? currentTeamId,
+          page_id: p.id,
+          page_name: p.name,
+          page_access_token: p.access_token,
+          // Preserve an existing toggle; default new pages to off so nothing
+          // starts forwarding leads without the user asking for it.
+          is_subscribed: prev?.isSubscribed ?? false,
+        };
+      }),
       { onConflict: "workspace_user_id,page_id" },
     );
     if (error) return { error: error.message };
@@ -326,6 +344,71 @@ export async function savePageFormSelectionAction(opts: {
   return { ok: true };
 }
 
+/**
+ * Manually pull a page's recent leads into the CRM.
+ *
+ * The recovery path for leads the webhook never delivered — submitted
+ * before the page was subscribed, or lost while the receiver was down.
+ * Safe to run repeatedly: already-imported leads are recognised by their
+ * `facebook_leads` row and skipped, so nothing is duplicated.
+ *
+ * Runs inline (not in `after`) because the caller wants the count back.
+ */
+export async function importFacebookLeadsAction(opts: {
+  pageId: string;
+  sinceDays?: number;
+}): Promise<{
+  ok?: true;
+  scanned?: number;
+  imported?: number;
+  alreadyImported?: number;
+  failed?: number;
+  forms?: number;
+  warnings?: string[];
+  error?: string;
+}> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "לא מחובר." };
+
+  // RLS scopes this read to the caller's own rows — confirms the page is
+  // theirs before the backfill re-reads it with the service-role client.
+  const { data: row } = await supabase
+    .from("facebook_pages")
+    .select("page_id")
+    .eq("page_id", opts.pageId)
+    .maybeSingle();
+  if (!row) return { error: "העמוד לא נמצא או שאין הרשאה" };
+
+  try {
+    const res = await importLeadsForPage({
+      workspaceUserId: userId,
+      pageId: opts.pageId,
+      sinceDays: Math.min(
+        opts.sinceDays ?? DEFAULT_BACKFILL_DAYS,
+        MAX_BACKFILL_DAYS,
+      ),
+    });
+    revalidatePath("/dashboard/integrations");
+    revalidatePath("/dashboard/contacts");
+    return {
+      ok: true,
+      scanned: res.scanned,
+      imported: res.imported,
+      alreadyImported: res.alreadyImported,
+      failed: res.failed,
+      forms: res.forms,
+      warnings: res.errors,
+    };
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : "unknown" };
+  }
+}
+
 /** Toggle whether a page's lead form submissions are mirrored into
  *  the CRM. Subscribes or unsubscribes via the Graph API + updates the
  *  facebook_pages row. */
@@ -336,6 +419,9 @@ export async function toggleFacebookPageSubscriptionAction(opts: {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "לא מחובר." };
   const { data: row } = await supabase
     .from("facebook_pages")
     .select("page_access_token")
@@ -364,6 +450,38 @@ export async function toggleFacebookPageSubscriptionAction(opts: {
         updated_at: new Date().toISOString(),
       })
       .eq("page_id", opts.pageId);
+
+    if (opts.subscribe) {
+      // Meta only pushes leads submitted AFTER the subscription exists, so
+      // turning a page on would otherwise start from an empty slate and
+      // leave every earlier submission stranded. Pull the recent history in
+      // once, after the response — the import is idempotent on
+      // (workspace_user_id, leadgen_id), so this can't duplicate anything.
+      after(async () => {
+        try {
+          const res = await importLeadsForPage({
+            workspaceUserId: userId,
+            pageId: opts.pageId,
+          });
+          if (res.imported > 0) {
+            console.info(
+              `[fb-subscribe-backfill] imported ${res.imported} existing lead(s) for page ${opts.pageId}`,
+            );
+          }
+          if (res.errors.length > 0) {
+            console.warn(
+              `[fb-subscribe-backfill] page ${opts.pageId}: ${res.errors.join("; ")}`,
+            );
+          }
+        } catch (err) {
+          console.error(
+            `[fb-subscribe-backfill] page ${opts.pageId} failed:`,
+            err,
+          );
+        }
+      });
+    }
+
     revalidatePath("/dashboard/integrations");
     return { ok: true };
   } catch (err) {

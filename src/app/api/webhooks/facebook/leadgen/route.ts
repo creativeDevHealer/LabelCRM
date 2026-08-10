@@ -18,7 +18,16 @@
  */
 
 import crypto from "node:crypto";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
+
+// Lead processing runs in `after()`, i.e. AFTER the response is flushed.
+// On a serverless host the invocation is only kept alive for that work by
+// the platform's waitUntil primitive, which `after` hooks into — but the
+// route still needs the Node runtime (node:crypto below) and a duration
+// budget large enough for the Graph fetch + inserts of every lead in the
+// batch. Without maxDuration the default cap can cut long batches short.
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 /* ---- GET: verification ---- */
 
@@ -86,33 +95,52 @@ export async function POST(req: Request) {
     return new Response("ignored", { status: 200 });
   }
 
-  // Process each change. We DON'T await Promise.all here — FB expects
-  // a fast 200 response, and we don't want one slow lead to time the
-  // whole notification out. Fire-and-forget per change with errors
-  // logged; FB will redeliver on real failures.
-  for (const entry of payload.entry ?? []) {
-    for (const change of entry.changes ?? []) {
-      if (change.field !== "leadgen") continue;
-      const v = change.value;
-      if (!v.leadgen_id || !v.page_id) continue;
-      // No await — fire and continue. Dynamic import keeps GET verification
-      // fast (Meta times out if cold-start + heavy deps exceed ~5s).
-      const { processLeadgenChange } = await import(
-        "@/lib/facebook/lead-processor"
-      );
-      processLeadgenChange({
-        leadgenId: v.leadgen_id,
-        pageId: v.page_id,
+  // Collect every leadgen change in the batch first, then hand the whole
+  // list to `after()`.
+  //
+  // This used to call processLeadgenChange() WITHOUT awaiting it and return
+  // 200 immediately. On a serverless host that silently dropped every lead:
+  // the invocation is frozen the moment the response is flushed, so the
+  // Graph API fetch and all the Supabase inserts never ran — and because
+  // Meta had received a 200 it never redelivered. `after()` is the
+  // supported way to keep post-response work alive (Next wires it to the
+  // platform's waitUntil), while still answering Meta fast.
+  const changes = (payload.entry ?? []).flatMap((entry) =>
+    (entry.changes ?? [])
+      .filter((change) => change.field === "leadgen")
+      .map((change) => change.value)
+      .filter((v) => v.leadgen_id && v.page_id)
+      .map((v) => ({
+        leadgenId: v.leadgen_id as string,
+        pageId: v.page_id as string,
         formId: v.form_id,
         adId: v.ad_id,
         createdTime: v.created_time
           ? new Date(v.created_time * 1000).toISOString()
           : new Date().toISOString(),
-      }).catch((err) => {
-         
-        console.error("[fb-leadgen] processing failed:", err);
-      });
-    }
+      })),
+  );
+
+  if (changes.length > 0) {
+    after(async () => {
+      // Dynamic import keeps the GET verification path free of the
+      // processor's dependencies (Meta times out if cold start exceeds ~5s).
+      const { processLeadgenChange } = await import(
+        "@/lib/facebook/lead-processor"
+      );
+      // Sequential: a batch is normally 1-2 leads, and serialising keeps us
+      // from opening a burst of Graph + Postgres connections per delivery.
+      for (const change of changes) {
+        try {
+          await processLeadgenChange(change);
+        } catch (err) {
+          console.error(
+            `[fb-leadgen] processing failed for lead ${change.leadgenId} on page ${change.pageId}:`,
+            err,
+          );
+        }
+      }
+    });
   }
 
   return NextResponse.json({ ok: true });

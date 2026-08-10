@@ -55,7 +55,20 @@ export async function processLeadgenChange(opts: {
     )
     .eq("page_id", opts.pageId)
     .eq("is_subscribed", true);
-  if (pageErr || !pageRows || pageRows.length === 0) {
+  if (pageErr) {
+    console.error(
+      `[fb-lead-processor] page lookup failed for page ${opts.pageId}:`,
+      pageErr.message,
+    );
+    return;
+  }
+  if (!pageRows || pageRows.length === 0) {
+    // Meta delivered a lead for a page nobody has subscribed on our side.
+    // Silently returning here is what made a reset is_subscribed toggle
+    // impossible to diagnose — the lead vanished with no row and no log.
+    console.warn(
+      `[fb-lead-processor] dropping lead ${opts.leadgenId}: no subscribed facebook_pages row for page ${opts.pageId}`,
+    );
     return;
   }
 
@@ -71,6 +84,9 @@ export async function processLeadgenChange(opts: {
       opts.formId &&
       !selectedFormIds.includes(opts.formId)
     ) {
+      console.info(
+        `[fb-lead-processor] skipping lead ${opts.leadgenId}: form ${opts.formId} not in the selection for page ${opts.pageId}`,
+      );
       continue;
     }
 
@@ -95,25 +111,37 @@ export async function processLeadgenChange(opts: {
  * Resolve the status string a NEW Facebook-lead contact should get,
  * from the team's configurable `contact_statuses` (§10 "New Lead
  * Synchronization"): prefer a status literally named 'ליד חדש', else
- * the one tagged system_type='start', else the seeded 'חדש'. Legacy
- * pages with no team fall back to the hardcoded 'ליד חדש' string.
+ * the one tagged system_type='start', else the team's first status.
+ *
+ * Every branch must return a status the team actually has configured.
+ * The fallbacks previously returned the literal 'ליד חדש' for teamless
+ * pages and unseeded teams — a string no team is seeded with, and one
+ * the (now-dropped) contacts_status_check constraint rejected outright,
+ * so those inserts failed and the lead was lost. 'חדש' is the seeded
+ * `start` status name and the column default, making it the only safe
+ * last resort.
  */
+const FALLBACK_NEW_LEAD_STATUS = "חדש";
+
 async function resolveNewLeadStatus(
   admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
   teamId: string | null,
 ): Promise<string> {
-  if (!teamId) return "ליד חדש";
+  if (!teamId) return FALLBACK_NEW_LEAD_STATUS;
   const { data } = await admin
     .from("contact_statuses")
     .select("name, system_type")
-    .eq("team_id", teamId);
+    .eq("team_id", teamId)
+    .order("position", { ascending: true });
   const rows = (data ?? []) as { name: string; system_type: string }[];
-  if (rows.length === 0) return "ליד חדש";
+  if (rows.length === 0) return FALLBACK_NEW_LEAD_STATUS;
   const named = rows.find((s) => s.name === "ליד חדש");
   if (named) return named.name;
   const start = rows.find((s) => s.system_type === "start");
   if (start) return start.name;
-  return "חדש";
+  // A team that deleted its 'start' status still has *some* first column;
+  // land the lead there rather than on a name it never configured.
+  return rows[0].name;
 }
 
 async function processForWorkspace(
@@ -151,6 +179,10 @@ async function processForWorkspace(
       pageAccessToken: opts.pageAccessToken,
     });
   } catch (err) {
+    console.error(
+      `[fb-lead-processor] Graph fetch failed for lead ${opts.leadgenId} on page ${opts.pageId}:`,
+      err,
+    );
     await admin
       .from("facebook_leads")
       .upsert(
@@ -179,6 +211,9 @@ async function processForWorkspace(
     lead.form_id &&
     !opts.selectedFormIds.includes(lead.form_id)
   ) {
+    console.info(
+      `[fb-lead-processor] skipping lead ${opts.leadgenId}: form ${lead.form_id} not in the selection for page ${opts.pageId}`,
+    );
     return;
   }
 
@@ -386,6 +421,11 @@ async function markLeadFailed(
   lead: FacebookLead | null,
   errMsg: string,
 ): Promise<void> {
+  // The facebook_leads row has no UI surface, so without this log a failed
+  // import is invisible outside a manual SQL query.
+  console.error(
+    `[fb-lead-processor] lead ${opts.leadgenId} on page ${opts.pageId} failed: ${errMsg}`,
+  );
   await admin
     .from("facebook_leads")
     .upsert(

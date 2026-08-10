@@ -324,24 +324,39 @@ export async function refreshFacebookTokenIfNeeded(): Promise<{
       if (userId) {
         const { data: existing } = await supabase
           .from("facebook_pages")
-          .select("page_id, is_subscribed")
+          .select("page_id, is_subscribed, team_id")
           .eq("workspace_user_id", userId);
-        const subMap = new Map(
+        const prevMap = new Map(
           (existing ?? []).map((r) => [
             r.page_id as string,
-            r.is_subscribed as boolean,
+            {
+              isSubscribed: r.is_subscribed as boolean,
+              teamId: (r.team_id as string | null) ?? null,
+            },
           ]),
         );
-        await supabase.from("facebook_pages").upsert(
-          pages.map((p) => ({
-            workspace_user_id: userId,
-            page_id: p.id,
-            page_name: p.name,
-            page_access_token: p.access_token,
-            is_subscribed: subMap.get(p.id) ?? false,
-          })),
-          { onConflict: "workspace_user_id,page_id" },
-        );
+        // Only touch pages we already track. A page first seen during a
+        // lazy refresh has no team to inherit, and this path has no user
+        // team context to fall back on — leave it to the connect/sync
+        // flows (which do) rather than writing a null team_id that would
+        // later misfile its leads.
+        const known = pages.filter((p) => prevMap.has(p.id));
+        if (known.length > 0) {
+          await supabase.from("facebook_pages").upsert(
+            known.map((p) => {
+              const prev = prevMap.get(p.id)!;
+              return {
+                workspace_user_id: userId,
+                team_id: prev.teamId,
+                page_id: p.id,
+                page_name: p.name,
+                page_access_token: p.access_token,
+                is_subscribed: prev.isSubscribed,
+              };
+            }),
+            { onConflict: "workspace_user_id,page_id" },
+          );
+        }
       }
     }
     return { refreshed: true, expired: false };
@@ -597,6 +612,60 @@ export async function listPageLeadForms(opts: {
     hops += 1;
   }
   return all;
+}
+
+/**
+ * List a form's submitted leads, newest first, stopping once they get
+ * older than `since`. Needs the PAGE access token.
+ *
+ * Meta exposes no page-level `leads` edge — leads hang off each lead form —
+ * so a backfill walks the page's forms and calls this per form. Only ids +
+ * timestamps are pulled; the caller re-fetches each lead through the normal
+ * `fetchLeadData` path so backfilled and webhook-delivered leads go through
+ * exactly the same mapping.
+ *
+ * `hopLimit` bounds the paging so one page with a very long history can't
+ * turn a backfill into an unbounded crawl.
+ */
+export async function listFormLeads(opts: {
+  formId: string;
+  pageAccessToken: string;
+  since: Date;
+  hopLimit?: number;
+}): Promise<{ id: string; created_time: string }[]> {
+  const out: { id: string; created_time: string }[] = [];
+  const sinceMs = opts.since.getTime();
+  let url: string | null =
+    `${GRAPH}/${opts.formId}/leads?limit=100&fields=id,created_time&access_token=${encodeURIComponent(opts.pageAccessToken)}`;
+  let hops = 0;
+  const maxHops = opts.hopLimit ?? 5;
+  while (url && hops < maxHops) {
+    const resp: Response = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(
+        `FB form leads failed for ${opts.formId}: ${resp.status} ${await resp.text()}`,
+      );
+    }
+    const json = (await resp.json()) as {
+      data?: { id: string; created_time: string }[];
+      paging?: { next?: string };
+    };
+    const batch = json.data ?? [];
+    let reachedCutoff = false;
+    for (const row of batch) {
+      const ts = Date.parse(row.created_time);
+      // Results come newest-first, so the first too-old row ends the walk.
+      if (!Number.isNaN(ts) && ts < sinceMs) {
+        reachedCutoff = true;
+        break;
+      }
+      out.push(row);
+    }
+    if (reachedCutoff) break;
+    url = json.paging?.next ?? null;
+    hops += 1;
+  }
+  return out;
 }
 
 /** Resolve a lead form's human-readable name by id. Best-effort — returns

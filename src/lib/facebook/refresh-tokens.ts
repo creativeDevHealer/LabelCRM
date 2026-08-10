@@ -101,22 +101,42 @@ export async function runFacebookTokenRefresh(): Promise<FacebookRefreshResult> 
       if (pages.length > 0) {
         const { data: existing } = await admin
           .from("facebook_pages")
-          .select("page_id, is_subscribed")
+          .select("page_id, is_subscribed, team_id")
           .eq("workspace_user_id", workspaceUserId);
-        const subMap = new Map(
+        const prevMap = new Map(
           (existing ?? []).map((r) => [
             r.page_id as string,
-            r.is_subscribed as boolean,
+            {
+              isSubscribed: r.is_subscribed as boolean,
+              teamId: (r.team_id as string | null) ?? null,
+            },
           ]),
         );
+        // A page that first appears during a token refresh has no team yet.
+        // facebook_pages has no fill_team_id trigger, so a null would stick
+        // and its leads would later be filed against a null team. Resolve
+        // the owner's personal team as the fallback, mirroring the
+        // team_id backfill in the phase-2 migration.
+        let fallbackTeamId: string | null = null;
+        if (pages.some((p) => !prevMap.has(p.id))) {
+          const { data: personalTeamId } = await admin.rpc(
+            "personal_team_id",
+            { p_user_id: workspaceUserId },
+          );
+          fallbackTeamId = (personalTeamId as string | null) ?? null;
+        }
         await admin.from("facebook_pages").upsert(
-          pages.map((p) => ({
-            workspace_user_id: workspaceUserId,
-            page_id: p.id,
-            page_name: p.name,
-            page_access_token: p.access_token,
-            is_subscribed: subMap.get(p.id) ?? false,
-          })),
+          pages.map((p) => {
+            const prev = prevMap.get(p.id);
+            return {
+              workspace_user_id: workspaceUserId,
+              team_id: prev?.teamId ?? fallbackTeamId,
+              page_id: p.id,
+              page_name: p.name,
+              page_access_token: p.access_token,
+              is_subscribed: prev?.isSubscribed ?? false,
+            };
+          }),
           { onConflict: "workspace_user_id,page_id" },
         );
       }
