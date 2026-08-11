@@ -313,11 +313,22 @@ export function AdminButton({
     danger: "border border-[#f3c3c0] bg-white text-[#b42318] hover:bg-[#fdeaea]",
   }[variant];
 
+  // Same override trap as `control()` above: a baked-in `h-9` cannot be beaten
+  // by appending `h-11`, because Tailwind orders same-property utilities by
+  // stylesheet position rather than by their order in the attribute. Drop each
+  // default only when the caller supplies its counterpart.
+  const has = (re: RegExp) => re.test(className);
+  const base = [
+    "inline-flex items-center justify-center gap-1.5 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+    has(/(^|\s)h-\S/) ? "" : "h-9",
+    has(/(^|\s)rounded-\S/) ? "" : "rounded-[10px]",
+    has(/(^|\s)px-\S/) ? "" : "px-3.5",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
-    <button
-      {...rest}
-      className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-[10px] px-3.5 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${styles} ${className}`}
-    />
+    <button {...rest} className={`${base} ${styles} ${className}`} />
   );
 }
 
@@ -350,12 +361,30 @@ export function Field({
 }
 
 const CONTROL =
-  "h-10 w-full rounded-[10px] border border-[var(--color-border)] bg-white px-3 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]";
+  "h-10 rounded-[10px] border border-[var(--color-border)] bg-white px-3 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]";
+
+/**
+ * Compose the control classes, defaulting to full width.
+ *
+ * `w-full` used to live inside CONTROL, which made it impossible to override:
+ * Tailwind resolves two utilities that set the same property by their order in
+ * the generated stylesheet, NOT by their order in the class attribute. So
+ * `class="w-full w-40"` still rendered full width, and every caller that passed
+ * a width — the dashboard's custom date range, the customers search box — was
+ * silently stretched to fill its row.
+ *
+ * Now the default is only applied when the caller has not supplied a width of
+ * their own.
+ */
+function control(extra = ""): string {
+  const callerSetsWidth = /(^|\s)(w-|min-w-|max-w-)\S/.test(extra);
+  return `${CONTROL}${callerSetsWidth ? "" : " w-full"} ${extra}`;
+}
 
 export function TextInput(
   props: React.InputHTMLAttributes<HTMLInputElement>,
 ) {
-  return <input {...props} className={`${CONTROL} ${props.className ?? ""}`} />;
+  return <input {...props} className={control(props.className)} />;
 }
 
 export function TextArea(
@@ -374,7 +403,7 @@ export function Select({
   ...rest
 }: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select {...rest} className={`${CONTROL} ${rest.className ?? ""}`}>
+    <select {...rest} className={control(rest.className)}>
       {children}
     </select>
   );

@@ -2,93 +2,213 @@
 
 import * as React from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { AdminButton, TextInput } from "@/components/admin/AdminUi";
-import { RANGE_LABEL } from "@/lib/superadmin/types";
+import { DatePickerField } from "@/components/ui/DatePickerField";
 import type { DateRange, DateRangeKey } from "@/lib/superadmin/types";
 
-const PRESETS: DateRangeKey[] = [
-  "today",
-  "last7",
-  "last30",
-  "this_month",
-  "prev_month",
-  "this_quarter",
+/**
+ * §9 — the dashboard's global date filter.
+ *
+ * Deliberately the SAME control the CRM dashboard uses (DashboardView →
+ * DateRangePicker): a compact pill showing the active range, opening a popover
+ * with quick presets above a custom from/to section. §1 asks the console to
+ * reuse the existing Label UI, and a filter bar of seven loose chips did not
+ * match anything else in the product.
+ *
+ * Dates go through `DatePickerField` — the project-wide Hebrew/RTL popover
+ * calendar — rather than `<input type="date">`, which renders the browser's own
+ * US-formatted control with a chevron on the wrong side under RTL.
+ *
+ * Selection is written to the URL so the whole page re-renders server-side with
+ * the new range; every metric responds without holding its own copy.
+ */
+
+/** Short labels for the two-column grid — RANGE_LABEL's full strings
+ *  ("30 ימים אחרונים") wrap onto three lines in a 150px cell. */
+const PRESETS: { key: DateRangeKey; label: string }[] = [
+  { key: "today", label: "היום" },
+  { key: "last7", label: "7 ימים" },
+  { key: "last30", label: "30 ימים" },
+  { key: "this_month", label: "החודש" },
+  { key: "prev_month", label: "חודש קודם" },
+  { key: "this_quarter", label: "רבעון נוכחי" },
 ];
 
-/**
- * §9 — the global date filter.
- *
- * Writes to the URL so the whole page re-renders on the server with the new
- * range. Every metric on the dashboard therefore responds to it without any of
- * them holding their own copy of the selection.
- */
+/** `13/07 - 11/08` — compact enough for the trigger at any range length. */
+function formatRangePill(r: DateRange): string {
+  const fmt = (iso: string) => {
+    const [, m, d] = iso.split("-");
+    return `${d}/${m}`;
+  };
+  return `${fmt(r.from)} - ${fmt(r.to)}`;
+}
+
 export function AdminDateFilter({ range }: { range: DateRange }) {
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
-  const [customOpen, setCustomOpen] = React.useState(range.key === "custom");
-  const [from, setFrom] = React.useState(range.from);
-  const [to, setTo] = React.useState(range.to);
+  const [open, setOpen] = React.useState(false);
+  const [pending, startTransition] = React.useTransition();
+  const wrapperRef = React.useRef<HTMLDivElement>(null);
 
-  const apply = (next: Record<string, string | undefined>) => {
+  // Custom dates are staged locally and only applied once BOTH ends are set —
+  // navigating on the first pick would fire a query for a half-defined range
+  // and stamp a nonsense window into the URL.
+  const [draft, setDraft] = React.useState<{ from: string; to: string }>({
+    from: range.from,
+    to: range.to,
+  });
+  React.useEffect(() => {
+    setDraft({ from: range.from, to: range.to });
+  }, [range.from, range.to]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const push = (next: Record<string, string | undefined>) => {
     const q = new URLSearchParams(params.toString());
     for (const [k, v] of Object.entries(next)) {
       if (v === undefined) q.delete(k);
       else q.set(k, v);
     }
-    router.push(`${pathname}?${q.toString()}`);
+    startTransition(() => router.push(`${pathname}?${q.toString()}`));
+  };
+
+  const selectPreset = (key: DateRangeKey) => {
+    setOpen(false);
+    push({ range: key, from: undefined, to: undefined });
+  };
+
+  const setCustom = (patch: Partial<{ from: string; to: string }>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    if (!next.from || !next.to) return;
+    // A backwards range would silently return nothing. Swap instead of
+    // rejecting — picking the later date first is a normal way to use two
+    // separate fields.
+    const [from, to] =
+      next.from > next.to ? [next.to, next.from] : [next.from, next.to];
+    push({ range: "custom", from, to });
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {PRESETS.map((key) => (
-        <AdminButton
-          key={key}
-          variant={range.key === key ? "primary" : "secondary"}
-          onClick={() => {
-            setCustomOpen(false);
-            apply({ range: key, from: undefined, to: undefined });
-          }}
-        >
-          {RANGE_LABEL[key]}
-        </AdminButton>
-      ))}
-
-      <AdminButton
-        variant={range.key === "custom" ? "primary" : "secondary"}
-        onClick={() => setCustomOpen((v) => !v)}
-        aria-expanded={customOpen}
+    <div ref={wrapperRef} className="relative inline-block">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-label="בחירת טווח תאריכים"
+        className="inline-flex h-11 items-center gap-2 rounded-2xl border border-[var(--color-border)] bg-white px-4 text-[13.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
       >
-        {RANGE_LABEL.custom}
-      </AdminButton>
+        <CalGlyph />
+        <span dir="ltr" className="font-mono text-[12.5px]" translate="no">
+          {formatRangePill(range)}
+        </span>
+        {pending && (
+          <span
+            aria-label="טוען"
+            className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--color-primary)] border-t-transparent"
+          />
+        )}
+      </button>
 
-      {customOpen && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border)] bg-white p-2">
-          <TextInput
-            type="date"
-            value={from}
-            max={to}
-            onChange={(e) => setFrom(e.target.value)}
-            aria-label="מתאריך"
-            className="w-40"
-          />
-          <span className="text-[13px] text-[var(--color-fg-muted)]">עד</span>
-          <TextInput
-            type="date"
-            value={to}
-            min={from}
-            onChange={(e) => setTo(e.target.value)}
-            aria-label="עד תאריך"
-            className="w-40"
-          />
-          <AdminButton
-            variant="primary"
-            onClick={() => apply({ range: "custom", from, to })}
-          >
-            החלה
-          </AdminButton>
+      {open && (
+        <div
+          dir="rtl"
+          className="dialog-anim-card absolute left-0 top-full z-40 mt-2 w-[min(320px,calc(100vw-2rem))] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+        >
+          <div className="p-3">
+            <p className="mb-2 text-[11.5px] font-semibold text-[var(--color-fg-muted)]">
+              טווחים מהירים
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {PRESETS.map((p) => {
+                const active = range.key === p.key;
+                return (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => selectPreset(p.key)}
+                    className={[
+                      "rounded-lg px-3 py-2 text-[12.5px] font-semibold transition-colors",
+                      active
+                        ? "bg-[var(--color-primary)] text-white"
+                        : "bg-[var(--color-bg-soft)] text-[var(--color-fg)] hover:bg-[var(--color-border-soft)]",
+                    ].join(" ")}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="border-t border-[var(--color-border-soft)] p-3">
+            <p className="mb-2 text-[11.5px] font-semibold text-[var(--color-fg-muted)]">
+              טווח מותאם
+            </p>
+            <div className="flex items-center gap-2">
+              <div className="flex flex-1 flex-col gap-1">
+                <span className="text-[11px] text-[var(--color-fg-muted)]">
+                  מתחילת
+                </span>
+                <DatePickerField
+                  value={draft.from || null}
+                  onChange={(iso) => setCustom({ from: iso ?? "" })}
+                  hideTimeToggle
+                  placeholder="בחר תאריך"
+                  ariaLabel="מתאריך"
+                />
+              </div>
+              <div className="flex flex-1 flex-col gap-1">
+                <span className="text-[11px] text-[var(--color-fg-muted)]">
+                  עד
+                </span>
+                <DatePickerField
+                  value={draft.to || null}
+                  onChange={(iso) => setCustom({ to: iso ?? "" })}
+                  hideTimeToggle
+                  placeholder="בחר תאריך"
+                  ariaLabel="עד תאריך"
+                />
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
+  );
+}
+
+function CalGlyph() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3" y="4" width="18" height="18" rx="2" />
+      <path d="M16 2v4M8 2v4M3 10h18" />
+    </svg>
   );
 }

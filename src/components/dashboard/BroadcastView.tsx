@@ -634,6 +634,13 @@ export function BroadcastView({
                   disabled={step === 1}
                   className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:border-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:invisible"
                 >
+                  {/* Chevrons follow the RTL direction of travel: back points
+                      right (toward step 1, which sits on the right), continue
+                      points left. Same pairing as the month nav in
+                      CalendarView / DatePicker / NewDocumentDialog.
+                      No `ltr:` variant — the app is RTL-only (`<html
+                      dir="rtl">`), so it never matched and only made the
+                      intended direction ambiguous to read. */}
                   <svg
                     width="15"
                     height="15"
@@ -644,7 +651,6 @@ export function BroadcastView({
                     strokeLinecap="round"
                     strokeLinejoin="round"
                     aria-hidden
-                    className="ltr:rotate-180"
                   >
                     <path d="m9 18 6-6-6-6" />
                   </svg>
@@ -690,7 +696,6 @@ export function BroadcastView({
                         strokeLinecap="round"
                         strokeLinejoin="round"
                         aria-hidden
-                        className="ltr:rotate-180"
                       >
                         <path d="m15 18-6-6 6-6" />
                       </svg>

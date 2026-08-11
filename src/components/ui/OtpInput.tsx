@@ -92,7 +92,13 @@ export function OtpInput({ length = 6, value, onChange, autoFocus }: Props) {
   };
 
   return (
-    <div dir="ltr" className="flex items-center gap-2.5">
+    // The boxes SHRINK to fit their container instead of being a fixed 398px
+    // (6 × 58px + 5 × 10px gap). At that fixed size they overflowed anything
+    // narrower — the admin 2FA card, and any phone under ~430px on the signup
+    // verification page. `flex-1` + `max-w` keeps them at exactly 58px wherever
+    // there is room, so the desktop look is unchanged, and `aspect-square`
+    // keeps them square as they shrink.
+    <div dir="ltr" className="flex w-full items-center gap-2 sm:gap-2.5">
       {Array.from({ length }).map((_, i) => {
         const filled = Boolean(value[i]);
         return (
@@ -111,7 +117,7 @@ export function OtpInput({ length = 6, value, onChange, autoFocus }: Props) {
             onPaste={handlePaste}
             onFocus={(e) => e.currentTarget.select()}
             className={[
-              "h-[58px] w-[58px] rounded-[14px] border bg-white text-center text-[22px] font-semibold transition-colors",
+              "aspect-square min-w-0 max-w-[58px] flex-1 rounded-[14px] border bg-white text-center text-[20px] font-semibold transition-colors sm:text-[22px]",
               "outline-none focus:border-[var(--color-primary)]",
               filled
                 ? "border-[var(--color-primary)] text-[var(--color-fg)]"

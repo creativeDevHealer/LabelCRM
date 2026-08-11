@@ -113,12 +113,19 @@ export function AdminDashboard({
             })}
           </p>
         </div>
-        <AdminButton onClick={refresh} disabled={refreshing}>
-          {refreshing ? "מרענן…" : "רענון"}
-        </AdminButton>
+        {/* The range picker is a compact pill now, so it belongs beside the
+            refresh control rather than on a row of its own. */}
+        <div className="flex items-center gap-2">
+          <AdminDateFilter range={range} />
+          <AdminButton
+            onClick={refresh}
+            disabled={refreshing}
+            className="h-11 rounded-2xl"
+          >
+            {refreshing ? "מרענן…" : "רענון"}
+          </AdminButton>
+        </div>
       </header>
-
-      <AdminDateFilter range={range} />
 
       {/* §10 — KPI cards. Every tooltip states what the metric means AND how it
           is calculated, per §11. */}

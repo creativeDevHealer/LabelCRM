@@ -41,14 +41,15 @@ export function AnalyticsView({
 
   return (
     <div className="space-y-5">
-      <header>
-        <h1 className="text-[20px] font-semibold">ניתוח שימוש</h1>
-        <p className="mt-0.5 text-[12px] text-[var(--color-fg-muted)]">
-          מה הלקוחות באמת עושים בתוך Label בתקופה שנבחרה.
-        </p>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-[20px] font-semibold">ניתוח שימוש</h1>
+          <p className="mt-0.5 text-[12px] text-[var(--color-fg-muted)]">
+            מה הלקוחות באמת עושים בתוך Label בתקופה שנבחרה.
+          </p>
+        </div>
+        <AdminDateFilter range={range} />
       </header>
-
-      <AdminDateFilter range={range} />
 
       {/* §18 — feature usage table. */}
       <AdminCard
