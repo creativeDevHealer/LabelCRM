@@ -92,7 +92,7 @@ export async function recordActivity(opts: {
 /** Pull the client IP from standard proxy headers. Order matters —
  *  `x-forwarded-for` is the canonical one (Vercel, Cloudflare, most
  *  proxies use it); `x-real-ip` is a fallback for nginx-style setups. */
-function extractIp(h: ReqHeaders): string {
+export function extractIp(h: ReqHeaders): string {
   const fwd = h.get("x-forwarded-for");
   if (fwd) {
     // The header is a comma-separated list — leftmost is the
@@ -110,7 +110,7 @@ function extractIp(h: ReqHeaders): string {
  *  Returns one of: "Chrome" / "Safari" / "Firefox" / "Edge" / "Opera"
  *  / "Other". Edge is checked BEFORE Chrome because Edge's UA contains
  *  "Chrome" too. Same with Opera. */
-function parseBrowser(ua: string): string {
+export function parseBrowser(ua: string): string {
   if (!ua) return "";
   const s = ua;
   if (/Edg\//.test(s)) return "Edge";
@@ -123,7 +123,7 @@ function parseBrowser(ua: string): string {
 
 /** Same minimal classifier for the device/OS column. Returns one of:
  *  "Windows" / "macOS" / "iOS" / "Android" / "Linux" / "Other". */
-function parseDevice(ua: string): string {
+export function parseDevice(ua: string): string {
   if (!ua) return "";
   const s = ua;
   if (/iPhone|iPad|iPod/.test(s)) return "iOS";

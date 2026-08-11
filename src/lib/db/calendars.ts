@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { trackEventFireAndForget } from "@/lib/analytics/events";
 import type {
   Calendar,
   CalendarEvent,
@@ -582,6 +583,18 @@ export async function createCalendarEvent(
 
   if (res.error || !res.data) {
     return { error: res.error?.message ?? "יצירה נכשלה" };
+  }
+  // Only user-created events count as product usage. Google-sync inserts run
+  // on a timer with no human behind them, and counting them would make every
+  // calendar-connected workspace look permanently active.
+  if (input.source !== "google") {
+    trackEventFireAndForget({
+      type: "calendar_event_created",
+      userId,
+      teamId: await getCurrentTeamId(),
+      objectType: "calendar_event",
+      objectId: (res.data as unknown as EventRow).id,
+    });
   }
   return { data: rowToEvent(res.data as unknown as EventRow) };
 }

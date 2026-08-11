@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { hashPassword, verifyPassword } from "@/lib/db/password-hash";
+import { trackEventFireAndForget } from "@/lib/analytics/events";
 import { sanitizeDocumentForRecipient } from "@/lib/db/document-types";
 import type {
   CrmDocument,
@@ -258,7 +259,35 @@ export async function createDocument(
     .select(SELECT)
     .single();
   if (error || !data) return { error: error?.message ?? "יצירת מסמך נכשלה" };
-  return { data: rowToDoc(data as DocRow) };
+  const created = data as DocRow;
+  trackEventFireAndForget({
+    type: "document_created",
+    userId,
+    teamId,
+    objectType: "document",
+    objectId: created.id,
+  });
+  // "Create and Send" skips updateDocument entirely, so the sent event has to
+  // be raised from the same status check that stamps `sent_at` above.
+  if ((input.status ?? "טיוטה") !== "טיוטה") {
+    trackEventFireAndForget({
+      type: "document_sent",
+      userId,
+      teamId,
+      objectType: "document",
+      objectId: created.id,
+    });
+    if ((input.signatureFields?.length ?? 0) > 0 || input.signatureBox) {
+      trackEventFireAndForget({
+        type: "digital_signature_sent",
+        userId,
+        teamId,
+        objectType: "document",
+        objectId: created.id,
+      });
+    }
+  }
+  return { data: rowToDoc(created) };
 }
 
 export async function updateDocument(
@@ -373,6 +402,25 @@ export async function updateDocument(
     .select(SELECT)
     .single();
   if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
+  if (patch.status !== undefined && patch.status !== "טיוטה") {
+    const teamId = await getCurrentTeamId();
+    trackEventFireAndForget({
+      type: "document_sent",
+      userId,
+      teamId,
+      objectType: "document",
+      objectId: id,
+    });
+    if (((data as DocRow).signature_fields?.length ?? 0) > 0) {
+      trackEventFireAndForget({
+        type: "digital_signature_sent",
+        userId,
+        teamId,
+        objectType: "document",
+        objectId: id,
+      });
+    }
+  }
   return { data: rowToDoc(data as DocRow) };
 }
 
@@ -434,6 +482,13 @@ export async function setDocumentsStatus(
       .update({ sent_at: new Date().toISOString() })
       .in("id", ids)
       .is("sent_at", null);
+    trackEventFireAndForget({
+      type: "document_sent",
+      userId,
+      teamId: await getCurrentTeamId(),
+      objectType: "document",
+      metadata: { count: ids.length, status },
+    });
   }
   return {};
 }

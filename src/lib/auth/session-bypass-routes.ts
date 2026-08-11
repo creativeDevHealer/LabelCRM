@@ -25,6 +25,10 @@ const EXACT_OR_SUFFIX: { path: string; suffix?: string }[] = [
   { path: "/api/billing/payplus/return" },
   { path: "/api/integrations", suffix: "/callback" },
   { path: "/api/integrations", suffix: "/webhook" },
+  // §12 funnel beacon. Fires from the logged-OUT landing and signup pages, so
+  // by definition it carries no session; the route itself accepts only two
+  // fixed event names.
+  { path: "/api/analytics/track" },
 ];
 
 export function bypassesSessionAuth(pathname: string): boolean {

@@ -8,6 +8,8 @@ import { notifySignupCompleted } from "@/lib/marketing/subscribe-webhook";
 import { attributionFromCookies } from "@/lib/tracking/landing-attribution-server";
 import { headers } from "next/headers";
 import { requestSignals } from "@/lib/tracking/meta/capi";
+import { trackEvent } from "@/lib/analytics/events";
+import { getCurrentTeamId } from "@/lib/db/teams";
 
 export type OnboardingPayload = {
   fullName: string;
@@ -119,6 +121,17 @@ export async function completeOnboarding(
   // cookies are written via the server client's setAll callback.
   const { error: refreshErr } = await supabase.auth.refreshSession();
   if (refreshErr) return { error: refreshErr.message };
+
+  // §41 onboarding_completed — the funnel's "סיימו Onboarding" stage (§13).
+  // Fired only on the first completion so re-entering the flow can't inflate
+  // the stage above the signup count above it.
+  if (!alreadyOnboarded) {
+    await trackEvent({
+      type: "onboarding_completed",
+      userId: (await supabase.auth.getClaims()).data?.claims?.sub ?? null,
+      teamId: await getCurrentTeamId(),
+    });
+  }
 
   // 2b) Marketing hook — the lead-stage event, fired here because this is the
   //     moment the user is fully registered but has NOT yet seen the paywall.

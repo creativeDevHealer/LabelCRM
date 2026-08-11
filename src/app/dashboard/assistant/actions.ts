@@ -21,6 +21,7 @@ import {
 } from "@/lib/db/assistant-chat";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+import { recordAiUsage } from "@/lib/analytics/ai-usage";
 
 export type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
 
@@ -44,6 +45,10 @@ export async function assistantChatAction(
 ): Promise<AssistantChatResult> {
   const gate = await billingGateError();
   if (gate) return { newTurns: [], error: gate };
+  // §19 AI usage. Recorded on the request rather than the response so an
+  // upstream OpenAI failure still counts as the customer having reached for
+  // the feature — that is the signal §19 asks for.
+  void recordAiUsage("assistant_chat");
   try {
     const openai = getOpenAI();
     const model = getChatModel();
@@ -213,6 +218,7 @@ export async function transcribeAudioAction(
   if (file.size > MAX_AUDIO_BYTES) {
     return { ok: false, error: "קובץ השמע גדול מדי (מקסימום 25MB)." };
   }
+  void recordAiUsage("assistant_transcribe");
   try {
     const openai = getOpenAI();
     const transcription = await openai.audio.transcriptions.create({

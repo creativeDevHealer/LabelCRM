@@ -39,6 +39,7 @@ import {
 } from "@/lib/payplus/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
 import { claimTrialGrant, personalTeamId } from "@/lib/billing/team-scope";
+import { trackEvent } from "@/lib/analytics/events";
 import {
   notifySubscriptionPaid,
   notifyTrialStarted,
@@ -234,7 +235,8 @@ export async function applyPayplusCheckoutResult(
           attribution,
         },
       },
-      { onConflict: "user_id" },
+      // Team-keyed since 20260806120000 — see the note in provision.ts.
+      { onConflict: "team_id" },
     );
     if (error) {
       console.error(`payplus-${via}: trial upsert failed`, error.message);
@@ -249,6 +251,14 @@ export async function applyPayplusCheckoutResult(
       trialEndsAt,
       via,
       attribution,
+    });
+    await trackEvent({
+      type: "trial_started",
+      userId,
+      teamId,
+      plan,
+      objectType: "subscription",
+      metadata: { cadence, amount: chargeAmount, trialEndsAt },
     });
     // Meta Subscribe — first-time (trial start); value 0 (no charge yet).
     await emitSubscribe({
@@ -311,6 +321,14 @@ export async function applyPayplusCheckoutResult(
     transactionId: transactionUid,
     via,
     attribution,
+  });
+  await trackEvent({
+    type: "subscription_started",
+    userId,
+    teamId,
+    plan,
+    objectType: "subscription",
+    metadata: { cadence, amount: chargeAmount, currency: "ILS" },
   });
   // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).
   {

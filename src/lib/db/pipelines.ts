@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { trackEventFireAndForget } from "@/lib/analytics/events";
 import type {
   DynamicFieldDef,
   DynamicFieldValue,
@@ -297,6 +298,13 @@ export async function createPipelineItem(
     .select(ITEM_SELECT)
     .single();
   if (error || !data) return { error: error?.message ?? "יצירה נכשלה" };
+  trackEventFireAndForget({
+    type: "pipeline_item_created",
+    userId,
+    teamId: await getCurrentTeamId(),
+    objectType: "pipeline_item",
+    objectId: (data as ItemRow).id,
+  });
   return { data: rowToItem(data as ItemRow) };
 }
 
@@ -333,6 +341,13 @@ export async function updatePipelineItem(
     .select(ITEM_SELECT)
     .single();
   if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
+  trackEventFireAndForget({
+    type: "pipeline_item_updated",
+    userId,
+    teamId: await getCurrentTeamId(),
+    objectType: "pipeline_item",
+    objectId: id,
+  });
   return { data: rowToItem(data as ItemRow) };
 }
 
@@ -360,6 +375,16 @@ export async function moveItemsToStage(
     .update({ stage_key: stageKey })
     .in("id", ids);
   if (error) return { error: error.message };
+  // Dragging a card between stages is the single most common pipeline action,
+  // and it never passes through updatePipelineItem — without this the §18
+  // pipeline usage numbers would badly under-count.
+  trackEventFireAndForget({
+    type: "pipeline_item_updated",
+    userId,
+    teamId: await getCurrentTeamId(),
+    objectType: "pipeline_item",
+    metadata: { count: ids.length, stageKey },
+  });
   return {};
 }
 

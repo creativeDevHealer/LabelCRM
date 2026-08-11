@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { trackEvent } from "@/lib/analytics/events";
 
 export type SignupResult = { error: string } | undefined;
 
@@ -46,6 +47,15 @@ export async function signUpWithPassword(
   if (data.user && (data.user.identities?.length ?? 0) === 0) {
     return { error: "כתובת הדוא׳ל כבר רשומה. נסה להתחבר או לשחזר סיסמא." };
   }
+
+  // §41 user_signed_up — the funnel's "נרשמו" stage (§13). No team_id yet: the
+  // personal team is created by the auth trigger, so the acquisition queries
+  // resolve it through the user instead.
+  await trackEvent({
+    type: "user_signed_up",
+    userId: data.user?.id ?? null,
+    source: "password",
+  });
 
   redirect(`/verify?email=${encodeURIComponent(email)}`);
 }

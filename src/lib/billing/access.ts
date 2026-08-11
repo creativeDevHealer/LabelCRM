@@ -29,6 +29,7 @@ import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
 import { consumeGraceAction, getCurrentGrace } from "@/lib/billing/grace";
 import { isTranzilaConfigured } from "@/lib/tranzila/client";
+import { currentImpersonation } from "@/lib/superadmin/impersonation";
 
 export const BILLING_REQUIRED_MESSAGE =
   "נדרש מנוי פעיל כדי לבצע פעולה זו.";
@@ -42,6 +43,22 @@ export const BILLING_GRACE_SPENT_MESSAGE =
 /** Whether the paywall is switched on for this deploy. */
 export function billingEnforced(): boolean {
   return process.env.BILLING_ENFORCE === "true" && isTranzilaConfigured();
+}
+
+/**
+ * Super Admin spec §23/§24 — the paywall does not apply to a Label admin who
+ * has entered a customer workspace for support.
+ *
+ * Without this exemption the console would be blind to exactly the customers it
+ * exists to investigate: a lapsed or cancelled workspace would paywall the
+ * admin out of the very account they were asked to look at, and the DAL's read
+ * gate would render every list empty.
+ *
+ * This grants no extra data access — RLS still scopes the admin to the one team
+ * their impersonation row names, and a read-only session still cannot write.
+ */
+async function adminSupportBypass(): Promise<boolean> {
+  return (await currentImpersonation()) !== null;
 }
 
 export type BillingGate = {
@@ -67,7 +84,7 @@ export type BillingGate = {
  * grace lookup only costs a query for teams that have no other way in.
  */
 export async function resolveBillingGate(): Promise<BillingGate> {
-  if (!billingEnforced()) {
+  if (!billingEnforced() || (await adminSupportBypass())) {
     return {
       enforced: false,
       hasAccess: true,
@@ -117,7 +134,7 @@ export async function resolveBillingGate(): Promise<BillingGate> {
 export async function billingGateError(
   opts: { meter?: boolean } = {},
 ): Promise<string | null> {
-  if (!billingEnforced()) return null;
+  if (!billingEnforced() || (await adminSupportBypass())) return null;
   const subscription = await getCurrentSubscription();
   if (subscriptionGrantsAccess(subscription)) return null;
 
@@ -143,7 +160,7 @@ export async function billingGateError(
  * just for opening the app.
  */
 export async function billingReadGateError(): Promise<string | null> {
-  if (!billingEnforced()) return null;
+  if (!billingEnforced() || (await adminSupportBypass())) return null;
   const subscription = await getCurrentSubscription();
   if (subscriptionGrantsAccess(subscription)) return null;
   const grace = await getCurrentGrace();

@@ -14,6 +14,7 @@ import { headers } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { notifySubscriptionStopped } from "@/lib/marketing/subscribe-webhook";
+import { trackEvent } from "@/lib/analytics/events";
 import { requestSignals, sendMetaCapiEvent } from "@/lib/tracking/meta/capi";
 import { fetchUserContact } from "@/lib/tracking/meta/server";
 import {
@@ -387,6 +388,23 @@ export async function cancelSubscriptionAction(): Promise<{
     .update({ will_renew: false, sync_source: "manual" })
     .eq("team_id", target.teamId);
   if (error) return { error: error.message };
+  // §41 subscription_cancelled — feeds the §10 churn KPI and the §15 churned
+  // MRR figure. (The cancellation *date* itself is stamped by the
+  // stamp_subscription_cancelled_at trigger, so it stays correct even for the
+  // cron and webhook paths that don't route through here.)
+  await trackEvent({
+    type: "subscription_cancelled",
+    userId: user.id,
+    teamId: target.teamId,
+    plan: sub?.plan_id ?? "",
+    objectType: "subscription",
+    metadata: {
+      cadence: sub?.cadence ?? "",
+      amount: sub?.amount ?? 0,
+      wasTrial: sub?.trial_active ?? false,
+      reason: "canceled_by_user",
+    },
+  });
   // Marketing hook (Make.com) — best-effort, never blocks the cancellation.
   await notifySubscriptionStopped({
     userId: user.id,

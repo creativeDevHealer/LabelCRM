@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { trackEventFireAndForget } from "@/lib/analytics/events";
 import type {
   CustomFieldValue,
   LinkedEntityType,
@@ -107,6 +108,13 @@ export async function createTask(
     .single();
 
   if (error || !data) return { error: error?.message ?? "יצירת משימה נכשלה" };
+  trackEventFireAndForget({
+    type: "task_created",
+    userId,
+    teamId,
+    objectType: "task",
+    objectId: (data as TaskRow).id,
+  });
   return { data: rowToTask(data as TaskRow) };
 }
 
@@ -185,6 +193,13 @@ export async function updateTask(
   if (!data) {
     return { error: "המשימה לא נמצאה או שאין לך הרשאה לעדכן אותה" };
   }
+  trackEventFireAndForget({
+    type: "task_updated",
+    userId,
+    teamId: await getCurrentTeamId(),
+    objectType: "task",
+    objectId: id,
+  });
   return { data: rowToTask(data as TaskRow) };
 }
 

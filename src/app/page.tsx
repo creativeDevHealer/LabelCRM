@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import LandingPage from "@/components/landing/LandingPage";
+import { FunnelBeacon } from "@/components/tracking/FunnelBeacon";
 
 export default async function Home() {
   const supabase = await createClient();
@@ -16,5 +17,10 @@ export default async function Home() {
     redirect(onboarded ? "/dashboard" : "/onboarding");
   }
 
-  return <LandingPage />;
+  return (
+    <>
+      <FunnelBeacon event="landing_page_viewed" />
+      <LandingPage />
+    </>
+  );
 }

@@ -7,10 +7,15 @@ import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getCurrentTeam, getMyTeamPermissions } from "@/lib/db/teams";
 import { PermissionsProvider } from "@/lib/permissions/PermissionsProvider";
+import { fullPermissions } from "@/lib/permissions/types";
 import { occupationLabel } from "@/lib/occupations";
 import { resolveBillingGate } from "@/lib/billing/access";
 import { getCurrentSubscription } from "@/lib/db/billing";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
+import { getActiveImpersonation } from "@/lib/superadmin/impersonation";
+import { activeAnnouncementFor } from "@/lib/superadmin/announcements";
+import { ImpersonationBanner } from "@/components/dashboard/ImpersonationBanner";
+import { AnnouncementBanner } from "@/components/dashboard/AnnouncementBanner";
 
 export default async function DashboardLayout({
   children,
@@ -26,9 +31,24 @@ export default async function DashboardLayout({
   const email = (data?.claims?.email as string | undefined) ?? "";
   const profile = await getCurrentProfile();
   const currentTeam = await getCurrentTeam();
+  // §23/§24 — is this user a Super Admin currently inside a customer
+  // workspace? Returns null immediately for everyone else, which is every
+  // request except a handful.
+  const impersonation = await getActiveImpersonation(userId);
+
   // Role-based UI gating (Phase 2). RLS is the enforcement boundary; this
   // just tells client components which controls to render.
-  const permissions = await getMyTeamPermissions();
+  //
+  // A Super Admin holds no membership row in the customer's team, so
+  // `getMyTeamPermissions()` correctly resolves them to read-only — which is
+  // exactly right for §23's "View Workspace" and exactly wrong for §24's
+  // "Login as Admin", where the point is to be able to fix something. The
+  // override matches the UI to what `writable_team_ids` already permits, so
+  // the buttons that render are the buttons that work.
+  const permissions =
+    impersonation?.mode === "admin" && currentTeam
+      ? fullPermissions(currentTeam.id)
+      : await getMyTeamPermissions();
 
   // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
   // when Tranzila is configured — otherwise there's no way to pay, so we
@@ -64,6 +84,12 @@ export default async function DashboardLayout({
     userMeta.name?.trim() ||
     email;
 
+  // §30 — the system announcement banner, if one targets this user right now.
+  const announcement = await activeAnnouncementFor({
+    userId,
+    teamId: currentTeam?.id ?? null,
+  });
+
   return (
     // Browser auto-translate is allowed on the dashboard tree (Chrome's
     // "Translate this page" works). `suppressHydrationWarning` is set on
@@ -76,9 +102,15 @@ export default async function DashboardLayout({
     <div
       dir="rtl"
       suppressHydrationWarning
-      className="flex h-dvh overflow-hidden bg-[var(--color-bg-soft)]"
+      className="flex h-dvh flex-col overflow-hidden bg-[var(--color-bg-soft)]"
     >
       <PermissionsProvider value={permissions}>
+      {/* §23/§24 — spans the full viewport width above both the sidebar and
+          the header, which is why the root is a column and the app row below
+          it is its own flex container. An admin must not be able to miss which
+          workspace they are operating in. */}
+      {impersonation && <ImpersonationBanner impersonation={impersonation} />}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
       <DashboardShell
         sidebar={<Sidebar userId={userId} showUpgrade={showUpgrade} />}
         header={
@@ -108,9 +140,13 @@ export default async function DashboardLayout({
             render protected pages — BillingGuard's paywall overlays the empty
             area, and no page data is fetched/streamed server-side. */}
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
+          {/* §30 — inside the scroll container so the banner scrolls away
+              instead of permanently occupying vertical space. */}
+          {announcement && <AnnouncementBanner announcement={announcement} />}
           {!enforceBilling || hasAccess ? children : null}
         </main>
       </DashboardShell>
+      </div>
       </PermissionsProvider>
     </div>
   );

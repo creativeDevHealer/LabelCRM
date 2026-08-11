@@ -4,6 +4,8 @@ import * as React from "react";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import { Dropdown } from "@/components/ui/Dropdown";
+import { CheckBox } from "@/components/ui/Checkbox";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import type { Broadcast, BroadcastChannel } from "@/lib/db/broadcasts";
 import {
@@ -489,38 +491,72 @@ export function BroadcastView({
           ) : (
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white">
               {/* Stepper */}
-              <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border-soft)] px-4 py-4 sm:px-6">
-                {STEPS.map((s, i) => (
-                  <React.Fragment key={s.n}>
-                    {i > 0 && (
-                      <span className="h-px w-6 bg-[var(--color-border-soft)]" />
-                    )}
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={[
-                          "grid h-7 w-7 place-items-center rounded-full text-[13px] font-semibold",
-                          step === s.n
-                            ? "bg-[var(--color-primary)] text-white"
-                            : step > s.n
-                              ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
-                              : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]",
-                        ].join(" ")}
-                      >
-                        {s.n}
-                      </span>
-                      <span
-                        className={[
-                          "text-[13px] font-medium",
-                          step === s.n
-                            ? "text-[var(--color-fg)]"
-                            : "text-[var(--color-fg-muted)]",
-                        ].join(" ")}
-                      >
-                        {s.label}
-                      </span>
-                    </div>
-                  </React.Fragment>
-                ))}
+              <div className="flex items-center gap-1 border-b border-[var(--color-border-soft)] px-4 py-4 sm:gap-2 sm:px-6">
+                {STEPS.map((s, i) => {
+                  const done = step > s.n;
+                  const current = step === s.n;
+                  return (
+                    <React.Fragment key={s.n}>
+                      {i > 0 && (
+                        // The connector now stretches to fill the row and
+                        // colours in behind completed steps, so the strip reads
+                        // as one progress track rather than four loose chips.
+                        <span
+                          aria-hidden
+                          className={[
+                            "h-[2px] min-w-3 flex-1 rounded-full transition-colors",
+                            step >= s.n
+                              ? "bg-[var(--color-primary-soft)]"
+                              : "bg-[var(--color-border-soft)]",
+                          ].join(" ")}
+                        />
+                      )}
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span
+                          className={[
+                            "grid h-7 w-7 shrink-0 place-items-center rounded-full text-[13px] font-semibold transition-colors",
+                            current
+                              ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                              : done
+                                ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-accessible)]"
+                                : "bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)]",
+                          ].join(" ")}
+                        >
+                          {done ? (
+                            <svg
+                              width="13"
+                              height="13"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="3"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden
+                            >
+                              <path d="M20 6 9 17l-5-5" />
+                            </svg>
+                          ) : (
+                            s.n
+                          )}
+                        </span>
+                        {/* Labels are hidden on the narrowest screens — four
+                            Hebrew words plus their badges overflow a phone, and
+                            the numbered badges alone still convey position. */}
+                        <span
+                          className={[
+                            "hidden text-[13px] font-medium sm:inline",
+                            current
+                              ? "text-[var(--color-fg)]"
+                              : "text-[var(--color-fg-muted)]",
+                          ].join(" ")}
+                        >
+                          {s.label}
+                        </span>
+                      </div>
+                    </React.Fragment>
+                  );
+                })}
               </div>
 
               <div className="px-4 py-6 sm:px-6">
@@ -596,8 +632,22 @@ export function BroadcastView({
                   type="button"
                   onClick={() => setStep((s) => (s > 1 ? ((s - 1) as Step) : s))}
                   disabled={step === 1}
-                  className="rounded-full border border-[var(--color-border-soft)] bg-white px-4 py-2 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-white disabled:invisible"
+                  className="inline-flex h-10 items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:border-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:invisible"
                 >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden
+                    className="ltr:rotate-180"
+                  >
+                    <path d="m9 18 6-6-6-6" />
+                  </svg>
                   חזרה
                 </button>
 
@@ -618,9 +668,32 @@ export function BroadcastView({
                       type="button"
                       onClick={() => setStep((s) => (s + 1) as Step)}
                       disabled={!canContinue}
-                      className="rounded-full bg-[var(--color-primary)] px-5 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:cursor-not-allowed disabled:opacity-50"
+                      // Disabled state is a flat grey rather than a faded
+                      // primary: a translucent purple button still reads as
+                      // "the thing to press", and at 50% opacity its label
+                      // dropped below the contrast floor.
+                      className={[
+                        "inline-flex h-10 items-center gap-1.5 rounded-full px-5 text-[13px] font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] focus-visible:ring-offset-2",
+                        canContinue
+                          ? "bg-[var(--color-primary)] text-white shadow-[0_1px_2px_rgba(124,108,240,0.25)] hover:bg-[var(--color-primary-strong)]"
+                          : "cursor-not-allowed bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)] ring-1 ring-inset ring-[var(--color-border)]",
+                      ].join(" ")}
                     >
                       המשך
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden
+                        className="ltr:rotate-180"
+                      >
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
                     </button>
                   </div>
                 ) : (
@@ -628,7 +701,7 @@ export function BroadcastView({
                     type="button"
                     onClick={send}
                     disabled={sending}
-                    className="relative rounded-full bg-[var(--color-primary)] px-6 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:cursor-not-allowed disabled:opacity-70"
+                    className="relative inline-flex h-10 items-center rounded-full bg-[var(--color-primary)] px-6 text-[13px] font-semibold text-white shadow-[0_1px_2px_rgba(124,108,240,0.25)] transition-colors hover:bg-[var(--color-primary-strong)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70"
                   >
                     <span className={sending ? "invisible" : ""}>
                       שליחת התפוצה
@@ -801,8 +874,54 @@ function ChannelCard({
  * Step 2 — recipients (§8.3 / §9.2)
  * ========================================================================= */
 
-const SELECT_CLS =
-  "rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]";
+/** Search field with a leading glyph — the picker's primary way in, so it
+ *  reads as a search box rather than as another text input. */
+function SearchField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <div className="relative w-full sm:w-72">
+      {/* `start-*` / `ps-*` are logical properties — they follow the document
+          direction on their own, so no rtl: variants are needed here. */}
+      <span className="pointer-events-none absolute inset-y-0 start-3 flex items-center text-[var(--color-fg-subtle)]">
+        <svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          aria-hidden
+        >
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+      </span>
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="חיפוש לפי שם, טלפון או אימייל…"
+        aria-label="חיפוש אנשי קשר"
+        className="h-10 w-full rounded-xl border border-[var(--color-border)] bg-white ps-9 pe-8 text-[13px] text-[var(--color-fg)] outline-none transition-colors placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] focus:ring-2 focus:ring-[var(--color-primary-bg)]"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          aria-label="ניקוי חיפוש"
+          className="absolute inset-y-0 end-1 grid w-7 place-items-center text-[13px] text-[var(--color-fg-subtle)] transition-colors hover:text-[var(--color-fg)]"
+        >
+          ✕
+        </button>
+      )}
+    </div>
+  );
+}
 
 function StepRecipients({
   channel,
@@ -845,141 +964,187 @@ function StepRecipients({
   selectedCount: number;
   skippedCount: number;
 }) {
+  const eligibleCount = contacts.filter(isEligible).length;
+  // "Select all" needs three states, not two: an empty box when nothing in the
+  // current filter is picked, a tick when everything is, and a dash in between.
+  // Without the middle state the header box silently lies about a partial
+  // selection — the single most common state in this picker.
+  const someSelected = contacts.some((c) => isEligible(c) && selected.has(c.id));
+  const filtersActive = Boolean(typeFilter || statusFilter);
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[14px] text-[var(--color-fg-muted)]">
           בחר קבוצה, סנן לפי סוג/סטטוס, או בחר אנשי קשר ידנית
         </p>
-        <input
-          value={search}
-          onChange={(e) => onSearch(e.target.value)}
-          placeholder="חיפוש לפי שם, טלפון או אימייל…"
-          className="w-64 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 py-2 text-[13px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]"
-        />
+        <SearchField value={search} onChange={onSearch} />
       </div>
 
       {/* Segment controls — a whole group in one action, plus type/status
-          filters that scope the "select all" below. */}
+          filters that scope the "select all" below.
+          These were native <select> elements, which rendered the browser's own
+          chevron on the wrong side under RTL and ignored the app's form
+          styling entirely. `Dropdown` is the same control the contacts,
+          documents and settings screens already use. */}
       <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="בחר קבוצה"
-          value=""
-          disabled={groupBusy || groups.length === 0}
-          onChange={(e) => {
-            if (e.target.value) onSelectGroup(e.target.value);
-            e.target.value = "";
-          }}
-          className={SELECT_CLS}
-        >
-          <option value="">
-            {groupBusy
-              ? "טוען קבוצה…"
-              : groups.length === 0
-                ? "אין קבוצות שמורות"
-                : "➕ הוסף קבוצה לבחירה…"}
-          </option>
-          {groups.map((g) => (
-            <option key={g.id} value={g.id}>
-              {g.name} ({g.memberCount})
-            </option>
-          ))}
-        </select>
+        {/* `Dropdown`'s trigger is `w-full`, so each one is boxed to a fixed
+            width — otherwise they stretch to the row and the filter bar
+            becomes three full-width slabs. */}
+        <div className="w-[190px] shrink-0">
+          <Dropdown
+            size="sm"
+            ariaLabel="הוסף קבוצה לבחירה"
+            // Always renders the placeholder: picking a group is an ACTION (it
+            // adds that group's contacts to the selection) rather than a value
+            // this control holds, so it resets itself every time.
+            value=""
+            onChange={(v) => v && onSelectGroup(v)}
+            disabled={groupBusy || groups.length === 0}
+            placeholder={
+              groupBusy
+                ? "טוען קבוצה…"
+                : groups.length === 0
+                  ? "אין קבוצות שמורות"
+                  : "הוסף קבוצה"
+            }
+            options={groups.map((g) => ({
+              value: g.id,
+              label: g.name,
+              hint: String(g.memberCount),
+            }))}
+          />
+        </div>
 
-        <select
-          aria-label="סנן לפי סוג"
-          value={typeFilter}
-          onChange={(e) => onTypeFilter(e.target.value)}
-          className={SELECT_CLS}
-        >
-          <option value="">כל הסוגים</option>
-          {CONTACT_TYPES.map((t) => (
-            <option key={t.value} value={t.value}>
-              {t.label}
-            </option>
-          ))}
-        </select>
+        <div className="w-[150px] shrink-0">
+          <Dropdown
+            size="sm"
+            ariaLabel="סנן לפי סוג"
+            value={typeFilter}
+            onChange={onTypeFilter}
+            options={[
+              { value: "", label: "כל הסוגים" },
+              ...CONTACT_TYPES.map((t) => ({ value: t.value, label: t.label })),
+            ]}
+          />
+        </div>
 
-        <select
-          aria-label="סנן לפי סטטוס"
-          value={statusFilter}
-          onChange={(e) => onStatusFilter(e.target.value)}
-          className={SELECT_CLS}
-        >
-          <option value="">כל הסטטוסים</option>
-          {statusOptions.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
+        <div className="w-[150px] shrink-0">
+          <Dropdown
+            size="sm"
+            ariaLabel="סנן לפי סטטוס"
+            value={statusFilter}
+            onChange={onStatusFilter}
+            options={[
+              { value: "", label: "כל הסטטוסים" },
+              ...statusOptions.map((s) => ({ value: s, label: s })),
+            ]}
+          />
+        </div>
 
-        {(typeFilter || statusFilter) && (
+        {filtersActive && (
           <button
             type="button"
             onClick={() => {
               onTypeFilter("");
               onStatusFilter("");
             }}
-            className="rounded-full px-3 py-1.5 text-[12px] font-medium text-[var(--color-primary)] hover:underline"
+            className="rounded-full px-3 py-1.5 text-[12px] font-medium text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-primary-bg)]"
           >
             נקה סינון
           </button>
         )}
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-[var(--color-border-soft)]">
-        <label className="flex cursor-pointer items-center gap-3 border-b border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] px-4 py-2.5">
-          <input
-            type="checkbox"
+      <div className="overflow-hidden rounded-xl border border-[var(--color-border)]">
+        {/* Header row. The whole strip toggles, so the hit target is the full
+            width rather than an 18px box. */}
+        <button
+          type="button"
+          onClick={onToggleAll}
+          disabled={eligibleCount === 0}
+          className="flex w-full items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-bg-soft)] px-4 py-3 text-start transition-colors hover:bg-[#eef0f6] disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <CheckBox
             checked={allSelected}
+            indeterminate={someSelected && !allSelected}
+            disabled={eligibleCount === 0}
             onChange={onToggleAll}
-            className="h-4 w-4 accent-[var(--color-primary)]"
+            ariaLabel="בחירת כל אנשי הקשר המוצגים"
           />
           <span className="text-[13px] font-semibold text-[var(--color-fg)]">
             בחירת כולם
           </span>
-        </label>
+          <span className="text-[12px] text-[var(--color-fg-muted)]">
+            ({eligibleCount})
+          </span>
+        </button>
 
         <div className="scrollbar-modern max-h-[340px] overflow-y-auto">
           {contacts.length === 0 ? (
-            <p className="px-4 py-8 text-center text-[13px] text-[var(--color-fg-muted)]">
-              לא נמצאו אנשי קשר
-            </p>
+            <div className="px-4 py-10 text-center">
+              <p className="text-[13px] font-medium text-[var(--color-fg)]">
+                לא נמצאו אנשי קשר
+              </p>
+              <p className="mt-1 text-[12px] text-[var(--color-fg-muted)]">
+                {search || filtersActive
+                  ? "נסו לשנות את החיפוש או הסינון"
+                  : "הוסיפו אנשי קשר כדי לשלוח תפוצה"}
+              </p>
+            </div>
           ) : (
             contacts.map((c) => {
               const eligible = isEligible(c);
               const handle = channel === "whatsapp" ? c.phone : c.email;
+              const isChecked = eligible && selected.has(c.id);
               return (
                 <label
                   key={c.id}
                   className={[
-                    "flex items-center gap-3 border-b border-[var(--color-border-soft)] px-4 py-2.5 last:border-b-0",
-                    eligible
-                      ? "cursor-pointer hover:bg-[var(--color-bg-soft)]"
-                      : "cursor-not-allowed opacity-45",
+                    "flex items-center gap-3 border-b border-[var(--color-border-soft)] px-4 py-3 transition-colors last:border-b-0",
+                    !eligible
+                      ? "cursor-not-allowed bg-[var(--color-bg-soft)]/60"
+                      : isChecked
+                        ? // A selected row is tinted and carries an accent bar
+                          // on the inline-start edge, so a long list still
+                          // reads at a glance without scanning every box.
+                          // Box-shadow has no logical-direction form, hence the
+                          // explicit rtl: override of the sign.
+                          "cursor-pointer bg-[var(--color-primary-bg)] shadow-[inset_3px_0_0_0_var(--color-primary)] rtl:shadow-[inset_-3px_0_0_0_var(--color-primary)]"
+                        : "cursor-pointer hover:bg-[var(--color-bg-soft)]",
                   ].join(" ")}
                 >
-                  <input
-                    type="checkbox"
+                  <CheckBox
+                    checked={isChecked}
                     disabled={!eligible}
-                    checked={eligible && selected.has(c.id)}
                     onChange={() => onToggle(c.id)}
-                    className="h-4 w-4 accent-[var(--color-primary)]"
+                    ariaLabel={`בחירת ${c.name}`}
                   />
-                  <span className="min-w-0 flex-1 truncate text-[14px] text-[var(--color-fg)]">
+                  <span
+                    className={[
+                      "min-w-0 flex-1 truncate text-[14px]",
+                      eligible
+                        ? "text-[var(--color-fg)]"
+                        : "text-[var(--color-fg-subtle)]",
+                    ].join(" ")}
+                  >
                     {c.name}
                   </span>
-                  <span
-                    dir="ltr"
-                    className="shrink-0 text-[12px] text-[var(--color-fg-muted)]"
-                  >
-                    {eligible
-                      ? handle
-                      : channel === "whatsapp"
-                        ? "ללא טלפון"
-                        : "ללא אימייל"}
-                  </span>
+                  {eligible ? (
+                    <span
+                      dir="ltr"
+                      translate="no"
+                      className="shrink-0 text-[12px] text-[var(--color-fg-muted)]"
+                    >
+                      {handle}
+                    </span>
+                  ) : (
+                    // Reads as a reason the row is unavailable rather than as
+                    // just another greyed-out value.
+                    <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--color-fg-subtle)] ring-1 ring-[var(--color-border-soft)]">
+                      {channel === "whatsapp" ? "ללא טלפון" : "ללא אימייל"}
+                    </span>
+                  )}
                 </label>
               );
             })
@@ -987,9 +1152,13 @@ function StepRecipients({
         </div>
       </div>
 
-      <div className="flex items-center justify-between">
-        <p className="text-[14px] font-semibold text-[var(--color-fg)]">
-          נבחרו {selectedCount} אנשי קשר
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[14px] text-[var(--color-fg)]">
+          נבחרו{" "}
+          <span className="font-semibold text-[var(--color-primary-accessible)]">
+            {selectedCount}
+          </span>{" "}
+          אנשי קשר
         </p>
         {skippedCount > 0 && (
           <p className="text-[12px] text-[var(--color-fg-muted)]">

@@ -27,6 +27,18 @@ const isOnboardingRoute = (pathname: string) =>
   pathname === "/onboarding" || pathname.startsWith("/onboarding/");
 
 /**
+ * The Super Admin console (Super Admin spec §3).
+ *
+ * Exempt from the onboarding funnel: an admin account that never completed the
+ * customer onboarding flow would otherwise be bounced from /admin to
+ * /onboarding forever. Access itself is enforced server-side by
+ * `requireSuperAdmin()` in the console layout — this only stops the redirect
+ * from firing first.
+ */
+const isAdminRoute = (pathname: string) =>
+  pathname === "/admin" || pathname.startsWith("/admin/");
+
+/**
  * Refresh the auth session on every request and gate protected routes.
  *
  * Returns a NextResponse with the latest session cookies attached.
@@ -113,7 +125,7 @@ export async function updateSession(request: NextRequest) {
     }
 
     // Pending onboarding → force them through it before anything else.
-    if (!onboarded && !isOnboardingRoute(pathname)) {
+    if (!onboarded && !isOnboardingRoute(pathname) && !isAdminRoute(pathname)) {
       const url = request.nextUrl.clone();
       url.pathname = "/onboarding";
       url.search = "";

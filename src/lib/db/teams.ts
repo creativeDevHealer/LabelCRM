@@ -8,6 +8,7 @@ import {
   viewOnlyPermissions,
   type TeamPermissions,
 } from "@/lib/permissions/types";
+import { trackEventFireAndForget } from "@/lib/analytics/events";
 
 /* ===========================================================================
  * Multi-team identity layer (Phase 1).
@@ -471,6 +472,14 @@ export async function createInvitation(input: {
     }
     return { error: error?.message ?? "יצירת ההזמנה נכשלה" };
   }
+
+  trackEventFireAndForget({
+    type: "team_member_invited",
+    userId,
+    teamId: input.teamId,
+    objectType: "team_invitation",
+    objectId: data.id,
+  });
 
   let roleName = "";
   if (data.role_id) {

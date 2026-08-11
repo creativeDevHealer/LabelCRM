@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { trackEventFireAndForget } from "@/lib/analytics/events";
 import {
   EMPTY_EXTENDED,
   EMPTY_UTM,
@@ -164,6 +165,15 @@ export async function createContact(
     .single();
 
   if (error || !data) return { error: error?.message ?? "יצירת איש קשר נכשלה" };
+  // §41 contact_created — one of the §39 "meaningful activity" signals the
+  // Super Admin console reads for active workspaces and health.
+  trackEventFireAndForget({
+    type: "contact_created",
+    userId,
+    teamId,
+    objectType: "contact",
+    objectId: (data as ContactRow).id,
+  });
   return { data: rowToContact(data as ContactRow) };
 }
 
@@ -213,6 +223,15 @@ export async function createContacts(
     .insert(rows)
     .select("id");
   if (error) return { created: 0, error: error.message };
+  // §41 excel_imported — a bulk insert is the import/migration path, so it
+  // records one import event carrying the row count rather than N creates.
+  trackEventFireAndForget({
+    type: "excel_imported",
+    userId,
+    teamId,
+    objectType: "contact",
+    metadata: { created: data?.length ?? 0 },
+  });
   return { created: data?.length ?? 0 };
 }
 
@@ -248,6 +267,13 @@ export async function updateContact(
     .single();
 
   if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
+  trackEventFireAndForget({
+    type: "contact_updated",
+    userId,
+    teamId: await getCurrentTeamId(),
+    objectType: "contact",
+    objectId: id,
+  });
   return { data: rowToContact(data as ContactRow) };
 }
 
@@ -261,6 +287,13 @@ export async function deleteContacts(
   const supabase = await createClient();
   const { error } = await supabase.from("contacts").delete().in("id", ids);
   if (error) return { error: error.message };
+  trackEventFireAndForget({
+    type: "contact_deleted",
+    userId,
+    teamId: await getCurrentTeamId(),
+    objectType: "contact",
+    metadata: { count: ids.length },
+  });
   return {};
 }
 

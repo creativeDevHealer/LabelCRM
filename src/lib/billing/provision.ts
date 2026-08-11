@@ -33,6 +33,7 @@ import {
   type PaidPlanId,
 } from "@/lib/tranzila/config";
 import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
+import { trackEvent } from "@/lib/analytics/events";
 import { claimTrialGrant, personalTeamId } from "@/lib/billing/team-scope";
 import {
   notifySubscriptionPaid,
@@ -241,6 +242,15 @@ export async function applyTranzilaCheckoutResult(
       via,
       attribution,
     });
+    // §41 trial_started — feeds the §10 trial-to-paid conversion denominator.
+    await trackEvent({
+      type: "trial_started",
+      userId,
+      teamId,
+      plan,
+      objectType: "subscription",
+      metadata: { cadence, amount: chargeAmount, trialEndsAt },
+    });
     // Meta Subscribe — first-time (trial start). Value 0: no money taken yet;
     // the first real charge fires InitialPayment from the trial-conversion cron.
     await emitSubscribe({
@@ -276,7 +286,11 @@ export async function applyTranzilaCheckoutResult(
         attribution,
       },
     },
-    { onConflict: "user_id" },
+    // Subscriptions are keyed by team since 20260806120000 — `user_id` no
+    // longer exists on this table (it was renamed purchased_by_user_id), so
+    // the old conflict target could never match. The trial branch above was
+    // already migrated; this one was missed.
+    { onConflict: "team_id" },
   );
   if (error) {
     console.error(`tranzila-${via}: billing upsert failed`, error.message);
@@ -306,6 +320,15 @@ export async function applyTranzilaCheckoutResult(
     transactionId: transactionIndex,
     via,
     attribution,
+  });
+  // §41 subscription_started — the funnel's final "הפכו למשלמים" stage (§13).
+  await trackEvent({
+    type: "subscription_started",
+    userId,
+    teamId,
+    plan,
+    objectType: "subscription",
+    metadata: { cadence, amount: chargeAmount, currency: "ILS" },
   });
   // Meta Subscribe (first-time milestone) + InitialPayment (the actual charge).
   // Both fire here because an immediate checkout takes the money now.

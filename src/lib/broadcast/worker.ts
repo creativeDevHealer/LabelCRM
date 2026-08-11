@@ -22,12 +22,14 @@ import {
   type GmailConfig,
 } from "@/lib/gmail/client";
 import type { BroadcastRecipient } from "@/lib/db/broadcasts";
+import { trackEvent } from "@/lib/analytics/events";
 
 type Admin = NonNullable<ReturnType<typeof tryCreateAdminClient>>;
 
 type WorkRow = {
   id: string;
   user_id: string;
+  team_id: string | null;
   channel: "whatsapp" | "email";
   subject: string;
   message: string;
@@ -57,7 +59,7 @@ export async function runBroadcastBatches(): Promise<BroadcastRunResult> {
   const { data: due, error } = await admin
     .from("broadcasts")
     .select(
-      "id, user_id, channel, subject, message, is_html, recipients, batch_size, batch_delay_seconds, total_count, sent_count, failed_count",
+      "id, user_id, team_id, channel, subject, message, is_html, recipients, batch_size, batch_delay_seconds, total_count, sent_count, failed_count",
     )
     .eq("status", "running")
     .lte("next_batch_at", new Date().toISOString())
@@ -211,6 +213,19 @@ async function processBatch(
     })
     .eq("id", row.id)
     .eq("status", "running");
+
+  // §41 campaign_sent — raised once when the whole broadcast finishes, not per
+  // batch, so §18's "usage count" counts campaigns rather than cron ticks.
+  if (done) {
+    void trackEvent({
+      type: "campaign_sent",
+      userId: row.user_id,
+      teamId: row.team_id,
+      objectType: "broadcast",
+      objectId: row.id,
+      metadata: { channel: row.channel, sent: newSent, failed: newFailed },
+    });
+  }
 
   return { sent: batchSent, failed: batchFailed };
 }

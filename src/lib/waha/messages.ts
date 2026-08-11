@@ -10,6 +10,7 @@
  */
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import { trackEvent } from "@/lib/analytics/events";
 
 /** The `message` event payload fields we actually use. */
 export type WahaMessagePayload = {
@@ -180,10 +181,22 @@ export async function recordOutboundMessage(
     { onConflict: "workspace_user_id,external_id" },
   );
 
-  await admin
+  const { data: chat } = await admin
     .from("whatsapp_chats")
     .update({ last_message_at: now, last_message_text: opts.body, updated_at: now })
-    .eq("id", opts.chatRowId);
+    .eq("id", opts.chatRowId)
+    .select("team_id")
+    .maybeSingle<{ team_id: string | null }>();
+
+  // §41 whatsapp_message_sent. Only outbound: an inbound message is the
+  // customer's contact acting, not the workspace using the product.
+  void trackEvent({
+    type: "whatsapp_message_sent",
+    userId: workspaceUserId,
+    teamId: chat?.team_id ?? null,
+    objectType: "whatsapp_message",
+    objectId: opts.externalId,
+  });
 }
 
 /** Delivery/read receipt: 1 sent, 2 delivered, 3 read, 4 played. */

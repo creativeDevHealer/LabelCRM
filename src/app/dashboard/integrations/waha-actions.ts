@@ -29,6 +29,8 @@ import {
   type WahaSessionStatus,
 } from "@/lib/waha/client";
 import { WAHA_INTEGRATION_ID } from "@/lib/whatsapp/provider";
+import { trackEvent } from "@/lib/analytics/events";
+import { getCurrentTeamId } from "@/lib/db/teams";
 
 export type WahaStatus = {
   /** Server-side WAHA availability — false means the feature is off entirely. */
@@ -59,11 +61,19 @@ async function currentUserId(): Promise<string | null> {
   return data.user?.id ?? null;
 }
 
-async function savedSession(): Promise<{ session: string; phone?: string } | null> {
+async function savedSession(): Promise<{
+  session: string;
+  phone?: string;
+  /** Stored connection state before this poll — lets the caller tell a fresh
+   *  connection from a session that was already up. */
+  state?: string;
+} | null> {
   const rows = await listUserIntegrations();
   const row = rows.find((i) => i.integrationId === WAHA_INTEGRATION_ID);
   const cfg = row?.config as { session?: string; phone?: string } | undefined;
-  return cfg?.session ? { session: cfg.session, phone: cfg.phone } : null;
+  return cfg?.session
+    ? { session: cfg.session, phone: cfg.phone, state: row?.state }
+    : null;
 }
 
 /** Create + start the session, then report status (QR included when pending). */
@@ -146,11 +156,27 @@ export async function wahaStatusAction(): Promise<WahaStatus> {
     (typeof me?.id === "string" ? me.id.split("@")[0] : undefined) ?? saved.phone ?? null;
 
   if (status === "WORKING") {
+    // The panel polls this action, so the upsert runs on every tick while
+    // connected. `saved.state` is the pre-poll value, which makes this the
+    // transition into WORKING rather than "still working" — otherwise §41's
+    // whatsapp_connected would be emitted every few seconds.
+    const justConnected = saved.state !== "connected";
     await upsertUserIntegration({
       integrationId: WAHA_INTEGRATION_ID,
       state: "connected",
       config: { session: saved.session, ...(phone ? { phone } : {}) },
     });
+    if (justConnected) {
+      const supabase = await createClient();
+      const { data } = await supabase.auth.getClaims();
+      void trackEvent({
+        type: "whatsapp_connected",
+        userId: data?.claims?.sub ?? null,
+        teamId: await getCurrentTeamId(),
+        objectType: "integration",
+        objectId: WAHA_INTEGRATION_ID,
+      });
+    }
   }
 
   return { available: true, configured: true, status, qr, phone };
