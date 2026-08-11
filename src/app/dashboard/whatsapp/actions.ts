@@ -23,6 +23,8 @@ import {
 import { recordOutboundMessage } from "@/lib/waha/messages";
 import { sessionNameFor } from "@/lib/waha/client";
 import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
+import { importWhatsAppHistory } from "@/lib/waha/history";
+import { getCurrentTeamId } from "@/lib/db/teams";
 
 // NB: no `export type { ... }` here. A "use server" module may only export
 // async functions, and Turbopack compiles any other export into a runtime
@@ -105,10 +107,13 @@ export async function sendWhatsAppReplyAction(input: {
   });
   if (!sender.ok) return { error: sender.error };
 
-  // Send to the number on the conversation, not to free-form input — a reply
+  // Reply to the conversation's OWN address, not to free-form input — a reply
   // can only ever go back to the person it came from.
-  const target = chat.phone ?? chat.chatId.split("@")[0];
-  const res = await sender.send(target, text);
+  //
+  // The full chat id is used verbatim rather than its digits: stripping the
+  // suffix and rebuilding it as `@c.us` broke every `@lid` conversation with
+  // "no LID found for …@s.whatsapp.net".
+  const res = await sender.send(chat.chatId, text);
   if (!res.ok) {
     return { error: res.error ?? "שליחת ההודעה נכשלה" };
   }
@@ -128,4 +133,45 @@ export async function markChatReadAction(
   chatRowId: string,
 ): Promise<{ error?: string }> {
   return markWhatsAppChatRead(chatRowId);
+}
+
+/**
+ * Pull the conversations already on the connected phone into the inbox.
+ *
+ * Runs automatically the first time a session reaches WORKING; this exposes it
+ * as a manual action so history can be fetched without re-pairing — after a
+ * reconnect, or when the automatic run happened before the phone had finished
+ * syncing its own history.
+ *
+ * Idempotent, so pressing it twice imports nothing twice.
+ */
+export async function importWhatsAppHistoryAction(): Promise<{
+  ok?: true;
+  chats?: number;
+  messages?: number;
+  error?: string;
+}> {
+  const gate = await billingGateError({ meter: false });
+  if (gate) return { error: gate };
+
+  const supabase = await createClient();
+  const { data } = await supabase.auth.getUser();
+  const userId = data.user?.id;
+  if (!userId) return { error: "לא מחובר." };
+
+  const res = await importWhatsAppHistory({
+    session: sessionNameFor(userId),
+    workspaceUserId: userId,
+    teamId: await getCurrentTeamId(),
+  });
+
+  if (res.error) return { error: "ייבוא ההיסטוריה נכשל. נסו שוב." };
+  if (res.unsupported) {
+    // Distinct from "found nothing": the engine has no chats endpoint, so no
+    // amount of retrying will help and the user should be told plainly.
+    return { error: "שרת ה-WhatsApp אינו תומך בייבוא היסטוריה." };
+  }
+
+  revalidatePath("/dashboard/whatsapp");
+  return { ok: true, chats: res.chats, messages: res.messages };
 }

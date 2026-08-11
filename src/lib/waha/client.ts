@@ -245,11 +245,25 @@ export function phoneToChatId(rawPhone: string): string | null {
   return `${intl}@c.us`;
 }
 
+/**
+ * Send a text message.
+ *
+ * Accepts either a phone number (broadcasts, which start from a contact's
+ * number) or a full chat id (replies, which already know the conversation's
+ * address).
+ *
+ * Passing the stored chat id VERBATIM matters: a conversation can be addressed
+ * by `@lid` rather than `@c.us`, and rebuilding `<digits>@c.us` from a LID is
+ * what produced "no LID found for …@s.whatsapp.net" and a 500 on every reply.
+ * Only a genuine phone number may be converted.
+ */
 export async function sendText(
   session: string,
-  opts: { phone: string; message: string },
+  opts: { phone?: string; chatId?: string; message: string },
 ): Promise<{ ok: boolean; id?: string; error?: string }> {
-  const chatId = phoneToChatId(opts.phone);
+  const chatId = opts.chatId?.includes("@")
+    ? opts.chatId
+    : phoneToChatId(opts.chatId ?? opts.phone ?? "");
   if (!chatId) return { ok: false, error: "invalid phone" };
   try {
     const res = await waha<{ id?: string | { _serialized?: string } }>("/api/sendText", {
@@ -262,4 +276,101 @@ export async function sendText(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/* -------------------- History (existing conversations) -------------------- */
+
+/**
+ * WAHA returns ids either as a bare string or as `{ _serialized }`, depending
+ * on engine and endpoint. Normalise once so callers never branch.
+ */
+function serialisedId(raw: unknown): string {
+  if (typeof raw === "string") return raw;
+  if (raw && typeof raw === "object" && "_serialized" in raw) {
+    const v = (raw as { _serialized?: unknown })._serialized;
+    if (typeof v === "string") return v;
+  }
+  return "";
+}
+
+export type WahaChatOverview = {
+  /** Full chat id, e.g. "972501234567@c.us" or "…@lid". */
+  chatId: string;
+  name: string;
+};
+
+/**
+ * Conversations that already exist on the connected phone.
+ *
+ * WAHA does not replay history to the webhook — it only pushes messages that
+ * arrive AFTER pairing — so this is the only way to show a newly-connected
+ * workspace the conversations it already has.
+ *
+ * `tolerate: [404, 501]` because not every WAHA engine implements the chats
+ * endpoint; where it is missing, history import degrades to "nothing to
+ * import" rather than failing the connect flow.
+ */
+export async function listWahaChats(
+  session: string,
+  limit = 100,
+): Promise<WahaChatOverview[]> {
+  const rows = await waha<unknown[]>(
+    `/api/${encodeURIComponent(session)}/chats?limit=${limit}&sortBy=conversationTimestamp&sortOrder=desc`,
+    { tolerate: [404, 501] },
+  );
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((r) => {
+      const row = (r ?? {}) as Record<string, unknown>;
+      return {
+        chatId: serialisedId(row.id),
+        name:
+          typeof row.name === "string"
+            ? row.name
+            : typeof row.subject === "string"
+              ? row.subject
+              : "",
+      };
+    })
+    .filter((c) => c.chatId);
+}
+
+/**
+ * Recent messages in one conversation, newest-first as WAHA returns them.
+ *
+ * `downloadMedia=false` on purpose: history import would otherwise pull every
+ * image and file on the phone through the WAHA server on connect. Media stays
+ * reachable through the live webhook path.
+ */
+export async function fetchWahaChatMessages(
+  session: string,
+  chatId: string,
+  limit = 50,
+): Promise<Record<string, unknown>[]> {
+  const rows = await waha<unknown[]>(
+    `/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages?limit=${limit}&downloadMedia=false`,
+    { tolerate: [404, 501] },
+  );
+  return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
+}
+
+/** Normalise one raw WAHA message into the fields history import stores. */
+export function normaliseWahaMessage(raw: Record<string, unknown>): {
+  id: string;
+  body: string | null;
+  fromMe: boolean;
+  timestamp: number | undefined;
+  type: string;
+  from: string;
+  to: string;
+} {
+  return {
+    id: serialisedId(raw.id),
+    body: typeof raw.body === "string" ? raw.body : null,
+    fromMe: raw.fromMe === true,
+    timestamp: typeof raw.timestamp === "number" ? raw.timestamp : undefined,
+    type: typeof raw.type === "string" ? raw.type : "chat",
+    from: serialisedId(raw.from),
+    to: serialisedId(raw.to),
+  };
 }

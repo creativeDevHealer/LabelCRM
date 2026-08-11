@@ -80,8 +80,13 @@ export async function resolveWhatsAppSender(
 
   return {
     ok: true,
-    send: async (phone, message) => {
-      const res = await sendText(waha.session, { phone, message });
+    // `target` is either a phone number (broadcasts) or a full chat id such as
+    // "…@c.us" / "…@lid" (replies). A chat id is passed through untouched —
+    // see sendText for why a LID must never be rebuilt as a phone JID.
+    send: async (target, message) => {
+      const res = target.includes("@")
+        ? await sendText(waha.session, { chatId: target, message })
+        : await sendText(waha.session, { phone: target, message });
       return { ok: res.ok, error: res.error, messageId: res.id };
     },
   };

@@ -7,6 +7,7 @@ import {
   workspaceIdFromSession,
 } from "@/lib/waha/client";
 import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
+import { phoneFromChatId } from "@/lib/waha/messages";
 
 describe("waha session naming", () => {
   it("derives a session name from the workspace id and round-trips it", () => {
@@ -138,17 +139,62 @@ describe("resolveWhatsAppSender", () => {
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.error).toContain("scan_qr_code");
   });
+
+  /* ---------------------------------------------------------------------
+   * Addressing. A reply passes the conversation's OWN chat id; a broadcast
+   * passes a phone number. Rebuilding `<digits>@c.us` from a LID is what
+   * returned "no LID found for …@s.whatsapp.net" and surfaced as a 500.
+   * ------------------------------------------------------------------- */
+
+  /** Connect a WORKING session, then capture what /api/sendText was posted. */
+  async function sendVia(target: string): Promise<Record<string, unknown>> {
+    process.env.WAHA_BASE_URL = "https://waha.example";
+    process.env.WAHA_API_KEY = "k";
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ name: "w-1", status: "WORKING" }),
+    } as unknown as Response);
+
+    const sender = await resolveWhatsAppSender(async (id) =>
+      id === "whatsapp-waha" ? ({ session: "w-1" } as never) : null,
+    );
+    if (!sender.ok) throw new Error("expected a working sender");
+    await sender.send(target, "hi");
+
+    const call = vi
+      .mocked(fetch)
+      .mock.calls.find((c) => String(c[0]).includes("/api/sendText"));
+    if (!call) throw new Error("sendText was never called");
+    return JSON.parse(String((call[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+  }
+
+  it("sends a LID conversation to its own @lid address, untouched", async () => {
+    // The exact failure the client hit: this used to go out as
+    // "69570450690085@c.us" and WhatsApp answered "no LID found".
+    const body = await sendVia("69570450690085@lid");
+    expect(body.chatId).toBe("69570450690085@lid");
+  });
+
+  it("passes a normal @c.us chat id through unchanged", async () => {
+    const body = await sendVia("972501234567@c.us");
+    expect(body.chatId).toBe("972501234567@c.us");
+  });
+
+  it("still converts a bare phone number for broadcasts", async () => {
+    // Broadcasts start from a contact's phone, not from a conversation.
+    const body = await sendVia("0501234567");
+    expect(body.chatId).toBe("972501234567@c.us");
+  });
 });
 
 describe("inbound message normalisation", () => {
-  // These mirror the pure helpers used by lib/waha/messages when persisting a
-  // `message` event. Getting the direction or timestamp wrong silently
-  // corrupts conversation history, so they're locked here.
-
-  const phoneFromChatId = (chatId: string): string | null => {
-    const [num] = chatId.split("@");
-    return /^\d{6,}$/.test(num) ? num : null;
-  };
+  // `phoneFromChatId` is imported from the real module rather than copied:
+  // this block used to hold its own duplicate, which stayed happily green
+  // while production mis-read a LID as a phone number.
 
   const toIso = (timestamp?: number): string => {
     if (!timestamp) return new Date(0).toISOString();
@@ -162,6 +208,22 @@ describe("inbound message normalisation", () => {
 
   it("returns null for a group chat id", () => {
     expect(phoneFromChatId("1234-5678@g.us")).toBeNull();
+  });
+
+  it("does NOT treat a linked id (@lid) as a phone number", () => {
+    // WhatsApp addresses some conversations by an opaque "linked id" rather
+    // than a phone. Reading its digits as a number is what displayed
+    // "69570450690085" as the contact's phone, and what made the reply path
+    // build `…@c.us` and get "no LID found …" back with a 500.
+    expect(phoneFromChatId("69570450690085@lid")).toBeNull();
+  });
+
+  it("accepts the s.whatsapp.net form of a phone id", () => {
+    expect(phoneFromChatId("972501234567@s.whatsapp.net")).toBe("972501234567");
+  });
+
+  it("returns null for a bare id with no domain", () => {
+    expect(phoneFromChatId("972501234567")).toBeNull();
   });
 
   it("treats WAHA's seconds timestamp as seconds, not milliseconds", () => {

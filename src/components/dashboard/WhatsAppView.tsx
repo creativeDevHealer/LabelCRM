@@ -25,6 +25,7 @@ import {
   listChatsAction,
   loadThreadAction,
   sendWhatsAppReplyAction,
+  importWhatsAppHistoryAction,
 } from "@/app/dashboard/whatsapp/actions";
 // Types come from the DAL, not from the "use server" module — see the note
 // there. `import type` is fully erased, so this pulls no server code into the
@@ -60,6 +61,20 @@ function AckMark({ ack }: { ack: number | null }) {
   );
 }
 
+/**
+ * What to call a conversation.
+ *
+ * A WhatsApp chat is addressed either by phone ("…@c.us") or by an opaque
+ * "linked id" ("…@lid"). Falling back to the raw id made a LID conversation
+ * display a meaningless 14-digit number that reads as a wrong phone number.
+ *
+ * Order: the name WhatsApp gave us, then a REAL phone, and only then a
+ * generic label — never the raw identifier.
+ */
+function chatTitle(chat: WhatsAppChat): string {
+  return chat.displayName?.trim() || chat.phone?.trim() || "שיחה ללא שם";
+}
+
 export function WhatsAppView() {
   const [connected, setConnected] = React.useState<boolean | null>(null);
   const [chats, setChats] = React.useState<WhatsAppChat[] | null>(null);
@@ -69,6 +84,8 @@ export function WhatsAppView() {
   const [draft, setDraft] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [importing, setImporting] = React.useState(false);
+  const [notice, setNotice] = React.useState<string | null>(null);
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
 
   /* ---------------------------- data loading ---------------------------- */
@@ -129,6 +146,28 @@ export function WhatsAppView() {
   }, [thread.length, activeId]);
 
   /* ------------------------------- actions ------------------------------ */
+
+  async function importHistory() {
+    if (importing) return;
+    setImporting(true);
+    setError(null);
+    setNotice(null);
+    const res = await importWhatsAppHistoryAction();
+    setImporting(false);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    // Report the honest outcome. "0 new" is a real answer — everything was
+    // already imported — and is more useful than a silent success.
+    setNotice(
+      res.messages
+        ? `יובאו ${res.messages} הודעות מ-${res.chats} שיחות`
+        : "אין הודעות חדשות לייבוא",
+    );
+    await refreshChats();
+    if (activeId) await refreshThread(activeId);
+  }
 
   async function send() {
     if (!activeId || !draft.trim() || sending) return;
@@ -194,11 +233,40 @@ export function WhatsAppView() {
         <div className="flex h-[calc(100dvh-220px)] min-h-[420px] gap-4">
           {/* Conversation list — RTL start (visual right) */}
           <aside className="flex w-[300px] shrink-0 flex-col overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white">
-            <header className="border-b border-[var(--color-border-soft)] px-4 py-3">
+            <header className="flex items-center justify-between gap-2 border-b border-[var(--color-border-soft)] px-4 py-3">
               <h2 className="text-right text-[14px] font-bold text-[var(--color-fg)]">
                 שיחות
               </h2>
+              {/* History is imported automatically on first connect. This is
+                  the manual path — after a reconnect, or when the phone had
+                  not finished syncing its own history at pairing time. */}
+              <button
+                type="button"
+                onClick={() => void importHistory()}
+                disabled={importing}
+                title="ייבוא שיחות קיימות מהטלפון"
+                className="shrink-0 rounded-lg px-2 py-1 text-[12px] font-medium text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:opacity-60"
+              >
+                {importing ? "מייבא…" : "ייבוא היסטוריה"}
+              </button>
             </header>
+            {/* Import feedback lives in the SIDEBAR, next to the button that
+                triggers it — the thread pane's error line only renders once a
+                conversation is open, so a result shown there would be
+                invisible in exactly the empty-inbox case this feature is for. */}
+            {notice && (
+              <p className="border-b border-[var(--color-border-soft)] bg-[var(--color-primary-bg)] px-4 py-2 text-right text-[12px] text-[var(--color-primary-accessible)]">
+                {notice}
+              </p>
+            )}
+            {error && !activeId && (
+              <p
+                role="alert"
+                className="border-b border-[var(--color-border-soft)] px-4 py-2 text-right text-[12px] text-[var(--color-error)]"
+              >
+                {error}
+              </p>
+            )}
             <div className="scrollbar-modern flex-1 overflow-y-auto">
               {chats === null && (
                 <div className="space-y-2 p-3">
@@ -229,7 +297,11 @@ export function WhatsAppView() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
-                          {c.displayName || c.phone || c.chatId}
+                          {/* A `@lid` conversation has no phone, and its raw id
+                              is a meaningless 14-digit number — falling back to
+                              it made every such chat look like a wrong phone
+                              number. Prefer the WhatsApp display name. */}
+                          {chatTitle(c)}
                         </span>
                         {c.lastMessageAt && (
                           <span className="shrink-0 text-[11px] text-[var(--color-fg-subtle)]">
@@ -267,7 +339,7 @@ export function WhatsAppView() {
               <>
                 <header className="border-b border-[var(--color-border-soft)] px-5 py-3">
                   <h3 className="text-right text-[14px] font-bold text-[var(--color-fg)]">
-                    {activeChat?.displayName || activeChat?.phone || "שיחה"}
+                    {activeChat ? chatTitle(activeChat) : "שיחה"}
                   </h3>
                   {activeChat?.phone && (
                     <p

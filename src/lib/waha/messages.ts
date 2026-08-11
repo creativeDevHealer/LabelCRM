@@ -27,9 +27,27 @@ export type WahaMessagePayload = {
   _data?: Record<string, unknown>;
 };
 
-/** WhatsApp chat ids look like "972501234567@c.us" (or "...@g.us" for groups). */
-function phoneFromChatId(chatId: string): string | null {
-  const [num] = chatId.split("@");
+/**
+ * The phone number behind a chat id, when there is one.
+ *
+ * WhatsApp addresses a conversation two different ways:
+ *
+ *   972501234567@c.us   — a real phone number
+ *   69570450690085@lid  — a "linked id", an opaque per-account identifier
+ *                         introduced for privacy. It is NOT a phone number.
+ *
+ * This used to return the digits from ANY suffix, so a LID was stored and
+ * displayed as the contact's phone — hence conversations showing
+ * "69570450690085" as the number. Worse, the send path rebuilt that as
+ * `69570450690085@c.us`, which WhatsApp rejects with
+ * "no LID found for …@s.whatsapp.net" — the 500 on reply.
+ *
+ * A LID now yields null: we have no phone for that contact, and saying so is
+ * better than inventing one.
+ */
+export function phoneFromChatId(chatId: string): string | null {
+  const [num, domain = ""] = chatId.split("@");
+  if (domain !== "c.us" && domain !== "s.whatsapp.net") return null;
   return /^\d{6,}$/.test(num) ? num : null;
 }
 

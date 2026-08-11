@@ -31,6 +31,7 @@ import {
 import { WAHA_INTEGRATION_ID } from "@/lib/whatsapp/provider";
 import { trackEvent } from "@/lib/analytics/events";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { importWhatsAppHistory } from "@/lib/waha/history";
 
 export type WahaStatus = {
   /** Server-side WAHA availability — false means the feature is off entirely. */
@@ -169,13 +170,31 @@ export async function wahaStatusAction(): Promise<WahaStatus> {
     if (justConnected) {
       const supabase = await createClient();
       const { data } = await supabase.auth.getClaims();
+      const userId = data?.claims?.sub ?? null;
+      const teamId = await getCurrentTeamId();
       void trackEvent({
         type: "whatsapp_connected",
-        userId: data?.claims?.sub ?? null,
-        teamId: await getCurrentTeamId(),
+        userId,
+        teamId,
         objectType: "integration",
         objectId: WAHA_INTEGRATION_ID,
       });
+      // Pull the conversations already on the phone. WAHA never replays them
+      // to the webhook, so without this a freshly-paired number shows an empty
+      // inbox until someone happens to message in.
+      //
+      // Not awaited: this polling action drives the connect panel's spinner,
+      // and a hundred conversations must not hold the UI. The import is
+      // idempotent, so a page reload mid-run costs nothing.
+      if (userId) {
+        void importWhatsAppHistory({
+          session: saved.session,
+          workspaceUserId: userId,
+          teamId,
+        }).then((r) => {
+          console.info("[waha] history import", r);
+        });
+      }
     }
   }
 
