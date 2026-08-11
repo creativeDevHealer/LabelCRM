@@ -5,9 +5,11 @@ import { trackEventFireAndForget } from "@/lib/analytics/events";
 import {
   EMPTY_EXTENDED,
   EMPTY_UTM,
+  resolveContactUtm,
   type Contact,
   type ContactExtendedInfo,
   type ContactInput,
+  type ContactOrigin,
   type ContactStatus,
   type ContactType,
   type ContactUtm,
@@ -23,9 +25,11 @@ export type {
   ContactExtendedInfo,
   CustomFieldValue,
 } from "@/lib/db/contact-types";
+export type { ContactOrigin } from "@/lib/db/contact-types";
 export {
   EMPTY_UTM,
   EMPTY_EXTENDED,
+  resolveContactUtm,
   CONTACT_TYPES,
   CONTACT_TYPE_FILTERS,
   CONTACT_CORE_COLUMNS,
@@ -137,6 +141,9 @@ export async function getContactMeetingCounts(): Promise<Record<string, number>>
 
 export async function createContact(
   input: ContactInput,
+  /** Where this contact came from — stamped into `utm` so every contact
+   *  carries its provenance, not just Facebook leads. */
+  origin: ContactOrigin = "manual",
 ): Promise<{ data?: Contact; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
@@ -159,7 +166,7 @@ export async function createContact(
       birthday: input.birthday ?? null,
       custom_fields: input.customFields ?? {},
       extended_info: input.extendedInfo ?? EMPTY_EXTENDED,
-      utm: input.utm ?? EMPTY_UTM,
+      utm: resolveContactUtm(origin, input.utm),
     })
     .select(SELECT)
     .single();
@@ -186,6 +193,10 @@ export async function createContact(
  */
 export async function createContacts(
   inputs: ContactInput[],
+  /** Defaults to "import" — the only callers are the Excel dialog and the
+   *  onboarding migration. A sheet that carries its own UTM columns keeps
+   *  them; the origin only fills the blanks. */
+  origin: ContactOrigin = "import",
 ): Promise<{ created: number; error?: string }> {
   if (inputs.length === 0) return { created: 0 };
   const userId = await getUserId();
@@ -213,7 +224,7 @@ export async function createContacts(
     birthday: input.birthday ?? null,
     custom_fields: input.customFields ?? {},
     extended_info: input.extendedInfo ?? EMPTY_EXTENDED,
-    utm: input.utm ?? EMPTY_UTM,
+    utm: resolveContactUtm(origin, input.utm),
     // Omitted entirely for ordinary creation so the column default applies.
     ...(importsDates ? { created_at: input.createdAt ?? now } : {}),
   }));

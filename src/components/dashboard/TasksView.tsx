@@ -3199,13 +3199,7 @@ export function TaskDrawer({
       return;
     }
     setDraft("");
-    void createTaskActivityAction(
-      task.id,
-      body,
-      currentUser,
-      "צוות",
-      actAt,
-    ).then((r) => {
+    void createTaskActivityAction(task.id, body, actAt).then((r) => {
       if (r.error || !r.data) {
         setActErr(r.error ?? "הוספה נכשלה");
         return;

@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getCurrentActor } from "@/lib/db/current-actor";
 import {
   createPipeline,
+  ensureDefaultPipeline,
   updatePipeline,
   deletePipeline,
   duplicatePipeline,
@@ -105,6 +107,32 @@ export async function createPipelineAction(
   const res = await createPipeline(input);
   if (!res.error) touch();
   return res;
+}
+
+/**
+ * Return the workspace's first pipeline, creating the default one only if none
+ * exists.
+ *
+ * Client feedback (2026-08-11): "פרויקט חדש" did nothing on the first visit and
+ * only worked after a refresh. The dialog is gated on a loaded pipeline
+ * (`newItemOpen && activePipeline`), so whenever the client had no pipeline in
+ * state the button silently did nothing at all.
+ *
+ * Deliberately idempotent rather than a plain create: the client can be wrong
+ * about having no pipeline (a prefetched RSC payload from before the default
+ * board existed), and a blind create would give that workspace a second,
+ * duplicate board every time someone clicked the button.
+ */
+export async function ensureDefaultPipelineAction(): Promise<{
+  data?: Pipeline;
+  error?: string;
+}> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const existing = await ensureDefaultPipeline();
+  if (!existing) return { error: "יצירת הפרויקט נכשלה" };
+  touch();
+  return { data: existing };
 }
 
 export async function updatePipelineAction(
@@ -251,15 +279,19 @@ export async function getItemActivitiesAction(
   return listItemActivities(itemId);
 }
 
+/**
+ * Author/role come from the session, not the caller — see
+ * `getCurrentActor`. Call sites previously passed a hardcoded role
+ * string, so the timeline showed a label that was not the writer's.
+ */
 export async function createItemActivityAction(
   itemId: string,
   body: string,
-  author = "",
-  role = "",
   occurredAt?: string,
 ): Promise<{ data?: PipelineItemActivity; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const { author, role } = await getCurrentActor();
   const res = await createItemActivity(itemId, body, author, role, occurredAt);
   if (!res.error) touch();
   return res;

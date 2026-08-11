@@ -1,4 +1,5 @@
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
+import { resolveContactUtm } from "@/lib/db/contact-types";
 import {
   authenticateApiKey,
   apiBadRequest,
@@ -63,6 +64,13 @@ export async function POST(request: Request) {
       phone: typeof body.phone === "string" ? body.phone.trim() : "",
       status: "פעיל",
       type: typeof body.type === "string" ? body.type : "ליד",
+      // Every contact carries its provenance. A caller may send its own UTM
+      // block (an integration that knows the campaign); origin defaults only
+      // fill what it leaves blank.
+      utm: resolveContactUtm(
+        "api",
+        typeof body.utm === "object" ? (body.utm as Record<string, string>) : null,
+      ),
     })
     .select("id, full_name, email, phone, status, type, created_at")
     .single();

@@ -383,7 +383,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "contacts_search",
       description:
-        "Search contacts by free-text query against name, email, phone, company. Use when the user mentions a person and you need their id to link them to a task / opportunity / meeting.",
+        "Search contacts by free-text query against name, email, phone, company. Use ONLY when the user names a specific person and you need their id. For 'how many contacts / leads do I have' or 'which leads came in today', use contacts_list instead — this tool needs a search term and cannot count.",
       parameters: {
         type: "object",
         properties: {
@@ -391,6 +391,46 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
           limit: { type: "number", description: "Default 10." },
         },
         required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      // Contacts previously had only `contacts_search`, which requires a query
+      // term. Asked "how many leads came in today?", the model had nothing to
+      // call but search — it searched for "" , got an empty list back, and
+      // reported that the workspace had no contacts at all. Tasks already had
+      // `tasks_list` for exactly this; contacts now match.
+      name: "contacts_list",
+      description:
+        "List and COUNT contacts, optionally filtered by type, status or when they were created. Use for 'how many contacts do I have', 'how many leads came in today', 'show me my clients', 'new leads this week'. Returns `total` (the full count matching the filter) plus a capped sample of rows.",
+      parameters: {
+        type: "object",
+        properties: {
+          type: {
+            type: "string",
+            description:
+              "Contact type filter. 'ליד' = lead, 'לקוח' = client, 'ספק' = supplier, 'קולגה' = collaborator, 'צוות' = team member. Omit or 'all' for every type.",
+            enum: ["ליד", "לקוח", "ספק", "קולגה", "צוות", "all"],
+          },
+          status: {
+            type: "string",
+            description:
+              "Filter by the contact's status column (team-configurable, e.g. 'חדש'). Omit for all statuses.",
+          },
+          created: {
+            type: "string",
+            description:
+              "Filter by creation date: 'today', 'yesterday', 'this_week', 'this_month', or 'all'. Default 'all'.",
+            enum: ["today", "yesterday", "this_week", "this_month", "all"],
+          },
+          limit: {
+            type: "number",
+            description:
+              "Max rows returned. Default 20. `total` always reflects the full match count regardless of this.",
+          },
+        },
       },
     },
   },
@@ -607,6 +647,8 @@ export async function executeToolCall(
         return await exec_meetings_delete(cleanArgs);
       case "contacts_search":
         return await exec_contacts_search(cleanArgs);
+      case "contacts_list":
+        return await exec_contacts_list(cleanArgs);
       case "contacts_create":
         return await exec_contacts_create(cleanArgs);
       case "contacts_create_note":
@@ -1077,14 +1119,92 @@ async function exec_meetings_create(args: Record<string, unknown>): Promise<Tool
   };
 }
 
+/**
+ * Start of the local day `offsetDays` back from now.
+ *
+ * Local, not UTC: "today" has to mean the user's today. Israel is UTC+2/+3, so
+ * a UTC-based boundary would drop every contact created between midnight and
+ * 02:00 local out of "today" — precisely the overnight Facebook lead imports.
+ */
+function startOfLocalDay(offsetDays = 0): Date {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - offsetDays);
+  return d;
+}
+
+function createdSince(window: string): Date | null {
+  switch (window) {
+    case "today":
+      return startOfLocalDay(0);
+    case "yesterday":
+      return startOfLocalDay(1);
+    case "this_week":
+      return startOfLocalDay(startOfLocalDay(0).getDay());
+    case "this_month": {
+      const d = startOfLocalDay(0);
+      d.setDate(1);
+      return d;
+    }
+    default:
+      return null;
+  }
+}
+
+async function exec_contacts_list(args: Record<string, unknown>): Promise<ToolCallResult> {
+  const type = String(args.type ?? "all");
+  const status = String(args.status ?? "").trim();
+  const created = String(args.created ?? "all");
+  const limit = Math.max(1, Math.min(100, Number(args.limit ?? 20)));
+
+  const all = await listContacts();
+  const since = createdSince(created);
+  // `yesterday` is the only bounded window — the rest run up to now.
+  const until =
+    created === "yesterday" ? startOfLocalDay(0).getTime() : Infinity;
+
+  const matches = all.filter((c) => {
+    if (type !== "all" && c.type !== type) return false;
+    if (status && c.status !== status) return false;
+    if (since) {
+      const at = Date.parse(c.createdAt);
+      if (Number.isNaN(at) || at < since.getTime() || at >= until) return false;
+    }
+    return true;
+  });
+
+  const rows = matches.slice(0, limit).map((c) => ({
+    id: c.id,
+    fullName: c.fullName,
+    email: c.email,
+    phone: c.phone,
+    company: c.company,
+    type: c.type,
+    status: c.status,
+    createdAt: c.createdAt,
+    // Where the contact came from — lets the assistant answer "how many leads
+    // came from Facebook?" without another tool.
+    source: c.utm?.platform || "",
+    campaign: c.utm?.source || "",
+  }));
+
+  return {
+    // `total` is the honest count; `rows` is a capped sample. Reporting only
+    // `rows.length` is how a "how many" question gets answered with the page
+    // size instead of the real number.
+    result: { total: matches.length, returned: rows.length, contacts: rows },
+    summary: `נמצאו ${matches.length} אנשי קשר`,
+    mutated: false,
+  };
+}
+
 async function exec_contacts_search(args: Record<string, unknown>): Promise<ToolCallResult> {
   const query = String(args.query ?? "").trim().toLowerCase();
   if (!query) {
-    return {
-      result: { contacts: [] },
-      summary: "חיפוש איש קשר ריק",
-      mutated: false,
-    };
+    // A model asked "how many contacts do I have?" has no search term, and
+    // used to land here — returning [] , which reads as "you have none".
+    // Falling through to the list makes the honest answer the default.
+    return exec_contacts_list({ limit: args.limit ?? 20 });
   }
   const limit = Number(args.limit ?? 10);
   const all = await listContacts();
@@ -1307,13 +1427,17 @@ async function exec_contacts_create(
       mutated: false,
     };
   }
-  const res = await createContact({
-    fullName,
-    email: (args.email as string) ?? "",
-    phone: (args.phone as string) ?? "",
-    company: (args.company as string) ?? "",
-    type: (args.type as never) ?? "ליד",
-  });
+  const res = await createContact(
+    {
+      fullName,
+      email: (args.email as string) ?? "",
+      phone: (args.phone as string) ?? "",
+      company: (args.company as string) ?? "",
+      type: (args.type as never) ?? "ליד",
+    },
+    // Attribution records that the assistant created this one, not a person.
+    "ai",
+  );
   if (res.error || !res.data) {
     return {
       result: { error: res.error ?? "create failed" },

@@ -85,6 +85,7 @@ import {
 import type { CrmDocument } from "@/lib/db/documents";
 import type { CalendarEvent } from "@/lib/db/calendar-types";
 import type { Pipeline } from "@/lib/db/pipeline-types";
+import { projectPickerSubtitle } from "@/lib/db/pipeline-types";
 import type { Calendar as CalendarT } from "@/lib/db/calendar-types";
 
 /** Compact byte-count formatter: 1024 → "1 KB", 1500000 → "1.4 MB". */
@@ -974,13 +975,10 @@ export function ContactDrawerPanel({
       }
       return;
     }
-    const r = await createContactActivityAction(
-      contact.id,
-      body,
-      "אדיר",
-      "מנהל צוות",
-      actAt,
-    );
+    // Author/role are no longer sent — the server resolves them from the
+    // session. They used to be hardcoded here, which is why every note showed
+    // "אדיר · מנהל צוות".
+    const r = await createContactActivityAction(contact.id, body, actAt);
     if (r.error) {
       setLoadErr(r.error);
       reload();
@@ -1465,19 +1463,16 @@ export function ContactDrawerPanel({
               />
             ))}
 
-          <div>
-            <div className="mb-2 flex items-center">
-              {/* "+ הוספה" affordance removed — the section's primary
-                  CTA pill ("+ הוסף תהליך") and the Attach-existing
-                  control in the section header are the canonical
-                  entry points for adding a process to this contact.
-                  The linked-processes sub-block is now read-only
-                  display + unlink. */}
-              <span className="text-[13px] font-bold text-[var(--color-fg)]">
-                פרויקטים מקושרים
-              </span>
-            </div>
-            {linkedEntries.length > 0 ? (
+          {/* Read-only display + unlink for string/row-based project links.
+              The heading and the "אין פרויקטים מקושרים" empty state were
+              removed: this sub-block sits directly under the section's own
+              "פרויקטים (n)" header, so both were restating it — and on a
+              contact with no string links the pair rendered as a stray empty
+              section under a list that already had projects in it.
+              Adding a link stays with the section header's CTA pill and its
+              Attach-existing control. */}
+          {linkedEntries.length > 0 && (
+            <div>
               <div className="flex flex-wrap gap-2">
                 {linkedEntries.map((entry) => (
                   <LinkedProcessChip
@@ -1519,12 +1514,8 @@ export function ContactDrawerPanel({
                   />
                 ))}
               </div>
-            ) : (
-              <p className="text-[12px] text-[var(--color-fg-muted)]">
-                אין פרויקטים מקושרים
-              </p>
-            )}
-          </div>
+            </div>
+          )}
         </div>
             </DrawerSection>
           ),
@@ -2327,6 +2318,7 @@ export function ContactDrawerPanel({
           kind={attachKind}
           tasks={liveTasks}
           opportunities={liveOpportunities}
+          pipelines={pipelines}
           meetings={attachMeetings}
           documents={attachDocuments}
           onClose={() => setAttachKind(null)}
@@ -2567,6 +2559,7 @@ function AttachExistingPicker({
   kind,
   tasks,
   opportunities,
+  pipelines,
   meetings,
   documents,
   onClose,
@@ -2576,6 +2569,9 @@ function AttachExistingPicker({
   kind: "task" | "process" | "meeting" | "signature";
   tasks: Task[];
   opportunities: import("@/lib/db/pipeline-types").PipelineItem[];
+  /** Boards, so a project row can name the one it belongs to and resolve its
+   *  stage key to the label configured there. */
+  pipelines: import("@/lib/db/pipeline-types").Pipeline[];
   meetings: CalendarEvent[];
   documents: CrmDocument[];
   onClose: () => void;
@@ -2598,10 +2594,12 @@ function AttachExistingPicker({
       }));
     }
     if (kind === "process") {
+      // "board · stage" — the board so similarly-named projects on different
+      // boards can be told apart, the stage LABEL rather than its raw key.
       return opportunities.map((p) => ({
         id: p.id,
         title: p.title,
-        subtitle: p.stageKey || undefined,
+        subtitle: projectPickerSubtitle(p, pipelines) || undefined,
       }));
     }
     if (kind === "meeting") {

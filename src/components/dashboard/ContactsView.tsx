@@ -4,6 +4,11 @@ import * as React from "react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
 import {
+  LinkedProjectsCell,
+  type ProjectOption,
+} from "@/components/dashboard/LinkedProjectsCell";
+import { updatePipelineItemAction } from "@/app/dashboard/pipeline/actions";
+import {
   DndContext,
   DragOverlay,
   PointerSensor,
@@ -454,6 +459,8 @@ export function ContactsView({
     () => statusNames.map((name) => ({ value: name, label: name })),
     [statusNames],
   );
+
+
   // Lee §6 — per-contact relation counts for the kanban card chips: open
   // tasks (anything not הושלם/בוטל), linked projects (pipeline items), and
   // meetings (counted server-side, passed in as a prop).
@@ -479,6 +486,40 @@ export function ContactsView({
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [contacts, setContacts] = React.useState<Contact[]>(initialContacts);
+
+  /**
+   * Projects held locally so the table reflects a link the moment it is made.
+   *
+   * `opportunities` is a server prop; without a local copy the picker's change
+   * would not show until the next revalidation.
+   */
+  const [projects, setProjects] = React.useState<PipelineItem[]>(opportunities);
+  React.useEffect(() => setProjects(opportunities), [opportunities]);
+
+  /**
+   * The options every "פרויקטים מקושרים" cell picks from.
+   *
+   * This is what the column actually means: a pipeline item whose `contactId`
+   * points at the contact. It used to render `contact.linkedProcesses`, a free
+   * text string with no relationship to `pipeline_items.contact_id` — so it
+   * showed "-" for contacts that really did have projects, and typing a name
+   * into it linked nothing.
+   */
+  const projectOptions = React.useMemo<ProjectOption[]>(() => {
+    const nameById = new Map(contacts.map((c) => [c.id, c.fullName]));
+    // Board name per project. A workspace with several boards routinely has
+    // similar titles on each, and a list of bare titles cannot be told apart.
+    const boardById = new Map(pipelines.map((p) => [p.id, p.name]));
+    return projects
+      .filter((p) => p.title?.trim())
+      .map((p) => ({
+        id: p.id,
+        title: p.title.trim(),
+        contactId: p.contactId ?? null,
+        contactName: p.contactId ? nameById.get(p.contactId) : undefined,
+        pipelineName: boardById.get(p.pipelineId),
+      }));
+  }, [projects, contacts, pipelines]);
   const [emptyRows, setEmptyRows] = React.useState(INITIAL_EMPTY_ROWS);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const tableRef = React.useRef<HTMLTableElement>(null);
@@ -720,6 +761,48 @@ export function ContactsView({
       }
     },
     [showToastRaw],
+  );
+
+  /**
+   * Link or unlink a project by writing the real relationship.
+   *
+   * Optimistic: the cell updates immediately and rolls back if the server
+   * refuses, because the picker stays open and the user is likely to click
+   * again — a checkbox that lags a round trip invites double-toggling.
+   */
+  const toggleProjectLink = React.useCallback(
+    async (projectId: string, nextContactId: string | null) => {
+      // `contact_name` / `_phone` / `_email` are denormalised copies that the
+      // PROJECT BOARD renders — it shows the name, not the id. Writing only
+      // `contactId` left the old name behind on unlink, so an unlinked project
+      // kept displaying its former contact on its card while the contact's own
+      // row showed nothing. Every write here moves the id and its copies
+      // together so the two views can never disagree.
+      const linked = nextContactId
+        ? contacts.find((c) => c.id === nextContactId)
+        : null;
+      const patch = {
+        contactId: nextContactId,
+        contactName: linked?.fullName ?? "",
+        contactPhone: linked?.phone ?? "",
+        contactEmail: linked?.email ?? "",
+      };
+
+      const previous = projects;
+      setProjects((prev) =>
+        prev.map((p) => (p.id === projectId ? { ...p, ...patch } : p)),
+      );
+      const res = await updatePipelineItemAction(projectId, patch);
+      if (res.error) {
+        setProjects(previous);
+        showToast(res.error);
+        return;
+      }
+      showToast(
+        nextContactId ? "הפרויקט צורף לאיש הקשר" : "הפרויקט נותק מאיש הקשר",
+      );
+    },
+    [projects, contacts, showToast],
   );
 
   const setErrorToast = React.useCallback(
@@ -2204,6 +2287,8 @@ export function ContactsView({
                         query,
                         statusMenuOptions,
                         colorsOfStatus,
+                        projectOptions,
+                        toggleProjectLink,
                       ),
                     );
                   }
@@ -2225,6 +2310,8 @@ export function ContactsView({
                       query,
                       statusMenuOptions,
                       colorsOfStatus,
+                      projectOptions,
+                      toggleProjectLink,
                     ),
                   );
                 }
@@ -4823,8 +4910,12 @@ function DraftContactRow({
 
       {visibleColumns.map((col) => {
         const value = values[col.key] ?? "";
-        // Read-only in the grid: stamped by the server on save.
-        const inert = col.key === "createdAt";
+        // Read-only in the grid: `createdAt` is stamped by the server on save,
+        // and a project link cannot be made before the contact exists — typing
+        // one here only stored a string that linked nothing. Link the project
+        // from the contact's card once it is saved.
+        const inert =
+          col.key === "createdAt" || col.key === "linkedProcesses";
         const missing = isRequiredFieldMissing(values, col.key);
         const ltr = col.key === "email" || col.key === "phone";
         return (
@@ -4894,6 +4985,11 @@ function renderContactRow(
   query: string,
   statusOptions: { value: string; label: string }[],
   statusColorsOf: (s: string) => StatusColors,
+  projectOptions: ProjectOption[],
+  onToggleProject: (
+    projectId: string,
+    nextContactId: string | null,
+  ) => Promise<void>,
 ): React.ReactNode {
   return (
     <tr
@@ -4946,6 +5042,8 @@ function renderContactRow(
           onEditCommit={(raw) => cellEdit.commit(c, col.key, raw)}
           onEditCancel={cellEdit.cancel}
           query={query}
+          projectOptions={projectOptions}
+          onToggleProject={onToggleProject}
         />
       ))}
     </tr>
@@ -5028,6 +5126,8 @@ function BodyCell({
   onEditCommit,
   onEditCancel,
   query,
+  projectOptions,
+  onToggleProject,
 }: {
   colKey: string;
   contact: Contact;
@@ -5042,13 +5142,29 @@ function BodyCell({
   onEditCommit: (raw: string) => void;
   onEditCancel: () => void;
   query: string;
+  /** Every project available to link, with its current owner. */
+  projectOptions: ProjectOption[];
+  onToggleProject: (
+    projectId: string,
+    nextContactId: string | null,
+  ) => Promise<void>;
 }) {
   const hl = (t: string) => highlightMatch(t, query);
   // Created date is derived; status keeps its own dropdown. Everything else —
   // the name included, now that the table is a real entry surface — edits
   // inline (but not while selecting rows).
   const editable =
-    !selectionMode && colKey !== "createdAt" && colKey !== "status";
+    !selectionMode &&
+    colKey !== "createdAt" &&
+    colKey !== "status" &&
+    // "פרויקטים מקושרים" is a RELATIONSHIP, not text. It used to edit inline
+    // as a free string that was stored on the contact and had nothing to do
+    // with `pipeline_items.contact_id` — the link the rest of the app reads.
+    // So typing a project name here linked nothing, and a project genuinely
+    // attached to the contact never showed up. The column is now read-only and
+    // reflects the real links; adding one happens in the contact drawer, which
+    // has a project picker that writes the actual relationship.
+    colKey !== "linkedProcesses";
 
   // A required field left empty. Flagged on the cell alone, never the row:
   // a whole red row reads as "this record is broken" when the truth is "one
@@ -5201,14 +5317,17 @@ function BodyCell({
         </Td>
       );
     case "linkedProcesses":
+      // A picker, not an inline text edit: this column is a relationship to a
+      // pipeline item, and the old free-text value linked nothing. Rendered
+      // outside `wrap()` because InlineEditCell is for text/select fields.
       return (
         <Td className="text-[var(--color-fg-muted)]">
-          {wrap(
-            <span className="flex items-center gap-2">
-              <LayersIcon size={15} className="shrink-0 text-[#8B9BFF]" />
-              {hl(c.linkedProcesses)}
-            </span>,
-          )}
+          <LinkedProjectsCell
+            contactId={c.id}
+            projects={projectOptions}
+            onToggle={onToggleProject}
+            disabled={selectionMode}
+          />
         </Td>
       );
     case "createdAt":

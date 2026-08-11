@@ -475,19 +475,11 @@ export function DocumentDrawerPanel({
 
   const logAuto = async (body: string) => {
     // Spec 7.8 — audit entries must capture the SENDER (the user who
-    // clicked Send), not a generic "אוטומציה" stamp. Activity rows
-    // store author + role; we pass the real signed-in user so the
-    // audit trail reads "Aiden Lee sent this email" instead of
-    // "Automation sent this email". Falls back to "אוטומציה" only
-    // when no current user is available (e.g. background jobs).
-    const author = currentUser?.trim() || "אוטומציה";
-    const role = currentUser?.trim() ? "שולח" : "מערכת";
-    const res = await createDocumentActivityAction(
-      doc.id,
-      body,
-      author,
-      role,
-    );
+    // clicked Send), not a generic "אוטומציה" stamp — so the audit trail
+    // reads "Aiden Lee sent this email". The author is no longer passed from
+    // here: the server resolves it from the session, which gets the same
+    // result without trusting the client for attribution.
+    const res = await createDocumentActivityAction(doc.id, body);
     if (res.data) setActivities((prev) => [res.data!, ...prev]);
   };
 
@@ -525,8 +517,6 @@ export function DocumentDrawerPanel({
     void createDocumentActivityAction(
       doc.id,
       body,
-      currentUser,
-      "מנהל צוות",
       actAt,
     ).then((r) => {
       if (r.error || !r.data) {

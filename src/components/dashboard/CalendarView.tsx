@@ -41,6 +41,7 @@ import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 import type { Contact } from "@/lib/db/contact-types";
@@ -65,6 +66,9 @@ export function CalendarView({
   contacts?: Contact[];
 }) {
   const canEdit = useCanEdit("calendar");
+  // Replaces window.confirm() for the Google-disconnect flows — see
+  // ConfirmDialog for why the native one had to go.
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const [calendars, setCalendars] =
     React.useState<Calendar[]>(initialCalendars);
   const [events, setEvents] = React.useState<CalendarEvent[]>(initialEvents);
@@ -293,12 +297,19 @@ export function CalendarView({
   };
 
   const handleGcalDisconnect = async () => {
-    if (
-      !confirm(
-        "לנתק את חשבון Google Calendar? אירועים שיובאו מ-Google יוסרו מה-CRM (אירועים שנוצרו ב-CRM יישארו).",
-      )
-    )
-      return;
+    const ok = await confirm({
+      title: "לנתק את חשבון Google Calendar?",
+      body: (
+        <>
+          אירועים שיובאו מ-Google יוסרו מה-CRM.
+          <br />
+          אירועים שנוצרו ב-CRM יישארו.
+        </>
+      ),
+      confirmLabel: "ניתוק",
+      tone: "danger",
+    });
+    if (!ok) return;
     setGcalLoading(true);
     try {
       const res = await disconnectGoogleCalendarAction();
@@ -335,9 +346,21 @@ export function CalendarView({
           (e.externalId && e.externalId.length > 0),
       );
       if (removed === 0 && remainingGoogleish.length > 0) {
-        const ok = confirm(
-          `Google Calendar נותק, אך נשארו ${remainingGoogleish.length} אירועים שנראים מסונכרנים. למחוק גם אותם?`,
-        );
+        const ok = await confirm({
+          title: "נשארו אירועים מסונכרנים",
+          body: (
+            <>
+              Google Calendar נותק, אך נשארו{" "}
+              <span className="font-semibold text-[var(--color-fg)]">
+                {remainingGoogleish.length}
+              </span>{" "}
+              אירועים שנראים מסונכרנים. למחוק גם אותם?
+            </>
+          ),
+          confirmLabel: "מחיקת האירועים",
+          cancelLabel: "השארה",
+          tone: "danger",
+        });
         if (ok) {
           const purge = await disconnectGoogleCalendarAction({ purgeAll: true });
           if (purge.error) {
@@ -728,6 +751,7 @@ export function CalendarView({
     // React's hydrated tree and throws a hydration warning. We use the
     // same guard on Tasks/Contacts/Documents for the same reason.
     <div className="flex h-full min-h-0" dir="rtl" translate="no">
+      {confirmDialog}
       {/* Right rail: mini-calendar + calendar list + Google connect. */}
       <aside className="hidden w-[340px] shrink-0 border-l border-[var(--color-border-soft)] bg-white p-4 lg:block">
         {/* Create-event CTA — compact white pill hugging its content; sits

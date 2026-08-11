@@ -18,6 +18,7 @@
 import { NextResponse } from "next/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { proposeMappingFromSample } from "@/lib/leads/analyze-mapping";
+import { resolveContactUtm } from "@/lib/db/contact-types";
 
 export const dynamic = "force-dynamic";
 
@@ -120,7 +121,10 @@ export async function POST(
 
   const { data: hook } = await admin
     .from("lead_webhooks")
-    .select("id, team_id, user_id, status, field_mapping, source_url")
+    // `name` is the label the user gave this webhook ("טופס דף נחיתה ראשי").
+    // It makes a far better UTM source than a generic constant, and lets a
+    // workspace with several landing pages tell them apart on the contact.
+    .select("id, name, team_id, user_id, status, field_mapping, source_url")
     .eq("token", token)
     .maybeSingle();
   if (!hook) return NextResponse.json({ error: "not found" }, { status: 404 });
@@ -227,7 +231,14 @@ export async function POST(
     status,
     linked_processes: "",
     custom_fields: customFields,
-    utm: { source: "Landing Page Webhook" },
+    // Was `{ source: "..." }` — a PARTIAL object, so every other UTM key came
+    // back `undefined` rather than "" and the columns rendered blank. The
+    // landing URL was already resolved above for the audit trail but never
+    // reached the contact, which is the one place a salesperson would look.
+    utm: resolveContactUtm("webhook", {
+      source: ((hook.name as string | null) ?? "").trim() || "Landing Page Webhook",
+      landingUrl: sourceUrl ?? "",
+    }),
   });
   if (insertErr) {
     await admin

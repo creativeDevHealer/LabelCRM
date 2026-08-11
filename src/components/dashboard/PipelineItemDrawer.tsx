@@ -365,13 +365,7 @@ export function PipelineItemDrawer({
       return;
     }
     setDraft("");
-    void createItemActivityAction(
-      item.id,
-      body,
-      currentUser,
-      "צוות",
-      actAt,
-    ).then((r) => {
+    void createItemActivityAction(item.id, body, actAt).then((r) => {
       if (r.error || !r.data) {
         setActErr(r.error ?? "הוספה נכשלה");
         return;

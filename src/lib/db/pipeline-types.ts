@@ -657,3 +657,35 @@ export function followUpBucket(item: PipelineItem): FollowUpBucket | null {
   if (diff <= 7) return "week";
   return null;
 }
+
+/* =========================================================================
+ * Picker labelling — how a project identifies itself in a list.
+ * ======================================================================= */
+
+/**
+ * "board · stage" for a project shown in a picker.
+ *
+ * Two problems this solves, both reported from the contact drawer's
+ * "צרף פרויקט קיים" list:
+ *
+ *   · The board was absent. A workspace with several boards routinely has
+ *     similar titles on each ("test1" on SECOND, "test2" on לידים כלליים),
+ *     and a list of bare titles cannot be told apart.
+ *   · The stage rendered its raw KEY ("follow_up") — an internal identifier,
+ *     not Hebrew, and not the label configured on the board.
+ *
+ * Falls back gracefully: an unknown board or stage contributes nothing rather
+ * than printing "undefined", and the raw key is used only when the board is
+ * unavailable to translate it.
+ */
+export function projectPickerSubtitle(
+  item: Pick<PipelineItem, "pipelineId" | "stageKey">,
+  pipelines: Pipeline[],
+): string {
+  const board = pipelines.find((b) => b.id === item.pipelineId);
+  const stage = board?.stages.find((s) => s.key === item.stageKey);
+  return [board?.name, stage?.label ?? item.stageKey]
+    .map((part) => part?.trim())
+    .filter(Boolean)
+    .join(" · ");
+}

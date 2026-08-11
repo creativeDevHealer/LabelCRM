@@ -90,6 +90,64 @@ export const EMPTY_UTM: ContactUtm = {
   landingUrl: "",
 };
 
+/**
+ * Where a contact entered the CRM.
+ *
+ * Client request (2026-08-11): "every contact created in our system should have
+ * UTM automatically". Previously only Facebook leads carried any attribution
+ * and even those were blank (see buildLeadUtm) — everything else stored `{}`,
+ * so the UTM columns were empty for the majority of the database and could not
+ * answer "where do our contacts actually come from?".
+ */
+export type ContactOrigin =
+  | "manual"
+  | "import"
+  | "api"
+  | "ai"
+  | "facebook"
+  | "webhook";
+
+/**
+ * Baseline attribution per origin. Values are deliberately English and stable:
+ * they sit alongside campaign names that Meta supplies in whatever language the
+ * advertiser used, and they are filtered/grouped on, so they must not change
+ * with the UI locale.
+ */
+const ORIGIN_UTM: Record<ContactOrigin, Partial<ContactUtm>> = {
+  manual: { platform: "Manual", medium: "manual" },
+  import: { platform: "Import", source: "Excel", medium: "import" },
+  api: { platform: "API", medium: "api" },
+  ai: { platform: "Label AI", medium: "assistant" },
+  facebook: { platform: "Facebook" },
+  webhook: { platform: "Landing Page", medium: "webhook" },
+};
+
+/**
+ * The UTM block to store for a newly created contact.
+ *
+ * Anything the caller actually supplied wins — an Excel sheet can carry real
+ * UTM columns, and the Facebook processor builds a full block from the Graph
+ * response. The origin defaults only fill what is left blank, so this can be
+ * applied unconditionally on every create path without overwriting better data.
+ *
+ * Always returns every key. `contacts.utm` is a jsonb column the UI reads field
+ * by field; a partial object (the lead webhook used to write just `{source}`)
+ * leaves the rest `undefined` rather than empty.
+ */
+export function resolveContactUtm(
+  origin: ContactOrigin,
+  provided?: Partial<ContactUtm> | null,
+): ContactUtm {
+  const out: ContactUtm = { ...EMPTY_UTM, ...ORIGIN_UTM[origin] };
+  if (provided) {
+    for (const key of Object.keys(EMPTY_UTM) as (keyof ContactUtm)[]) {
+      const value = provided[key];
+      if (typeof value === "string" && value.trim()) out[key] = value.trim();
+    }
+  }
+  return out;
+}
+
 /** Core spreadsheet columns (Create Contact — general + system fields). */
 export const CONTACT_CORE_COLUMNS = [
   { key: "fullName", label: "שם מלא" },

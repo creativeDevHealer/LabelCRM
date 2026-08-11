@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getCurrentActor } from "@/lib/db/current-actor";
 import {
   createDocument,
   updateDocument,
@@ -232,15 +233,19 @@ export async function getDocumentActivitiesAction(
   return listDocumentActivities(documentId);
 }
 
+/**
+ * Author/role come from the session, not the caller — see
+ * `getCurrentActor`. Call sites previously passed a hardcoded role
+ * string, so the timeline showed a label that was not the writer's.
+ */
 export async function createDocumentActivityAction(
   documentId: string,
   body: string,
-  author = "",
-  role = "",
   occurredAt?: string,
 ): Promise<{ data?: DocumentActivity; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const { author, role } = await getCurrentActor();
   const res = await createDocumentActivity(
     documentId,
     body,

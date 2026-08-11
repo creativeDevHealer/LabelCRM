@@ -133,6 +133,7 @@ import {
   deletePipelineItemAction,
   duplicatePipelineAction,
   moveItemsToStageAction,
+  ensureDefaultPipelineAction,
   updatePipelineAction,
   updatePipelineItemAction,
 } from "@/app/dashboard/pipeline/actions";
@@ -297,6 +298,9 @@ function buildPipelineItemPatch(
   col: PipelineColKey,
   raw: string,
   pipeline: Pipeline | null,
+  /** Contacts the typed name can be resolved against — see the "contact"
+   *  case below for why a name alone is not enough. */
+  linkableContacts: Contact[] = [],
 ): Partial<PipelineItemInput> | null {
   const dyn = dynFieldForCol(col, pipeline);
   if (dyn) {
@@ -354,8 +358,30 @@ function buildPipelineItemPatch(
       return { followUpAt: raw || null };
     case "reminderAt":
       return { reminderAt: raw || null };
-    case "contact":
-      return { contactName: raw.trim() };
+    case "contact": {
+      // Typing a name here used to set `contactName` and nothing else, leaving
+      // `contactId` untouched. The project card renders the NAME, so the row
+      // looked linked while the real relationship was still null — which is
+      // why such projects never appeared in the contact's "פרויקטים מקושרים".
+      //
+      // Resolve the name to a real contact when it identifies exactly one, so
+      // the link is genuine. Otherwise clear the id, so the visible name and
+      // the FK can never disagree (same rule as `assignee` above).
+      const name = raw.trim();
+      if (!name) return { contactId: null, contactName: "" };
+      const matches = linkableContacts.filter(
+        (c) => c.fullName.trim() === name,
+      );
+      const match = matches.length === 1 ? matches[0] : null;
+      return {
+        contactId: match?.id ?? null,
+        contactName: name,
+        // Keep the denormalised copies in step with the resolved contact.
+        ...(match
+          ? { contactPhone: match.phone, contactEmail: match.email }
+          : {}),
+      };
+    }
     case "description":
       return { description: raw };
   }
@@ -472,11 +498,19 @@ export function PipelinesView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const [newItemOpen, setNewItemOpen] = React.useState(false);
+  /** Guards the on-demand default-board creation in `openNewItem`. */
+  const [ensuringPipeline, setEnsuringPipeline] = React.useState(false);
   const [newItemStage, setNewItemStage] = React.useState<string | undefined>();
   // Pre-selected contact for the new-opportunity dialog. Set by the
   // `?new=1&contactId=<id>` URL param coming from a Contact drawer's
   // "Add Opportunity" quick action.
   const [newItemContactId, setNewItemContactId] = React.useState<string | undefined>();
+  // Held in a ref because this mount-once effect is declared above
+  // `openNewItem` and must not re-run when that closure changes.
+  const openNewItemRef = React.useRef<
+    ((stageKey?: string) => Promise<void>) | null
+  >(null);
+
   // Auto-open the new-opportunity dialog when arriving from a Contact
   // drawer's quick action. Reads ?new=1 (+ optional contactId) once and
   // strips the params so refreshes don't keep re-opening the dialog.
@@ -487,8 +521,9 @@ export function PipelinesView({
     const cid = params.get("contactId") ?? undefined;
      
     if (cid) setNewItemContactId(cid);
-     
-    setNewItemOpen(true);
+    // Same opener as the header button, so arriving here from a contact's
+    // quick action also works on a workspace with no board yet.
+    void openNewItemRef.current?.(undefined);
     const url = new URL(window.location.href);
     url.searchParams.delete("new");
     url.searchParams.delete("contactId");
@@ -1446,7 +1481,13 @@ export function PipelinesView({
     raw: string,
   ) => {
     setEditingCell(null);
-    const patch = buildPipelineItemPatch(item, col, raw, activePipeline);
+    const patch = buildPipelineItemPatch(
+      item,
+      col,
+      raw,
+      activePipeline,
+      linkableContacts,
+    );
     if (!patch) return;
     // Skip server round-trip when the value didn't change.
     const currentValue = pipelineColEditValue(item, col);
@@ -1568,6 +1609,42 @@ export function PipelinesView({
     });
   };
 
+  /**
+   * Open the "new project" dialog, creating the default board first if the
+   * client has none.
+   *
+   * The dialog only renders when `activePipeline` is set
+   * (`newItemOpen && activePipeline` below). Before this, a workspace whose
+   * pipeline list arrived empty — a fresh account, or a stale prefetched RSC
+   * payload captured before the default board was created — got a button that
+   * set state and rendered nothing. To the user that is a dead button, and a
+   * page refresh was the only way out.
+   *
+   * The server action is idempotent (list-then-create), so a client that is
+   * merely out of date adopts the existing board instead of making a second.
+   */
+  const openNewItem = async (stageKey?: string) => {
+    setNewItemStage(stageKey);
+    if (activePipeline) {
+      setNewItemOpen(true);
+      return;
+    }
+    if (ensuringPipeline) return;
+    setEnsuringPipeline(true);
+    const res = await ensureDefaultPipelineAction();
+    setEnsuringPipeline(false);
+    if (res.error || !res.data) {
+      showToast(res.error ?? "לא הצלחנו ליצור פרויקט. נסו שוב.");
+      return;
+    }
+    setPipelines((prev) =>
+      prev.some((p) => p.id === res.data!.id) ? prev : [...prev, res.data!],
+    );
+    setActivePipelineId(res.data.id);
+    setNewItemOpen(true);
+  };
+  openNewItemRef.current = openNewItem;
+
   // Pipeline management ----------------------------------------------------
 
   const handleAddPipeline = async () => {
@@ -1646,13 +1723,11 @@ export function PipelinesView({
         {canEdit && (
           <button
             type="button"
-            onClick={() => {
-              setNewItemStage(undefined);
-              setNewItemOpen(true);
-            }}
-            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
+            onClick={() => void openNewItem(undefined)}
+            disabled={ensuringPipeline}
+            className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
           >
-            <span>פרויקט חדש</span>
+            <span>{ensuringPipeline ? "רגע…" : "פרויקט חדש"}</span>
             <span className="text-[16px] leading-none">+</span>
           </button>
         )}

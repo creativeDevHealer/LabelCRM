@@ -30,6 +30,54 @@ import {
   fetchLeadData,
   type FacebookLead,
 } from "@/lib/facebook/client";
+import { resolveContactUtm, type ContactUtm } from "@/lib/db/contact-types";
+
+/**
+ * Map a Facebook lead onto the contact's UTM/attribution block.
+ *
+ * Client feedback (2026-08-11): leads arrived with an empty `utm` even though
+ * the campaign, ad set and creative were all present on the Graph response.
+ * The processor was putting those ids into the PIPELINE ITEM's custom_fields
+ * and into a free-text `source` label, but never onto the contact — so the
+ * contact list and every UTM filter/column showed nothing.
+ *
+ * Names are preferred over ids throughout: `utm` is read by humans in the
+ * contacts table, where "Test - Evo | Leads | Audiences 6.5.25" is useful and
+ * "120221413560870680" is not. The ids stay on the pipeline item and in
+ * `facebook_leads.raw_payload` for anyone who needs to reconcile with Ads
+ * Manager.
+ *
+ * Exported for tests — it is pure, and the mapping is the part worth pinning.
+ */
+export function buildLeadUtm(
+  lead: FacebookLead,
+  formName: string | null,
+): ContactUtm {
+  // Goes through the shared resolver so "Facebook" is defined in exactly one
+  // place alongside the other origins, and every key is present.
+  return resolveContactUtm("facebook", {
+    // An organic (non-paid) lead form submission has no campaign at all, so
+    // the medium distinguishes the two rather than being a fixed string.
+    source: lead.campaign_name ?? "",
+    medium: lead.is_organic ? "organic" : lead.campaign_id ? "paid" : "",
+    adset: lead.adset_name ?? "",
+    ad: lead.ad_name ?? "",
+    // Graph exposes no creative name separate from the ad, and putting the ad
+    // id here would just repeat an unreadable number.
+    formName: formName ?? "",
+    leadId: lead.id,
+    // Lead forms are filled inside Facebook — there is no landing page.
+  });
+}
+
+/** True when the UTM block carries nothing worth keeping — used to decide
+ *  whether an already-existing contact should be enriched. */
+function isUtmEmpty(utm: unknown): boolean {
+  if (!utm || typeof utm !== "object") return true;
+  return Object.values(utm as Record<string, unknown>).every(
+    (v) => v === "" || v === null || v === undefined,
+  );
+}
 
 export async function processLeadgenChange(opts: {
   leadgenId: string;
@@ -254,6 +302,9 @@ async function processForWorkspace(
       })
     : null;
 
+  // Attribution for the contact — campaign / ad set / creative / form.
+  const utm = buildLeadUtm(lead, formName);
+
   // 2d. Look up existing contact by phone OR email.
   let contactId: string | null = null;
   if (phone || email) {
@@ -262,7 +313,7 @@ async function processForWorkspace(
     if (email) orParts.push(`email.eq.${email}`);
     // Dedup within the target team (falls back to the owner's rows for
     // legacy pages with no team).
-    let dedupQuery = admin.from("contacts").select("id");
+    let dedupQuery = admin.from("contacts").select("id, utm");
     dedupQuery = opts.teamId
       ? dedupQuery.eq("team_id", opts.teamId)
       : dedupQuery.eq("user_id", opts.workspaceUserId);
@@ -271,6 +322,14 @@ async function processForWorkspace(
       .limit(1);
     if (existingContacts && existingContacts.length > 0) {
       contactId = existingContacts[0].id as string;
+      // Backfill attribution onto a contact that has none — every lead
+      // imported before this mapping existed has an empty `utm`, and a
+      // returning lead is the only chance to fill it in. An existing block is
+      // left alone: first-touch attribution is the more useful of the two, and
+      // silently rewriting it would destroy reporting history.
+      if (isUtmEmpty(existingContacts[0].utm)) {
+        await admin.from("contacts").update({ utm }).eq("id", contactId);
+      }
     }
   }
 
@@ -295,6 +354,9 @@ async function processForWorkspace(
         status: newLeadStatus,
         linked_processes: "",
         custom_fields: { city },
+        // Client feedback — campaign / ad set / creative / form name, so the
+        // contact list and its UTM columns show where the lead came from.
+        utm,
       })
       .select("id")
       .single();
@@ -315,7 +377,13 @@ async function processForWorkspace(
     .limit(1);
   const pipeline = pipelines?.[0];
   if (!pipeline) {
-    await markLeadFailed(admin, opts, lead, "no pipeline configured");
+    // The CONTACT already exists at this point — losing the pipeline item is
+    // a partial failure, not a total one. Recording the contact id makes that
+    // visible instead of leaving a `failed` row with no link, which reads as
+    // "the lead vanished". Status stays `failed` so the next backfill retries
+    // and creates the item once a pipeline exists; dedup stops it creating a
+    // second contact.
+    await markLeadFailed(admin, opts, lead, "no pipeline configured", contactId);
     return;
   }
   const stages = (pipeline.stages ?? []) as Array<{
@@ -420,6 +488,9 @@ async function markLeadFailed(
   },
   lead: FacebookLead | null,
   errMsg: string,
+  /** Set when the contact was created before the failure — keeps a partial
+   *  success traceable rather than looking like a lost lead. */
+  contactId: string | null = null,
 ): Promise<void> {
   // The facebook_leads row has no UI surface, so without this log a failed
   // import is invisible outside a manual SQL query.
@@ -440,6 +511,7 @@ async function markLeadFailed(
         raw_payload: lead
           ? (lead as unknown as Record<string, unknown>)
           : { error: errMsg },
+        contact_id: contactId,
         status: "failed",
         error: errMsg,
       },

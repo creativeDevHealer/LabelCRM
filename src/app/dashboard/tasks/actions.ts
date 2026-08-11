@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getCurrentActor } from "@/lib/db/current-actor";
 import {
   createTask,
   createTasks,
@@ -184,15 +185,19 @@ export async function getTaskActivitiesAction(
   return listTaskActivities(taskId);
 }
 
+/**
+ * Author/role come from the session, not the caller — see
+ * `getCurrentActor`. Call sites previously passed a hardcoded role
+ * string, so the timeline showed a label that was not the writer's.
+ */
 export async function createTaskActivityAction(
   taskId: string,
   body: string,
-  author = "",
-  role = "",
   occurredAt?: string,
 ): Promise<{ data?: TaskActivity; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const { author, role } = await getCurrentActor();
   const res = await createTaskActivity(taskId, body, author, role, occurredAt);
   if (!res.error) touch();
   return res;

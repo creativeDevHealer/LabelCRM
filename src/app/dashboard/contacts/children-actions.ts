@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { getCurrentActor } from "@/lib/db/current-actor";
 import {
   getContactChildren,
   createContactTask,
@@ -80,15 +81,20 @@ export async function createContactMeetingAction(
   return res;
 }
 
+/**
+ * Author and role are resolved from the SESSION and the client's values are
+ * ignored — this is the trust boundary. The drawer used to pass a hardcoded
+ * ("אדיר", "מנהל צוות"), which is why every note in "תיעוד ופעילויות" carried
+ * that name whoever wrote it.
+ */
 export async function createContactActivityAction(
   contactId: string,
   body: string,
-  author = "",
-  role = "",
   occurredAt?: string,
 ): Promise<{ data?: ContactActivity; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const { author, role } = await getCurrentActor();
   const res = await createContactActivity(
     contactId,
     body,

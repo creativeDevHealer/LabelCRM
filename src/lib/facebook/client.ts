@@ -555,6 +555,10 @@ export type FacebookLead = {
   campaign_id?: string;
   campaign_name?: string;
   form_id?: string;
+  /** True for a lead form filled from an organic post rather than an ad.
+   *  Distinguishes "no campaign because it was organic" from "no campaign
+   *  because Graph withheld it" when building the contact's UTM block. */
+  is_organic?: boolean;
   field_data: FacebookLeadField[];
 };
 
@@ -567,7 +571,7 @@ export async function fetchLeadData(opts: {
   const url = new URL(`${GRAPH}/${opts.leadgenId}`);
   url.searchParams.set(
     "fields",
-    "id,created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,field_data",
+    "id,created_time,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,is_organic,field_data",
   );
   url.searchParams.set("access_token", opts.pageAccessToken);
   const resp = await fetch(url.toString());

@@ -143,6 +143,41 @@ async function getUserId(): Promise<string | null> {
 // Pipelines
 // ---------------------------------------------------------------------------
 
+/**
+ * Turn a Postgres error into something a user can act on.
+ *
+ * A raw `violates foreign key constraint "pipeline_items_assignee_id_fkey"`
+ * reached the toast verbatim when the assignee FK still pointed at `contacts`.
+ * Even once the schema is right, a constraint message is an internal detail:
+ * it names tables and constraints, is untranslated, and tells the person
+ * nothing about what to change.
+ *
+ * Unrecognised errors fall back to a generic Hebrew message rather than the
+ * raw text, and the original is logged for whoever is debugging.
+ */
+function friendlyPipelineError(
+  error: { message: string; code?: string } | null,
+  fallback: string,
+): string {
+  if (!error) return fallback;
+  console.error("[pipelines]", error.code ?? "", error.message);
+  const msg = error.message;
+  if (msg.includes("pipeline_items_assignee_id_fkey")) {
+    return "המטפל שנבחר אינו קיים ברשימת אנשי הצוות. בחרו איש צוות פעיל ונסו שוב.";
+  }
+  if (msg.includes("pipeline_items_contact_id_fkey")) {
+    return "איש הקשר שנבחר לא נמצא. רעננו את הדף ונסו שוב.";
+  }
+  if (msg.includes("pipeline_items_pipeline_id_fkey")) {
+    return "הפייפליין שנבחר לא נמצא. רעננו את הדף ונסו שוב.";
+  }
+  // 23503 = foreign_key_violation, 23514 = check_violation.
+  if (error.code === "23503" || error.code === "23514") {
+    return "אחד הערכים שנבחרו אינו תקין. רעננו את הדף ונסו שוב.";
+  }
+  return fallback;
+}
+
 export async function listPipelines(): Promise<Pipeline[]> {
   if (!(await crmReadAllowed())) return [];
   const teamId = await getCurrentTeamId();
@@ -297,7 +332,8 @@ export async function createPipelineItem(
     })
     .select(ITEM_SELECT)
     .single();
-  if (error || !data) return { error: error?.message ?? "יצירה נכשלה" };
+  if (error || !data)
+    return { error: friendlyPipelineError(error, "יצירה נכשלה") };
   trackEventFireAndForget({
     type: "pipeline_item_created",
     userId,
@@ -340,7 +376,8 @@ export async function updatePipelineItem(
     .eq("id", id)
     .select(ITEM_SELECT)
     .single();
-  if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
+  if (error || !data)
+    return { error: friendlyPipelineError(error, "עדכון נכשל") };
   trackEventFireAndForget({
     type: "pipeline_item_updated",
     userId,

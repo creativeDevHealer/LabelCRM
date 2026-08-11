@@ -879,8 +879,6 @@ export function DocumentsView({
       void createDocumentActivityAction(
         id,
         `סטטוס המסמך עודכן מ-"${before.status}" ל-"${patch.status}" על ידי ${currentUser}.`,
-        currentUser,
-        "מנהל",
       );
     }
     return res.data;
@@ -1837,8 +1835,6 @@ export function DocumentsView({
             void createDocumentActivityAction(
               id,
               `החתימות אופסו על ידי ${currentUser}.`,
-              currentUser,
-              "מנהל",
             );
           }}
         />
@@ -2891,8 +2887,6 @@ async function quickSendEmail(
   void createDocumentActivityAction(
     doc.id,
     `המסמך נשלח במייל על ידי ${currentUser}.`,
-    currentUser,
-    "מנהל",
   );
 }
 
@@ -2921,8 +2915,6 @@ async function quickSendWhatsapp(
   void createDocumentActivityAction(
     doc.id,
     `המסמך נשלח בוואטסאפ על ידי ${currentUser}.`,
-    currentUser,
-    "מנהל",
   );
 }
 
@@ -2963,8 +2955,6 @@ async function deliverSignLink(
     void createDocumentActivityAction(
       doc.id,
       `המסמך נשלח במייל על ידי ${currentUser}.`,
-      currentUser,
-      "מנהל",
     );
     return;
   }
@@ -2980,8 +2970,6 @@ async function deliverSignLink(
   void createDocumentActivityAction(
     doc.id,
     `המסמך נשלח בוואטסאפ על ידי ${currentUser}.`,
-    currentUser,
-    "מנהל",
   );
 }
 

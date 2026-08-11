@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { InviteMemberDialog } from "@/components/dashboard/InviteMemberDialog";
 import { revokeInvitationAction } from "@/app/dashboard/teams/actions";
 import { ButtonSpinner } from "@/components/ui/Spinner";
+import { useConfirm } from "@/components/ui/ConfirmDialog";
 
 /* ===========================================================================
  * Team management card — sits at the top of /dashboard/users.
@@ -40,16 +41,35 @@ export function TeamManagementCard({
   roles: Array<{ id: string; name: string }>;
 }) {
   const router = useRouter();
+  const { confirm, dialog: confirmDialog } = useConfirm();
   const [inviteOpen, setInviteOpen] = React.useState(false);
   const [revoking, setRevoking] = React.useState<string | null>(null);
+  // Replaces window.alert() for the failure path — an OS-chrome alert reading
+  // "www.uselabel.io says" is as out of place as the confirm was.
+  const [error, setError] = React.useState<string | null>(null);
 
   async function handleRevoke(id: string, email: string) {
-    if (!window.confirm(`לבטל את ההזמנה ל-${email}?`)) return;
+    const ok = await confirm({
+      title: "לבטל את ההזמנה?",
+      body: (
+        <>
+          ההזמנה ל-
+          <span className="font-semibold text-[var(--color-fg)]" translate="no">
+            {email}
+          </span>{" "}
+          תבוטל והקישור שנשלח יפסיק לעבוד.
+        </>
+      ),
+      confirmLabel: "ביטול ההזמנה",
+      cancelLabel: "השארה",
+      tone: "danger",
+    });
+    if (!ok) return;
     setRevoking(id);
     const res = await revokeInvitationAction(id);
     setRevoking(null);
     if (res.error) {
-      window.alert(res.error);
+      setError(res.error);
       return;
     }
     router.refresh();
@@ -57,6 +77,15 @@ export function TeamManagementCard({
 
   return (
     <section className="space-y-4 px-8 pt-6">
+      {confirmDialog}
+      {error && (
+        <p
+          role="alert"
+          className="rounded-xl bg-[#FFE9E7] px-4 py-2.5 text-[13px] text-[#B3261E]"
+        >
+          {error}
+        </p>
+      )}
       <header className="flex items-center justify-between gap-3">
         <div>
           <h1 className="text-[20px] font-bold text-[var(--color-fg)]">
