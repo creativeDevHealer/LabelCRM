@@ -112,7 +112,18 @@ export default async function DashboardLayout({
       {impersonation && <ImpersonationBanner impersonation={impersonation} />}
       <div className="flex min-h-0 flex-1 overflow-hidden">
       <DashboardShell
-        sidebar={<Sidebar userId={userId} showUpgrade={showUpgrade} />}
+        sidebar={
+          <Sidebar
+            userId={userId}
+            showUpgrade={showUpgrade}
+            // Client request — the "עזרה" link opens the team's Monday form
+            // pre-filled with the requester's details. Phone comes from the
+            // profile; email falls back to the auth claim, which is always
+            // present even when the profile's cached copy is blank.
+            helpPhone={profile?.phone ?? ""}
+            helpEmail={profile?.email?.trim() || email}
+          />
+        }
         header={
           <Header
             fullName={fullName}

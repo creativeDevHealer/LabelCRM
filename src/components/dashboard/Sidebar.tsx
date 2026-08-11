@@ -31,12 +31,16 @@ import {
 } from "@/lib/sidebar/menu-prefs";
 import { usePermissions } from "@/lib/permissions/PermissionsProvider";
 import type { PermissionModule } from "@/lib/permissions/types";
+import { buildHelpUrl } from "@/lib/support/help-link";
 
 type NavItem = {
   label: string;
   href: string;
   /** Path to the icon SVG under /public. */
   icon: string;
+  /** Opens in a new tab via a plain <a> instead of a Next route. Used by the
+   *  support link, which points at an external Monday form. */
+  external?: boolean;
 };
 
 const ICON_BASE = "/assets/sidebar-icons";
@@ -84,10 +88,16 @@ const FOOTER_GROUP: NavItem[] = [
 export function Sidebar({
   userId,
   showUpgrade = false,
+  helpPhone = "",
+  helpEmail = "",
 }: {
   userId: string;
   /** Dev Corrections §16 — upsell only when there's no trial/active plan. */
   showUpgrade?: boolean;
+  /** Client request — the support form is pre-filled with the requester's
+   *  contact details so the team can identify who wrote in. */
+  helpPhone?: string;
+  helpEmail?: string;
 }) {
   const pathname = usePathname();
   const perms = usePermissions();
@@ -177,6 +187,23 @@ export function Sidebar({
     href === "/dashboard"
       ? pathname === "/dashboard"
       : pathname === href || pathname.startsWith(`${href}/`);
+
+  // Client request — "עזרה" opens the team's Monday support form with the
+  // requester's phone and email already filled in. Appended to the fixed footer
+  // group rather than the reorderable one, so it always sits last and can't be
+  // hidden from the menu.
+  const footerItems = React.useMemo<NavItem[]>(
+    () => [
+      ...FOOTER_GROUP,
+      {
+        label: "עזרה",
+        href: buildHelpUrl(helpPhone, helpEmail),
+        icon: `${ICON_BASE}/help.svg`,
+        external: true,
+      },
+    ],
+    [helpPhone, helpEmail],
+  );
 
   const toggleHidden = (href: string) => {
     setHiddenItems((prev) => {
@@ -385,11 +412,13 @@ export function Sidebar({
       {/* Bottom area: system links + upgrade, pinned */}
       <div className="shrink-0 border-t border-[var(--color-border-soft)] py-4">
         <div className="flex flex-col gap-0.5 px-3">
-          {FOOTER_GROUP.map((item) => (
+          {footerItems.map((item) => (
             <NavRowVisual
               key={item.href}
               item={item}
-              active={isActive(item.href)}
+              // An external link is never "the current page", so it must not
+              // pick up the active highlight from a path prefix match.
+              active={!item.external && isActive(item.href)}
               collapsed={collapsed}
             />
           ))}
@@ -493,16 +522,12 @@ const NavRowVisual = React.forwardRef<HTMLAnchorElement, NavRowVisualProps>(
     },
     ref,
   ) {
-    return (
-      <Link
-        ref={ref}
-        href={item.href}
-        style={style}
-        className="group relative block"
-        // In edit mode the row is for drag/toggle interactions only — block
-        // navigation so clicking doesn't try to follow the link.
-        onClick={editMode ? (e) => e.preventDefault() : undefined}
-      >
+    // The row's contents are identical whether it links in-app or off-site;
+    // only the wrapping element differs, so it is built once and placed into
+    // whichever anchor is right. (Selecting between two inline-defined
+    // components instead would remount the subtree on every render.)
+    const body = (
+      <>
         {/* Inner wrapper handles the rounded shape + overflow clip so the
             active indicator bar gets trimmed to the rounded corners. The
             tooltip lives outside this wrapper so it can extend past the row. */}
@@ -589,6 +614,40 @@ const NavRowVisual = React.forwardRef<HTMLAnchorElement, NavRowVisualProps>(
             />
           </span>
         )}
+      </>
+    );
+
+    const shared = {
+      style,
+      className: "group relative block",
+      // In edit mode the row is for drag/toggle interactions only — block
+      // navigation so clicking doesn't try to follow the link.
+      onClick: editMode
+        ? (e: React.MouseEvent) => e.preventDefault()
+        : undefined,
+    };
+
+    // External items (the support form) use a plain anchor: `Link` is for
+    // in-app routes — under typed routes it will not even accept an arbitrary
+    // URL — and an off-site form should open in its own tab rather than
+    // replacing the CRM the user is working in.
+    if (item.external) {
+      return (
+        <a
+          {...shared}
+          ref={ref as React.Ref<HTMLAnchorElement>}
+          href={item.href}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          {body}
+        </a>
+      );
+    }
+
+    return (
+      <Link {...shared} ref={ref} href={item.href}>
+        {body}
       </Link>
     );
   },
