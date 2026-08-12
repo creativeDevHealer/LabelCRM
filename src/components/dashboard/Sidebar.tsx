@@ -90,6 +90,7 @@ export function Sidebar({
   showUpgrade = false,
   helpPhone = "",
   helpEmail = "",
+  isSuperAdmin = false,
 }: {
   userId: string;
   /** Dev Corrections §16 — upsell only when there's no trial/active plan. */
@@ -98,6 +99,9 @@ export function Sidebar({
    *  contact details so the team can identify who wrote in. */
   helpPhone?: string;
   helpEmail?: string;
+  /** Whitelisted for the Super Admin console — resolved server-side. Defaults
+   *  to false so any caller that forgets to pass it hides the link. */
+  isSuperAdmin?: boolean;
 }) {
   const pathname = usePathname();
   const perms = usePermissions();
@@ -194,6 +198,23 @@ export function Sidebar({
   // hidden from the menu.
   const footerItems = React.useMemo<NavItem[]>(
     () => [
+      // Super Admin spec §3 — the console entry point, shown only to Label
+      // staff on the whitelist. It sits first in the fixed footer group rather
+      // than in the reorderable menu: it is not a CRM feature, and it must not
+      // be hideable or draggable away by the one person who needs it.
+      //
+      // Visibility is decided server-side (`canSeeSuperAdminLink`). This flag
+      // only chooses whether to render a link — /admin re-checks the whitelist
+      // and the 2FA session on every request, so a forged prop buys nothing.
+      ...(isSuperAdmin
+        ? [
+            {
+              label: "סופר אדמין",
+              href: "/admin",
+              icon: `${ICON_BASE}/shield.svg`,
+            },
+          ]
+        : []),
       ...FOOTER_GROUP,
       {
         label: "עזרה",
@@ -202,7 +223,7 @@ export function Sidebar({
         external: true,
       },
     ],
-    [helpPhone, helpEmail],
+    [isSuperAdmin, helpPhone, helpEmail],
   );
 
   const toggleHidden = (href: string) => {

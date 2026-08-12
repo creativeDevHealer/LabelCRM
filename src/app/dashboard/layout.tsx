@@ -12,6 +12,7 @@ import { occupationLabel } from "@/lib/occupations";
 import { resolveBillingGate } from "@/lib/billing/access";
 import { getCurrentSubscription } from "@/lib/db/billing";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
+import { canSeeSuperAdminLink } from "@/lib/superadmin/access";
 import { getActiveImpersonation } from "@/lib/superadmin/impersonation";
 import { activeAnnouncementFor } from "@/lib/superadmin/announcements";
 import { ImpersonationBanner } from "@/components/dashboard/ImpersonationBanner";
@@ -35,6 +36,9 @@ export default async function DashboardLayout({
   // workspace? Returns null immediately for everyone else, which is every
   // request except a handful.
   const impersonation = await getActiveImpersonation(userId);
+  // §3 — whether the sidebar offers a way back into the console. Whitelist
+  // check only; /admin still runs the full guard, so this is presentation.
+  const isSuperAdmin = await canSeeSuperAdminLink();
 
   // Role-based UI gating (Phase 2). RLS is the enforcement boundary; this
   // just tells client components which controls to render.
@@ -122,6 +126,7 @@ export default async function DashboardLayout({
             // present even when the profile's cached copy is blank.
             helpPhone={profile?.phone ?? ""}
             helpEmail={profile?.email?.trim() || email}
+            isSuperAdmin={isSuperAdmin}
           />
         }
         header={

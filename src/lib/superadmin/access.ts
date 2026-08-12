@@ -164,6 +164,26 @@ export const checkSuperAdminAccess = cache(async (): Promise<AccessCheck> => {
 });
 
 /**
+ * May this user SEE the console's entry point (the sidebar link)?
+ *
+ * Gate 1 only — being whitelisted is what makes the console *yours*; the 2FA
+ * code in gate 2 is what makes the current *session* trusted. Hiding the link
+ * until a code has been entered would mean an admin could never find the page
+ * that asks for the code.
+ *
+ * Not a security boundary: every /admin page and action still calls
+ * `requireSuperAdmin()`. Forging this only reveals a link that redirects.
+ *
+ * Rides `checkSuperAdminAccess`'s per-request cache, and for the overwhelming
+ * majority of users — everyone not on the whitelist — it costs exactly one
+ * indexed lookup, because that check short-circuits before the session read.
+ */
+export async function canSeeSuperAdminLink(): Promise<boolean> {
+  const check = await checkSuperAdminAccess();
+  return check.ok || check.reason === "needs_verification";
+}
+
+/**
  * Page/action entry point: return the admin context or redirect.
  *
  * A non-whitelisted user is sent to /dashboard rather than shown a 403 — the
