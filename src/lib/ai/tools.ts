@@ -37,6 +37,7 @@ import {
   deleteCalendarEvent,
 } from "@/lib/db/calendars";
 import { listContacts, createContact } from "@/lib/db/contacts";
+import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
 import { createContactActivity } from "@/lib/db/contact-children";
 import {
   listDocuments,
@@ -1024,7 +1025,9 @@ async function exec_pipeline_update(args: Record<string, unknown>): Promise<Tool
 async function exec_meetings_list(args: Record<string, unknown>): Promise<ToolCallResult> {
   const range = (args.range as string) ?? "today";
   const limit = Number(args.limit ?? 10);
-  const events = await listCalendarEvents();
+  // Limited Use / privacy policy: Google-synced events must never reach a
+  // model provider. Filtered at the boundary — see workspace-isolation.
+  const events = withoutGoogleData(await listCalendarEvents());
   const now = new Date();
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);

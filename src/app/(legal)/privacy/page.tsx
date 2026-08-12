@@ -122,7 +122,13 @@ export default function PrivacyPage() {
         </li>
         <li>
           <strong>שירותי בינה מלאכותית</strong> — כאשר אתם משתמשים בעוזר החכם,
-          הטקסט הרלוונטי נשלח לספק המודל לצורך הפקת התשובה.
+          הטקסט הרלוונטי נשלח אל <strong>OpenAI</strong> (ממשק ה-API
+          המסחרי) לצורך הפקת התשובה. על פי מדיניות OpenAI, נתונים הנשלחים
+          דרך ה-API אינם משמשים לאימון המודלים שלה.{" "}
+          <strong>
+            מידע שמקורו בחשבון Google שלכם — אירועי יומן ומשימות שסונכרנו —
+            אינו נשלח לשירותי בינה מלאכותית כלל.
+          </strong>
         </li>
         <li>
           <strong>פרסום ומדידה</strong> — כמפורט בסעיף 7.
@@ -291,6 +297,17 @@ export default function PrivacyPage() {
           <strong>never involve Google user data</strong>. They apply only to
           data you enter directly into Label or that is collected on our
           website.
+        </p>
+        <p>
+          Concretely: Label&apos;s AI assistant is powered by{" "}
+          <strong>OpenAI</strong> via its commercial API. Records synced from
+          your Google account — Google Calendar events and Google Tasks — are
+          excluded from every payload sent to OpenAI, including counts and
+          other derived values. This exclusion is enforced in code at a single
+          checkpoint that all AI requests pass through, and it applies whether
+          the data is raw, aggregated or anonymised. Label holds the{" "}
+          <code>gmail.send</code> scope only and therefore has no read access
+          to any mailbox, so no Gmail content exists in Label to send anywhere.
         </p>
 
         <h3>Who Label shares Google user data with</h3>

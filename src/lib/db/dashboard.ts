@@ -15,6 +15,7 @@ import { listCalendarEvents } from "@/lib/db/calendars";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { listPipelineItems, listPipelines } from "@/lib/db/pipelines";
 import { listTasks } from "@/lib/db/tasks";
+import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
 import {
   stageLifecycleCategory,
   type Pipeline,
@@ -1010,7 +1011,13 @@ function buildInsightMetrics(
   const sum = (arr: PipelineItem[]) =>
     arr.reduce((s, it) => s + (it.valueAmount ?? 0), 0);
 
-  const upcomingMeetings = events.filter((e) => {
+  // Google-synced events are excluded from this count on purpose. These
+  // metrics are sent to a third-party model provider for the AI insights
+  // panel, and Limited Use covers "raw, aggregated, or derived" Workspace
+  // data — a count computed over Google rows is derived Workspace data.
+  // The dashboard's own meetings list (buildUpcomingMeetings) is unaffected
+  // and still shows everything.
+  const upcomingMeetings = withoutGoogleData(events).filter((e) => {
     const t = new Date(e.startsAt).getTime();
     return t >= now && t <= now + 7 * 24 * 60 * 60 * 1000;
   }).length;
