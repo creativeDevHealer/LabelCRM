@@ -433,6 +433,44 @@ export function ErrorState({
   );
 }
 
+/**
+ * "These activity figures can't see that far back."
+ *
+ * Every active-workspace / active-user / DAU-WAU-MAU number is computed from
+ * `analytics_events`, which only started recording when this console shipped.
+ * Ask for a range that begins earlier and the uncovered days contribute zero —
+ * the arithmetic is right, the history simply isn't there. Unlabelled, that
+ * zero reads as "our customers stopped using the product", which is the exact
+ * wrong conclusion.
+ *
+ * Renders nothing once the range is fully covered, so it retires itself as
+ * history accumulates instead of becoming permanent furniture.
+ */
+export function TrackingCoverageNote({
+  trackingSince,
+  rangeFrom,
+}: {
+  /** ISO timestamp of the earliest recorded event, or null if none. */
+  trackingSince: string | null;
+  /** Inclusive YYYY-MM-DD start of the selected range. */
+  rangeFrom: string;
+}) {
+  if (!trackingSince) return null;
+  // Compare on the date, not the instant: a range starting the same day the
+  // first event landed is "covered" for this purpose.
+  const startedOn = trackingSince.slice(0, 10);
+  if (startedOn <= rangeFrom) return null;
+
+  return (
+    <p className="rounded-xl bg-[var(--color-bg-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+      נתוני הפעילות נאספים מ-{formatDate(trackingSince)}. הטווח שנבחר מתחיל
+      מוקדם יותר, ולכן מדדי הפעילות (חברות פעילות, משתמשים פעילים, DAU/WAU/MAU)
+      משקפים רק את התקופה שמאז. שאר הנתונים בעמוד — הרשמות, מנויים והכנסות —
+      מלאים לכל הטווח.
+    </p>
+  );
+}
+
 export function SkeletonRows({ rows = 5 }: { rows?: number }) {
   return (
     <div className="space-y-2" aria-hidden>

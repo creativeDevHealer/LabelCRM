@@ -31,6 +31,11 @@ const PRESETS: { key: DateRangeKey; label: string }[] = [
   { key: "this_month", label: "החודש" },
   { key: "prev_month", label: "חודש קודם" },
   { key: "this_quarter", label: "רבעון נוכחי" },
+  // Client request (2026-08-14) — the long views. Ordered last so the grid
+  // still reads shortest-to-longest down the two columns.
+  { key: "this_year", label: "השנה" },
+  { key: "last12m", label: "12 חודשים" },
+  { key: "last3y", label: "3 שנים" },
 ];
 
 /** `13/07 - 11/08` — compact enough for the trigger at any range length. */

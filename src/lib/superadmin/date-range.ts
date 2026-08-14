@@ -59,12 +59,40 @@ export function resolveRange(
         to: today,
       };
     }
+    case "this_year":
+      // Calendar year to date — January 1st, not a rolling window.
+      return {
+        key,
+        from: isoDate(new Date(now.getFullYear(), 0, 1)),
+        to: today,
+      };
+    case "last3y": {
+      // Same rolling convention as last12m, three years back. Long enough that
+      // the year grouping has something to plot.
+      const start = new Date(now);
+      start.setFullYear(start.getFullYear() - 3);
+      return { key, from: isoDate(addDays(start, 1)), to: today };
+    }
+    case "last12m": {
+      // Rolling twelve months ending today, following the same inclusive
+      // convention as last7/last30: exactly one year of days, today counted.
+      // Deliberately NOT snapped to month boundaries — the pill should always
+      // read "a year up to today" regardless of what day it is opened.
+      const start = new Date(now);
+      start.setFullYear(start.getFullYear() - 1);
+      return { key, from: isoDate(addDays(start, 1)), to: today };
+    }
     case "custom":
       return {
         key,
         from: customFrom || isoDate(addDays(now, -29)),
         to: customTo || today,
       };
+    default:
+      // The key arrives straight off the query string, so `?range=whatever`
+      // reaches here. Without this the switch falls through and returns
+      // undefined, taking the page down on the first `range.from`.
+      return resolveRange("last30", customFrom, customTo, now);
   }
 }
 
@@ -88,7 +116,12 @@ export function defaultGrouping(range: DateRange): Grouping {
   const days = rangeDays(range);
   if (days <= 31) return "day";
   if (days <= 180) return "week";
-  return "month";
+  // Monthly stays the default out to about three years — ~37 points on a
+  // 640-unit chart that labels only its endpoints, which is still legible and
+  // far more informative than three or four year-points. Beyond that, yearly.
+  // The `year` grouping is mostly reached by choosing it, not by default.
+  if (days <= 1100) return "month";
+  return "year";
 }
 
 /**
@@ -102,6 +135,7 @@ export function bucketKey(iso: string, grouping: Grouping): string {
   const d = new Date(iso);
   if (grouping === "day") return isoDate(d);
   if (grouping === "week") return isoDate(addDays(d, -d.getDay()));
+  if (grouping === "year") return isoDate(new Date(d.getFullYear(), 0, 1));
   return isoDate(new Date(d.getFullYear(), d.getMonth(), 1));
 }
 
@@ -111,11 +145,17 @@ export function bucketsForRange(range: DateRange, grouping: Grouping): string[] 
   const out: string[] = [];
   const end = new Date(`${range.to}T00:00:00`);
   let cursor = new Date(`${bucketKey(`${range.from}T00:00:00`, grouping)}T00:00:00`);
+  // Runaway guard only. Sized above the worst case the UI can actually ask
+  // for — the 3-year preset at daily grouping, ~1096 buckets — so a legitimate
+  // selection is never silently truncated into a chart that looks complete but
+  // stops early.
   let guard = 0;
-  while (cursor <= end && guard++ < 800) {
+  while (cursor <= end && guard++ < 4000) {
     out.push(isoDate(cursor));
     if (grouping === "day") cursor = addDays(cursor, 1);
     else if (grouping === "week") cursor = addDays(cursor, 7);
+    else if (grouping === "year")
+      cursor = new Date(cursor.getFullYear() + 1, 0, 1);
     else cursor = new Date(cursor.getFullYear(), cursor.getMonth() + 1, 1);
   }
   return out;
@@ -124,6 +164,9 @@ export function bucketsForRange(range: DateRange, grouping: Grouping): string[] 
 /** Short Hebrew-locale axis label for a bucket. */
 export function bucketLabel(iso: string, grouping: Grouping): string {
   const d = new Date(`${iso}T00:00:00`);
+  // A year bucket is labelled by the year alone — "אוג׳ 26" on a yearly axis
+  // would imply the point covers August.
+  if (grouping === "year") return String(d.getFullYear());
   if (grouping === "month") {
     return d.toLocaleDateString("he-IL", { month: "short", year: "2-digit" });
   }

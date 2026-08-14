@@ -13,6 +13,7 @@ import {
   Td,
   Th,
   Tr,
+  TrackingCoverageNote,
   formatDate,
   formatMoney,
   formatNumber,
@@ -39,7 +40,7 @@ import type {
 } from "@/lib/superadmin/types";
 import type { DashboardMetrics } from "@/lib/superadmin/queries";
 
-const GROUPINGS: Grouping[] = ["day", "week", "month"];
+const GROUPINGS: Grouping[] = ["day", "week", "month", "year"];
 
 export const HEALTH_TONE: Record<HealthStatus, "green" | "amber" | "red"> = {
   healthy: "green",
@@ -169,9 +170,16 @@ export function AdminDashboard({
         <KpiCard
           label="חברות פעילות"
           value={formatNumber(metrics.activeWorkspaces)}
-          tooltip="מספר החברות שביצעו לפחות פעולה משמעותית במערכת בתקופה שנבחרה. פעולה משמעותית = יצירה או עדכון של איש קשר, משימה, פרויקט, מסמך, שליחת הודעה או שימוש ב-AI. כניסה למערכת אינה נחשבת."
+          tooltip="מספר החברות שביצעו לפחות פעולה משמעותית במערכת בתקופה שנבחרה. פעולה משמעותית = יצירה או עדכון של איש קשר, משימה, פרויקט, מסמך, שליחת הודעה או שימוש ב-AI. כניסה למערכת, צפייה בעמודים ולידים שנקלטו אוטומטית אינם נחשבים."
         />
       </KpiGrid>
+
+      {/* The activity KPIs above and the usage card below both read from
+          `analytics_events`; this says so whenever the range predates it. */}
+      <TrackingCoverageNote
+        trackingSince={usage.trackingSince}
+        rangeFrom={range.from}
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         {/* §14 — growth. */}

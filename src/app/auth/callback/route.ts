@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
 import { recordActivity } from "@/lib/activity-log";
+import { trackLogin } from "@/lib/analytics/login";
 
 /**
  * OAuth + magic-link callback. Supabase redirects here with a `code` after the
@@ -44,6 +45,9 @@ export async function GET(request: NextRequest) {
         (meta.name as string | undefined) ??
         "",
     });
+    // §41 user_logged_in — same event for Google and magic-link sign-ins, so
+    // the console's login history is not silently password-only.
+    await trackLogin({ userId: user.id, method: "oauth" });
   }
 
   // Open-redirect guard: `next` must be a strictly relative path so

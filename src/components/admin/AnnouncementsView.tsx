@@ -21,6 +21,14 @@ import {
   ANNOUNCEMENT_STATUS_LABEL,
   AUDIENCE_LABEL,
 } from "@/lib/superadmin/types";
+import { normaliseCtaUrl } from "@/lib/superadmin/cta-url";
+import {
+  EMPTY_DRAFT,
+  draftFrom,
+  duplicateDraft,
+  fromLocalInput,
+  type Draft,
+} from "@/lib/superadmin/announcement-draft";
 import type {
   Announcement,
   AnnouncementAudience,
@@ -42,51 +50,6 @@ const AUDIENCES: AnnouncementAudience[] = [
 
 const STATUSES: AnnouncementStatus[] = ["draft", "published", "archived"];
 
-type Draft = {
-  internalName: string;
-  message: string;
-  ctaText: string;
-  ctaUrl: string;
-  startsAt: string;
-  endsAt: string;
-  allowDismiss: boolean;
-  audience: AnnouncementAudience;
-  audiencePlans: string[];
-  audienceTeamIds: string[];
-  status: AnnouncementStatus;
-};
-
-const EMPTY_DRAFT: Draft = {
-  internalName: "",
-  message: "",
-  ctaText: "",
-  ctaUrl: "",
-  startsAt: "",
-  endsAt: "",
-  allowDismiss: true,
-  audience: "everyone",
-  audiencePlans: [],
-  audienceTeamIds: [],
-  status: "draft",
-};
-
-/** `<input type="datetime-local">` wants `YYYY-MM-DDTHH:mm` in LOCAL time,
- *  while the database stores UTC instants. */
-function toLocalInput(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours(),
-  )}:${pad(d.getMinutes())}`;
-}
-
-function fromLocalInput(value: string): string | null {
-  if (!value) return null;
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
 
 export function AnnouncementsView({
   announcements,
@@ -97,8 +60,11 @@ export function AnnouncementsView({
   plans: string[];
   workspaces: { id: string; name: string }[];
 }) {
+  // `id === null` means Save creates a new row — which is what makes duplicate
+  // work with no new server action: it is a create that starts pre-filled.
+  // `duplicated` only changes what the dialog says.
   const [editing, setEditing] = React.useState<
-    { id: string | null; draft: Draft } | null
+    { id: string | null; draft: Draft; duplicated?: boolean } | null
   >(null);
   const [confirmDelete, setConfirmDelete] = React.useState<Announcement | null>(
     null,
@@ -113,22 +79,15 @@ export function AnnouncementsView({
 
   const openEdit = (a: Announcement) => {
     setError(null);
-    setEditing({
-      id: a.id,
-      draft: {
-        internalName: a.internalName,
-        message: a.message,
-        ctaText: a.ctaText,
-        ctaUrl: a.ctaUrl,
-        startsAt: toLocalInput(a.startsAt),
-        endsAt: toLocalInput(a.endsAt),
-        allowDismiss: a.allowDismiss,
-        audience: a.audience,
-        audiencePlans: a.audiencePlans,
-        audienceTeamIds: a.audienceTeamIds,
-        status: a.status,
-      },
-    });
+    setEditing({ id: a.id, draft: draftFrom(a) });
+  };
+
+  /** Reuse an announcement: same dialog, pre-filled, saving as a new row.
+   *  Opening the editor rather than copying silently means the admin reviews
+   *  and adjusts before anything reaches a customer. */
+  const openDuplicate = (a: Announcement) => {
+    setError(null);
+    setEditing({ id: null, draft: duplicateDraft(a), duplicated: true });
   };
 
   const save = async () => {
@@ -234,6 +193,9 @@ export function AnnouncementsView({
                   <AdminButton variant="ghost" onClick={() => openEdit(a)}>
                     עריכה
                   </AdminButton>
+                  <AdminButton variant="ghost" onClick={() => openDuplicate(a)}>
+                    שכפול
+                  </AdminButton>
                   <AdminButton
                     variant="ghost"
                     onClick={() => setConfirmDelete(a)}
@@ -250,7 +212,13 @@ export function AnnouncementsView({
       {editing && (
         <AdminModal
           wide
-          title={editing.id ? "עריכת הודעה" : "יצירת הודעה"}
+          title={
+            editing.id
+              ? "עריכת הודעה"
+              : editing.duplicated
+                ? "שכפול הודעה"
+                : "יצירת הודעה"
+          }
           onClose={() => setEditing(null)}
           footer={
             <>
@@ -264,6 +232,18 @@ export function AnnouncementsView({
           }
         >
           <div className="space-y-3">
+            {/* Says what the copy did NOT bring across, so the cleared dates
+                and the demoted status read as intentional rather than as a
+                bug — and so nobody publishes a copy expecting it to inherit
+                the original's schedule. */}
+            {editing.duplicated && (
+              <p className="rounded-xl bg-[var(--color-bg-soft)] px-3 py-2 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+                זוהי הודעה חדשה שהועתקה מהודעה קיימת. התוכן, הכפתור וקהל היעד
+                הועתקו; הסטטוס אופס לטיוטה והתאריכים רוקנו — יש להגדיר אותם
+                מחדש לפני פרסום. ההודעה המקורית לא תושפע.
+              </p>
+            )}
+
             <Field label="שם פנימי" hint="גלוי למנהלי Label בלבד.">
               <TextInput
                 value={editing.draft.internalName}
@@ -285,12 +265,20 @@ export function AnnouncementsView({
                   onChange={(e) => patch({ ctaText: e.target.value })}
                 />
               </Field>
-              <Field label="קישור (אופציונלי)">
+              <Field
+                label="קישור (אופציונלי)"
+                hint="כתובת ללא https:// תושלם אוטומטית. קישור פנימי מתחיל ב-/."
+              >
                 <TextInput
                   dir="ltr"
                   placeholder="https://…"
                   value={editing.draft.ctaUrl}
                   onChange={(e) => patch({ ctaUrl: e.target.value })}
+                  // Completed on blur rather than on every keystroke — adding
+                  // "https://" mid-typing would fight the cursor. Showing the
+                  // finished value here means the field matches what is saved,
+                  // instead of the correction happening invisibly server-side.
+                  onBlur={(e) => patch({ ctaUrl: normaliseCtaUrl(e.target.value) })}
                 />
               </Field>
               <Field label="תאריך התחלה" hint="ריק = מוצג מיד עם הפרסום.">

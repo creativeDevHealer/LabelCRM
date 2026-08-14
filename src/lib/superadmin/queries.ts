@@ -673,13 +673,24 @@ export async function loadUsage(
     new Date(now - days * DAY).toISOString();
   const nowIso = new Date(now).toISOString();
 
-  const [totalUsersRes, periodRes, dauRes, wauRes, mauRes] = await Promise.all([
-    db.from("team_memberships").select("user_id", { count: "exact", head: true }),
-    db.rpc("super_admin_activity_counts", { p_from: fromIso, p_to: toIso }),
-    db.rpc("super_admin_activity_counts", { p_from: since(1), p_to: nowIso }),
-    db.rpc("super_admin_activity_counts", { p_from: since(7), p_to: nowIso }),
-    db.rpc("super_admin_activity_counts", { p_from: since(30), p_to: nowIso }),
-  ]);
+  const [totalUsersRes, periodRes, dauRes, wauRes, mauRes, firstEventRes] =
+    await Promise.all([
+      db.from("team_memberships").select("user_id", { count: "exact", head: true }),
+      db.rpc("super_admin_activity_counts", { p_from: fromIso, p_to: toIso }),
+      db.rpc("super_admin_activity_counts", { p_from: since(1), p_to: nowIso }),
+      db.rpc("super_admin_activity_counts", { p_from: since(7), p_to: nowIso }),
+      db.rpc("super_admin_activity_counts", { p_from: since(30), p_to: nowIso }),
+      // The horizon of everything above. Activity tracking began when this
+      // feature shipped, so any range starting earlier is partly unmeasurable
+      // — read from the data rather than hardcoded, so it stays true across
+      // environments and stops mattering on its own once history is deep.
+      db
+        .from("analytics_events")
+        .select("created_at")
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle<{ created_at: string }>(),
+    ]);
 
   const one = (res: { data: unknown }) =>
     (res.data as { active_workspaces: number; active_users: number }[] | null)?.[0];
@@ -698,6 +709,7 @@ export async function loadUsage(
     wau: Number(one(wauRes)?.active_users ?? 0),
     mau: Number(one(mauRes)?.active_users ?? 0),
     activeWorkspaces: Number(period?.active_workspaces ?? 0),
+    trackingSince: firstEventRes.data?.created_at ?? null,
   };
 }
 

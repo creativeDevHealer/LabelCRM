@@ -5,6 +5,7 @@
 import { revalidatePath } from "next/cache";
 import { requireSuperAdmin } from "@/lib/superadmin/access";
 import { logAdminAction } from "@/lib/superadmin/audit";
+import { normaliseCtaUrl } from "@/lib/superadmin/cta-url";
 import {
   createAnnouncement,
   deleteAnnouncement,
@@ -21,6 +22,11 @@ function validate(input: AnnouncementInput): string | null {
   if (input.ctaText.trim() && !input.ctaUrl.trim()) {
     return "הוזן טקסט כפתור ללא קישור.";
   }
+  // Reached when the link was dropped by `normaliseCtaUrl` — an unsupported
+  // scheme. Reported rather than silently saved as a button that goes nowhere.
+  if (input.ctaText.trim() && !normaliseCtaUrl(input.ctaUrl)) {
+    return "הקישור אינו נתמך. יש להזין כתובת אתר, mailto או tel.";
+  }
   if (input.startsAt && input.endsAt && input.startsAt > input.endsAt) {
     return "תאריך הסיום מוקדם מתאריך ההתחלה.";
   }
@@ -35,11 +41,18 @@ function validate(input: AnnouncementInput): string | null {
 
 export async function saveAnnouncementAction(
   id: string | null,
-  input: AnnouncementInput,
+  raw: AnnouncementInput,
 ): Promise<{ error?: string }> {
   const ctx = await requireSuperAdmin();
-  const invalid = validate(input);
+  const invalid = validate(raw);
   if (invalid) return { error: invalid };
+
+  // Store the link in the form it will actually be used in, so the console's
+  // table shows the real destination and the banner needs no repair at render.
+  const input: AnnouncementInput = {
+    ...raw,
+    ctaUrl: normaliseCtaUrl(raw.ctaUrl),
+  };
 
   if (id) {
     const before = await getAnnouncement(id);

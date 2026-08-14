@@ -34,6 +34,9 @@ export type DateRangeKey =
   | "this_month"
   | "prev_month"
   | "this_quarter"
+  | "this_year"
+  | "last12m"
+  | "last3y"
   | "custom";
 
 export type DateRange = {
@@ -45,7 +48,7 @@ export type DateRange = {
 };
 
 /** §14 — growth chart grouping. */
-export type Grouping = "day" | "week" | "month";
+export type Grouping = "day" | "week" | "month" | "year";
 
 export const STATUS_LABEL: Record<CustomerStatus, string> = {
   trial: "ניסיון",
@@ -81,6 +84,9 @@ export const RANGE_LABEL: Record<DateRangeKey, string> = {
   this_month: "החודש",
   prev_month: "חודש קודם",
   this_quarter: "רבעון נוכחי",
+  this_year: "השנה",
+  last12m: "12 החודשים האחרונים",
+  last3y: "3 השנים האחרונות",
   custom: "טווח מותאם אישית",
 };
 
@@ -88,6 +94,7 @@ export const GROUPING_LABEL: Record<Grouping, string> = {
   day: "יומי",
   week: "שבועי",
   month: "חודשי",
+  year: "שנתי",
 };
 
 /** §29 — announcement audiences. */
@@ -195,6 +202,17 @@ export type UsageOverview = {
   wau: number;
   mau: number;
   activeWorkspaces: number;
+  /**
+   * When `analytics_events` first recorded anything, ISO — i.e. the earliest
+   * date any activity figure on this page can speak for. Null once the table
+   * is empty (fresh environment).
+   *
+   * Every "active" metric is computed from that table, so a range reaching
+   * back before this date reports zero activity for the uncovered part — not
+   * because nothing happened, but because nothing was being recorded. The UI
+   * says so rather than letting a silent zero read as churn.
+   */
+  trackingSince: string | null;
 };
 
 /** §18 — one row of the feature usage table. */

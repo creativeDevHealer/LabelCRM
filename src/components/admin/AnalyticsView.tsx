@@ -7,6 +7,7 @@ import {
   Td,
   Th,
   Tr,
+  TrackingCoverageNote,
   formatNumber,
   formatPercent,
 } from "@/components/admin/AdminUi";
@@ -51,10 +52,17 @@ export function AnalyticsView({
         <AdminDateFilter range={range} />
       </header>
 
+      {/* This whole page is built from `analytics_events` — feature usage and
+          AI usage included — so the coverage caveat leads rather than trails. */}
+      <TrackingCoverageNote
+        trackingSince={usage.trackingSince}
+        rangeFrom={range.from}
+      />
+
       {/* §18 — feature usage table. */}
       <AdminCard
         title="שימוש בפיצ׳רים"
-        tooltip="לכל פיצ׳ר: כמה חברות השתמשו בו, כמה משתמשים, כמה פעולות בוצעו, ואיזה אחוז מהחברות הפעילות משתמשות בו. הנתונים מבוססים על אירועי שימוש בפועל, לא על כניסה למסך."
+        tooltip="לכל פיצ׳ר: כמה חברות השתמשו בו, כמה משתמשים, כמה פעולות בוצעו, ואיזה אחוז מהחברות הפעילות משתמשות בו. שימו לב: האחוז מחושב מתוך החברות שהיו פעילות בתקופה שנבחרה — לא מתוך כלל החברות הרשומות במערכת. הנתונים מבוססים על אירועי שימוש בפועל, לא על כניסה למסך."
       >
         <AdminTable
           empty="אין נתוני שימוש בתקופה שנבחרה."
@@ -64,7 +72,17 @@ export function AnalyticsView({
               <Th align="end">חברות שהשתמשו</Th>
               <Th align="end">משתמשים</Th>
               <Th align="end">מספר פעולות</Th>
-              <Th align="end">% מהחברות הפעילות</Th>
+              <Th align="end">
+                % מהחברות הפעילות
+                {/* The denominator, spelled out. Without it a lone active
+                    workspace makes every used feature read "100%", which looks
+                    like "all our customers use this" rather than "one of one".
+                    It is constant down the column, so the header is its place —
+                    and it survives into any screenshot of the table. */}
+                <span className="mt-0.5 block text-[10.5px] font-normal text-[var(--color-fg-muted)]">
+                  מתוך {formatNumber(usage.activeWorkspaces)} חברות פעילות
+                </span>
+              </Th>
               <Th>יחסי</Th>
             </>
           }

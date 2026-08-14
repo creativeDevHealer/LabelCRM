@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { runFacebookLeadBackfill } from "@/lib/facebook/lead-backfill";
 import { runFacebookTokenRefresh } from "@/lib/facebook/refresh-tokens";
+import { runTrialEndedSweep } from "@/lib/billing/trial-ended-sweep";
 import { reportError } from "@/lib/observability/report";
 
 export const dynamic = "force-dynamic";
@@ -71,7 +72,26 @@ async function handle(req: Request) {
     await reportError(err, { where: "cron-facebook-lead-backfill" });
   }
 
-  return NextResponse.json({ ok: true, billing, facebook, facebookBackfill });
+  // §41 trial_ended. Deliberately last: it must run AFTER the charge above,
+  // which clears `trial_active` on the trials it converts, so what this sees
+  // is only the trials that ended without paying. Two indexed reads plus one
+  // insert per newly-lapsed trial — it cannot meaningfully eat the budget the
+  // charge run depends on.
+  let trials: Record<string, unknown>;
+  try {
+    trials = await runTrialEndedSweep();
+  } catch (err) {
+    trials = { ok: false, error: String(err) };
+    await reportError(err, { where: "cron-trial-ended-sweep" });
+  }
+
+  return NextResponse.json({
+    ok: true,
+    billing,
+    facebook,
+    facebookBackfill,
+    trials,
+  });
 }
 
 export async function GET(req: Request) {

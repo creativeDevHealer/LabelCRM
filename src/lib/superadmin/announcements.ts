@@ -17,6 +17,7 @@
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { adminDb } from "@/lib/superadmin/access";
+import { normaliseCtaUrl } from "@/lib/superadmin/cta-url";
 import type {
   Announcement,
   AnnouncementAudience,
@@ -270,7 +271,12 @@ export async function activeAnnouncementFor(opts: {
     id: match.id,
     message: match.message,
     ctaText: match.ctaText,
-    ctaUrl: match.ctaUrl,
+    // Normalised again on the way out, not only on the way in: rows saved
+    // before the write-side fix still hold a scheme-less value like
+    // "evolize.io", which an <a href> would resolve against uselabel.io. This
+    // repairs them in place of a data migration, and keeps the banner correct
+    // no matter how a row got into the table.
+    ctaUrl: normaliseCtaUrl(match.ctaUrl),
     allowDismiss: match.allowDismiss,
   };
 }

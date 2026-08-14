@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
 import { recordActivity } from "@/lib/activity-log";
+import { trackLogin } from "@/lib/analytics/login";
 
 export type AuthActionResult = { error: string } | undefined;
 
@@ -46,6 +47,11 @@ export async function signInWithPassword(
       (data.user.user_metadata?.name as string | undefined) ??
       "",
   });
+
+  // §41 user_logged_in — the Super Admin console's own event stream. Awaited
+  // rather than fired-and-forgotten because `redirect()` below throws to
+  // unwind the request, which can cut a still-pending write short.
+  await trackLogin({ userId: data.user.id, method: "password" });
 
   // Honor explicit next for invite/sign flows even before onboarding completes.
   const destination =
