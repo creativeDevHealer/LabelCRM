@@ -3,6 +3,7 @@
 import * as React from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { DatePickerField } from "@/components/ui/DatePickerField";
+import { formatRangePill } from "@/lib/dates/range-pill";
 import type { DateRange, DateRangeKey } from "@/lib/superadmin/types";
 
 /**
@@ -44,14 +45,6 @@ const PRESETS: { key: DateRangeKey; label: string }[] = [
   { key: "custom", label: "מותאם אישית" },
 ];
 
-/** `13/07 - 11/08` — compact enough for the trigger at any range length. */
-function formatRangePill(r: DateRange): string {
-  const fmt = (iso: string) => {
-    const [, m, d] = iso.split("-");
-    return `${d}/${m}`;
-  };
-  return `${fmt(r.from)} - ${fmt(r.to)}`;
-}
 
 export function AdminDateFilter({ range }: { range: DateRange }) {
   const router = useRouter();
@@ -114,6 +107,13 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
     // asked for. The URL changes once both dates are set, in `setCustom`.
     if (key === "custom") {
       setShowCustom(true);
+      // Start both fields EMPTY. Seeding them from the outgoing preset looked
+      // helpful but broke the whole interaction: `setCustom` applies as soon as
+      // both ends are non-empty, so with the preset's dates already in place
+      // the very first date the user touched navigated immediately — pairing
+      // their new start with the old preset's end, a window they never chose.
+      // Blank means the range applies only when the user has picked both.
+      setDraft({ from: "", to: "" });
       return;
     }
     setShowCustom(false);
@@ -144,7 +144,7 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
       >
         <CalGlyph />
         <span dir="ltr" className="font-mono text-[12.5px]" translate="no">
-          {formatRangePill(range)}
+          {formatRangePill(range.from, range.to)}
         </span>
         {pending && (
           <span

@@ -3,6 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { DatePickerField } from "@/components/ui/DatePickerField";
+import { formatRangePill } from "@/lib/dates/range-pill";
 import type {
   DashboardActivePipelineItem,
   DashboardAiInsight,
@@ -1338,6 +1339,43 @@ function DateRangePicker({
     return r.start === value.start && r.end === value.end;
   });
 
+  // No preset matches the current value ⇒ the user is on a custom range.
+  const onCustom = !activePreset;
+  const [showCustom, setShowCustom] = React.useState(onCustom);
+
+  // Custom dates are staged here and only applied once BOTH ends are set.
+  // They used to be written straight through on each pick, pairing the new end
+  // with whatever the outgoing preset had left in the other field — so the
+  // first date you touched refetched the dashboard for a window you never
+  // chose, and picking a start later than the old end produced an inverted
+  // range that silently returned nothing.
+  const [draft, setDraft] = React.useState<{ start: string; end: string }>({
+    start: value.start,
+    end: value.end,
+  });
+  React.useEffect(() => {
+    setDraft({ start: value.start, end: value.end });
+  }, [value.start, value.end]);
+
+  const openCustom = () => {
+    setShowCustom(true);
+    // Blank, so "both ends set" means "the user picked both".
+    setDraft({ start: "", end: "" });
+  };
+
+  const setCustom = (patch: Partial<{ start: string; end: string }>) => {
+    const next = { ...draft, ...patch };
+    setDraft(next);
+    if (!next.start || !next.end) return;
+    // Picking the later date first is a normal way to use two separate fields,
+    // so swap rather than reject — an inverted range matches no rows at all.
+    const [start, end] =
+      next.start > next.end
+        ? [next.end, next.start]
+        : [next.start, next.end];
+    onChange({ start, end });
+  };
+
   return (
     <div ref={wrapperRef} className="relative">
       <button
@@ -1348,7 +1386,7 @@ function DateRangePicker({
       >
         <CalGlyph />
         <span dir="ltr" className="font-mono text-[12.5px]">
-          {formatRangePill(value)}
+          {formatRangePill(value.start, value.end)}
         </span>
         {loading && (
           <span
@@ -1374,6 +1412,7 @@ function DateRangePicker({
                     key={p.key}
                     type="button"
                     onClick={() => {
+                      setShowCustom(false);
                       onChange(p.resolve());
                       setOpen(false);
                     }}
@@ -1388,8 +1427,23 @@ function DateRangePicker({
                   </button>
                 );
               })}
+              {/* Custom belongs beside the presets, not in a section parked
+                  permanently below them — it is one of the range choices. */}
+              <button
+                type="button"
+                onClick={openCustom}
+                className={[
+                  "rounded-lg px-3 py-2 text-[12.5px] font-semibold transition-colors",
+                  onCustom
+                    ? "bg-[var(--color-primary)] text-white"
+                    : "bg-[var(--color-bg-soft)] text-[var(--color-fg)] hover:bg-[var(--color-border-soft)]",
+                ].join(" ")}
+              >
+                מותאם אישית
+              </button>
             </div>
           </div>
+          {(showCustom || onCustom) && (
           <div className="border-t border-[var(--color-border-soft)] p-3">
             <p className="mb-2 text-[11.5px] font-semibold text-[var(--color-fg-muted)]">
               טווח מותאם
@@ -1400,10 +1454,8 @@ function DateRangePicker({
                   מתחילת
                 </span>
                 <DatePickerField
-                  value={value.start || null}
-                  onChange={(iso) =>
-                    onChange({ start: iso ?? "", end: value.end })
-                  }
+                  value={draft.start || null}
+                  onChange={(iso) => setCustom({ start: iso ?? "" })}
                   placeholder="בחר תאריך"
                 />
               </div>
@@ -1412,27 +1464,18 @@ function DateRangePicker({
                   עד
                 </span>
                 <DatePickerField
-                  value={value.end || null}
-                  onChange={(iso) =>
-                    onChange({ start: value.start, end: iso ?? "" })
-                  }
+                  value={draft.end || null}
+                  onChange={(iso) => setCustom({ end: iso ?? "" })}
                   placeholder="בחר תאריך"
                 />
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
     </div>
   );
-}
-
-function formatRangePill(r: DashboardRange): string {
-  const fmt = (iso: string) => {
-    const [, m, d] = iso.split("-");
-    return `${d}/${m}`;
-  };
-  return `${fmt(r.start)} - ${fmt(r.end)}`;
 }
 
 function isoToday(): string {
