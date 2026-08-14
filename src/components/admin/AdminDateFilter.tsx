@@ -36,6 +36,12 @@ const PRESETS: { key: DateRangeKey; label: string }[] = [
   { key: "this_year", label: "השנה" },
   { key: "last12m", label: "12 חודשים" },
   { key: "last3y", label: "3 שנים" },
+  // §9 lists "טווח מותאם אישית" as one of the range OPTIONS, so it belongs in
+  // the grid with the rest rather than as a section that is permanently open
+  // below them. Shortened from RANGE_LABEL's full string, which wraps to three
+  // lines in a 150px cell. Unlike its neighbours this one opens the two date
+  // fields instead of navigating — there is nothing to navigate to yet.
+  { key: "custom", label: "מותאם אישית" },
 ];
 
 /** `13/07 - 11/08` — compact enough for the trigger at any range length. */
@@ -66,6 +72,14 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
     setDraft({ from: range.from, to: range.to });
   }, [range.from, range.to]);
 
+  // Whether the from/to fields are showing. Follows the active range so that
+  // reopening the picker on a custom range lands back on the dates that
+  // produced it, rather than hiding them behind another click.
+  const [showCustom, setShowCustom] = React.useState(range.key === "custom");
+  React.useEffect(() => {
+    if (range.key === "custom") setShowCustom(true);
+  }, [range.key]);
+
   React.useEffect(() => {
     if (!open) return;
     const onPointer = (e: MouseEvent) => {
@@ -94,6 +108,15 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
   };
 
   const selectPreset = (key: DateRangeKey) => {
+    // "Custom" names a range the user has not defined yet, so it reveals the
+    // date fields and keeps the popover open. Navigating here would apply
+    // whatever `resolveRange` falls back to — a silent jump to a window nobody
+    // asked for. The URL changes once both dates are set, in `setCustom`.
+    if (key === "custom") {
+      setShowCustom(true);
+      return;
+    }
+    setShowCustom(false);
     setOpen(false);
     push({ range: key, from: undefined, to: undefined });
   };
@@ -162,6 +185,7 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
             </div>
           </div>
 
+          {showCustom && (
           <div className="border-t border-[var(--color-border-soft)] p-3">
             <p className="mb-2 text-[11.5px] font-semibold text-[var(--color-fg-muted)]">
               טווח מותאם
@@ -193,6 +217,7 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
               </div>
             </div>
           </div>
+          )}
         </div>
       )}
     </div>
