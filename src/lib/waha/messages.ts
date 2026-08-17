@@ -11,6 +11,7 @@
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { trackEvent } from "@/lib/analytics/events";
+import { isLidChatId, resolveLidPhone, sessionNameFor } from "@/lib/waha/client";
 
 /** The `message` event payload fields we actually use. */
 export type WahaMessagePayload = {
@@ -51,6 +52,31 @@ export function phoneFromChatId(chatId: string): string | null {
   return /^\d{6,}$/.test(num) ? num : null;
 }
 
+/**
+ * The counterparty's WhatsApp display name.
+ *
+ * `notifyName` is the field WAHA documents, but the GOWS engine leaves it unset
+ * on plenty of events while still carrying the same value at
+ * `_data.Info.PushName`. Reading only the documented field is why every chat in
+ * the inbox rendered as "שיחה ללא שם".
+ */
+export function pushNameFrom(payload: {
+  notifyName?: unknown;
+  _data?: unknown;
+}): string | null {
+  // Deliberately loose about its input: the webhook hands us a typed payload,
+  // while the history importer has raw WAHA records straight off the wire.
+  // Both carry the name in the same two places.
+  const direct =
+    typeof payload.notifyName === "string" ? payload.notifyName.trim() : "";
+  if (direct) return direct;
+
+  const info = (payload._data as { Info?: { PushName?: unknown } } | undefined)
+    ?.Info;
+  const push = typeof info?.PushName === "string" ? info.PushName.trim() : "";
+  return push || null;
+}
+
 function toIso(timestamp?: number): string {
   // WAHA sends seconds; guard against a provider that switches to millis.
   if (!timestamp) return new Date().toISOString();
@@ -84,7 +110,22 @@ export async function storeWhatsAppMessage(
 
   const sentAt = toIso(payload.timestamp);
   const body = payload.body ?? null;
-  const phone = phoneFromChatId(chatId);
+
+  // `@c.us` carries the number in the id itself; `@lid` does not, and has to be
+  // resolved against the engine's mapping or the conversation shows up with no
+  // number at all. One lookup per new chat, cached thereafter.
+  const phone =
+    phoneFromChatId(chatId) ??
+    (isLidChatId(chatId)
+      ? await resolveLidPhone(sessionNameFor(workspaceUserId), chatId)
+      : null);
+
+  // The counterparty's name. `notifyName` is the documented field, but GOWS
+  // only populates it on some events — the same name is always present deeper
+  // in the raw payload as `Info.PushName`, so fall back to that rather than
+  // leaving the row nameless. Never taken from our OWN outgoing messages,
+  // where the push name is the account holder's, not the contact's.
+  const senderName = outgoing ? null : pushNameFrom(payload);
 
   // Identity only. The conversation preview is written separately below,
   // because this upsert runs before the message-level dedupe and would
@@ -97,7 +138,7 @@ export async function storeWhatsAppMessage(
         workspace_user_id: workspaceUserId,
         chat_id: chatId,
         ...(phone ? { phone } : {}),
-        ...(payload.notifyName ? { display_name: payload.notifyName } : {}),
+        ...(senderName ? { display_name: senderName } : {}),
         updated_at: new Date().toISOString(),
       },
       { onConflict: "workspace_user_id,chat_id" },

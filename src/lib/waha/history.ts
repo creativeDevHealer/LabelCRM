@@ -27,10 +27,13 @@
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import {
   fetchWahaChatMessages,
+  isLidChatId,
   listWahaChats,
   normaliseWahaMessage,
+  resolveLidPhone,
 } from "@/lib/waha/client";
-import { phoneFromChatId } from "@/lib/waha/messages";
+import { phoneFromChatId, pushNameFrom } from "@/lib/waha/messages";
+import { repairChatIdentities } from "@/lib/waha/chat-identity";
 
 /**
  * How much to bring over.
@@ -73,6 +76,23 @@ export async function importWhatsAppHistory(opts: {
   const maxChats = opts.maxChats ?? MAX_CHATS;
   const perChat = opts.messagesPerChat ?? MESSAGES_PER_CHAT;
 
+  // Conversations already in the inbox from before LID addressing was handled
+  // still show a blank or fake number. Repair them here so the button the user
+  // already has ("ייבוא היסטוריה") fixes the inbox they are looking at, rather
+  // than only helping conversations that happen to receive a new message.
+  // Best-effort: a repair failure must not stop the import.
+  try {
+    const repaired = await repairChatIdentities({
+      session: opts.session,
+      workspaceUserId: opts.workspaceUserId,
+    });
+    if (repaired.numbersResolved || repaired.bogusCleared) {
+      console.info("[waha-history] identities repaired", repaired);
+    }
+  } catch (err) {
+    console.error("[waha-history] identity repair failed", err);
+  }
+
   let chats: Awaited<ReturnType<typeof listWahaChats>>;
   try {
     chats = await listWahaChats(opts.session, maxChats);
@@ -114,7 +134,28 @@ export async function importWhatsAppHistory(opts: {
       .filter((m) => m.id && (m.body !== null || m.type !== "chat"));
     if (messages.length === 0) continue;
 
-    const phone = phoneFromChatId(chat.chatId);
+    // Same LID problem as the live webhook path: a `@lid` conversation carries
+    // no number in its id, so it has to be resolved or the imported chat lands
+    // with a blank phone and no title.
+    const phone =
+      phoneFromChatId(chat.chatId) ??
+      (isLidChatId(chat.chatId)
+        ? await resolveLidPhone(opts.session, chat.chatId)
+        : null);
+
+    // WAHA's chat list often has no name for a LID conversation, but the
+    // messages it just returned carry the sender's push name.
+    //
+    // Read from `raw`, NOT from `messages`: `normaliseWahaMessage` keeps only
+    // the fields the inbox renders and drops `_data`, so looking for the name
+    // on the normalised shape would silently always find nothing.
+    const name =
+      chat.name?.trim() ||
+      raw
+        .filter((m) => (m as { fromMe?: boolean }).fromMe !== true)
+        .map((m) => pushNameFrom(m as { notifyName?: unknown; _data?: unknown }))
+        .find(Boolean) ||
+      null;
     const newest = messages.reduce<number | undefined>(
       (max, m) =>
         m.timestamp && (!max || m.timestamp > max) ? m.timestamp : max,
@@ -129,7 +170,7 @@ export async function importWhatsAppHistory(opts: {
           team_id: opts.teamId,
           chat_id: chat.chatId,
           ...(phone ? { phone } : {}),
-          ...(chat.name ? { display_name: chat.name } : {}),
+          ...(name ? { display_name: name } : {}),
           updated_at: new Date().toISOString(),
         },
         { onConflict: "workspace_user_id,chat_id" },

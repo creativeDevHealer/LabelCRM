@@ -4,6 +4,11 @@ import * as React from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { DatePickerField } from "@/components/ui/DatePickerField";
 import { formatRangePill } from "@/lib/dates/range-pill";
+import {
+  EMPTY_DRAFT,
+  stageCustomRange,
+  type RangeDraft,
+} from "@/lib/dates/custom-range";
 import type { DateRange, DateRangeKey } from "@/lib/superadmin/types";
 
 /**
@@ -113,7 +118,7 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
       // the very first date the user touched navigated immediately — pairing
       // their new start with the old preset's end, a window they never chose.
       // Blank means the range applies only when the user has picked both.
-      setDraft({ from: "", to: "" });
+      setDraft(EMPTY_DRAFT);
       return;
     }
     setShowCustom(false);
@@ -121,16 +126,10 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
     push({ range: key, from: undefined, to: undefined });
   };
 
-  const setCustom = (patch: Partial<{ from: string; to: string }>) => {
-    const next = { ...draft, ...patch };
+  const setCustom = (patch: Partial<RangeDraft>) => {
+    const { draft: next, apply } = stageCustomRange(draft, patch);
     setDraft(next);
-    if (!next.from || !next.to) return;
-    // A backwards range would silently return nothing. Swap instead of
-    // rejecting — picking the later date first is a normal way to use two
-    // separate fields.
-    const [from, to] =
-      next.from > next.to ? [next.to, next.from] : [next.from, next.to];
-    push({ range: "custom", from, to });
+    if (apply) push({ range: "custom", from: apply.from, to: apply.to });
   };
 
   return (

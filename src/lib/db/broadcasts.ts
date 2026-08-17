@@ -182,6 +182,38 @@ export async function createBroadcast(input: {
 }
 
 /** §8.10 — stop: already-sent messages stay sent, future batches cancel. */
+/**
+ * Client request (2026-08-17) — name a broadcast so the history is readable.
+ *
+ * The title is stored in `subject`, which already exists: email broadcasts have
+ * always used it, and WhatsApp ones left it empty because WhatsApp has no
+ * subject line. Reusing it means no migration and no second field that means
+ * almost-but-not-quite the same thing.
+ *
+ * Renaming is metadata only — it never touches the message that was sent, the
+ * recipients, or the counts, so it is safe on a broadcast that is still running.
+ */
+export const BROADCAST_TITLE_MAX = 80;
+
+export async function renameBroadcast(
+  id: string,
+  title: string,
+): Promise<{ error?: string }> {
+  const subject = title.trim().slice(0, BROADCAST_TITLE_MAX);
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("broadcasts")
+    .update({ subject })
+    .eq("id", id)
+    .select("id")
+    .maybeSingle();
+  if (error) return { error: error.message };
+  // RLS filters rather than rejects, so "no row came back" is how a write the
+  // caller was not entitled to make presents itself.
+  if (!data) return { error: "התפוצה לא נמצאה" };
+  return {};
+}
+
 export async function stopBroadcast(id: string): Promise<{ error?: string }> {
   const supabase = await createClient();
   const { data, error } = await supabase

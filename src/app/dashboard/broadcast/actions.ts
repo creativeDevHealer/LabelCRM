@@ -14,6 +14,7 @@ import {
   getBroadcast,
   getRunningBroadcast,
   listBroadcasts,
+  renameBroadcast,
   stopBroadcast,
   type Broadcast,
   type BroadcastChannel,
@@ -120,6 +121,25 @@ export async function getRunningBroadcastAction(
 
 export async function listBroadcastsAction(): Promise<Broadcast[]> {
   return listBroadcasts();
+}
+
+/**
+ * Client request — rename a past broadcast so the history is readable.
+ *
+ * Gated on the WRITE billing check rather than the read one: it modifies the
+ * workspace's data, even though it sends nothing. `meter: false` because
+ * renaming a row is not a billable send.
+ */
+export async function renameBroadcastAction(
+  id: string,
+  title: string,
+): Promise<{ error?: string }> {
+  const gate = await billingGateError({ meter: false });
+  if (gate) return { error: gate };
+
+  const res = await renameBroadcast(id, title);
+  if (!res.error) revalidatePath("/dashboard/broadcast");
+  return res;
 }
 
 export async function stopBroadcastAction(

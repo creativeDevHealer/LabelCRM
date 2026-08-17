@@ -228,6 +228,63 @@ export async function pingServer(): Promise<{ up: boolean; error?: string }> {
   }
 }
 
+/* -------------------- LID resolution -------------------- */
+
+/**
+ * Resolve a WhatsApp LID to the real phone number behind it.
+ *
+ * WhatsApp increasingly addresses conversations by "linked id"
+ * (`69570450690085@lid`) instead of by number (`972533556337@c.us`). A LID is
+ * an opaque per-account identifier, so a chat addressed that way arrives with
+ * no phone number and no name attached — which is why the inbox was showing
+ * rows titled "שיחה ללא שם" with a 14-digit non-number underneath.
+ *
+ * The engine does hold the mapping (tens of thousands of pairs, built from the
+ * account's own contact list) and exposes it per-LID. One lookup per new
+ * conversation is cheap; the result never changes, so it is cached for the life
+ * of the process rather than re-fetched per message.
+ *
+ * Returns bare digits ("972533556337") to match `phoneFromChatId`, or null when
+ * the engine has no mapping — a contact who has never been in this account's
+ * address book genuinely has no resolvable number, and inventing one would put
+ * us back where we started.
+ */
+const lidPhoneCache = new Map<string, string | null>();
+
+export function isLidChatId(chatId: string): boolean {
+  return chatId.endsWith("@lid");
+}
+
+export async function resolveLidPhone(
+  session: string,
+  lidChatId: string,
+): Promise<string | null> {
+  if (!isLidChatId(lidChatId)) return null;
+
+  const key = `${session}|${lidChatId}`;
+  const cached = lidPhoneCache.get(key);
+  if (cached !== undefined) return cached;
+
+  let phone: string | null = null;
+  try {
+    const res = await waha<{ lid?: string; pn?: string }>(
+      `/api/${encodeURIComponent(session)}/lids/${encodeURIComponent(lidChatId)}`,
+      { method: "GET" },
+    );
+    // `pn` comes back as a full chat id ("972533556337@c.us").
+    const digits = (res?.pn ?? "").split("@")[0]?.replace(/\D/g, "") ?? "";
+    phone = /^\d{6,}$/.test(digits) ? digits : null;
+  } catch {
+    // A 404 means "no mapping", which is a legitimate answer, not a failure.
+    // Anything else is transient — cache the null either way so one unlucky
+    // request cannot make every later message pay for the lookup again.
+    phone = null;
+  }
+
+  lidPhoneCache.set(key, phone);
+  return phone;
+}
+
 /* -------------------- Messaging -------------------- */
 
 /**

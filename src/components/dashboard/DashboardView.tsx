@@ -4,6 +4,11 @@ import * as React from "react";
 import Link from "next/link";
 import { DatePickerField } from "@/components/ui/DatePickerField";
 import { formatRangePill } from "@/lib/dates/range-pill";
+import {
+  EMPTY_DRAFT,
+  stageCustomRange,
+  type RangeDraft,
+} from "@/lib/dates/custom-range";
 import type {
   DashboardActivePipelineItem,
   DashboardAiInsight,
@@ -1349,31 +1354,24 @@ function DateRangePicker({
   // first date you touched refetched the dashboard for a window you never
   // chose, and picking a start later than the old end produced an inverted
   // range that silently returned nothing.
-  const [draft, setDraft] = React.useState<{ start: string; end: string }>({
-    start: value.start,
-    end: value.end,
+  const [draft, setDraft] = React.useState<RangeDraft>({
+    from: value.start,
+    to: value.end,
   });
   React.useEffect(() => {
-    setDraft({ start: value.start, end: value.end });
+    setDraft({ from: value.start, to: value.end });
   }, [value.start, value.end]);
 
   const openCustom = () => {
     setShowCustom(true);
     // Blank, so "both ends set" means "the user picked both".
-    setDraft({ start: "", end: "" });
+    setDraft(EMPTY_DRAFT);
   };
 
-  const setCustom = (patch: Partial<{ start: string; end: string }>) => {
-    const next = { ...draft, ...patch };
+  const setCustom = (patch: Partial<RangeDraft>) => {
+    const { draft: next, apply } = stageCustomRange(draft, patch);
     setDraft(next);
-    if (!next.start || !next.end) return;
-    // Picking the later date first is a normal way to use two separate fields,
-    // so swap rather than reject — an inverted range matches no rows at all.
-    const [start, end] =
-      next.start > next.end
-        ? [next.end, next.start]
-        : [next.start, next.end];
-    onChange({ start, end });
+    if (apply) onChange({ start: apply.from, end: apply.to });
   };
 
   return (
@@ -1454,8 +1452,8 @@ function DateRangePicker({
                   מתחילת
                 </span>
                 <DatePickerField
-                  value={draft.start || null}
-                  onChange={(iso) => setCustom({ start: iso ?? "" })}
+                  value={draft.from || null}
+                  onChange={(iso) => setCustom({ from: iso ?? "" })}
                   placeholder="בחר תאריך"
                 />
               </div>
@@ -1464,8 +1462,8 @@ function DateRangePicker({
                   עד
                 </span>
                 <DatePickerField
-                  value={draft.end || null}
-                  onChange={(iso) => setCustom({ end: iso ?? "" })}
+                  value={draft.to || null}
+                  onChange={(iso) => setCustom({ to: iso ?? "" })}
                   placeholder="בחר תאריך"
                 />
               </div>

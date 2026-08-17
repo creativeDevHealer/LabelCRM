@@ -7,7 +7,10 @@ import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { CheckBox } from "@/components/ui/Checkbox";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
+import { BROADCAST_TITLE_MAX } from "@/lib/db/broadcasts";
 import type { Broadcast, BroadcastChannel } from "@/lib/db/broadcasts";
+import { EyeIcon } from "@/components/icons";
+import { parseWhatsAppMarkup } from "@/lib/whatsapp/format";
 import {
   whatsAppStatusAction,
   listBroadcastContactsAction,
@@ -15,11 +18,14 @@ import {
   getRunningBroadcastAction,
   getBroadcastStatusAction,
   listBroadcastsAction,
+  renameBroadcastAction,
   stopBroadcastAction,
   type WhatsAppStatus,
   type BroadcastContact,
 } from "@/app/dashboard/broadcast/actions";
 import {
+  addContactsToGroupAction,
+  createContactGroupAction,
   listContactGroupsAction,
   listContactStatusesAction,
   resolveGroupContactsAction,
@@ -164,6 +170,7 @@ export function BroadcastView({
   const [groups, setGroups] = React.useState<ContactGroup[]>([]);
   const [statusOptions, setStatusOptions] = React.useState<string[]>([]);
   const [groupBusy, setGroupBusy] = React.useState(false);
+  const [groupDialogOpen, setGroupDialogOpen] = React.useState(false);
 
   // Composer
   const [subject, setSubject] = React.useState("");
@@ -349,6 +356,47 @@ export function BroadcastView({
     showToast(
       `נוספו ${eligibleIds.length} נמענים${group ? ` מהקבוצה "${group.name}"` : ""}`,
     );
+  }
+
+  /**
+   * Save the current selection as a reusable group, without leaving the wizard.
+   *
+   * Created as `static`: the point is to preserve exactly the people picked
+   * here. A dynamic group would re-evaluate its rule later and quietly stop
+   * matching the set that was actually chosen.
+   */
+  async function createGroupFromSelection(name: string) {
+    const ids = selectedContacts.map((c) => c.id);
+    if (ids.length === 0) return;
+
+    setGroupBusy(true);
+    const created = await createContactGroupAction({ name, kind: "static" });
+    if (created.error || !created.data) {
+      setGroupBusy(false);
+      showToast({
+        message: created.error ?? "יצירת הקבוצה נכשלה",
+        variant: "error",
+      });
+      return;
+    }
+
+    const added = await addContactsToGroupAction(created.data.id, ids);
+    setGroupBusy(false);
+    if (added.error) {
+      // The group exists but is empty — say so rather than reporting success,
+      // otherwise the user picks it later and gets nobody.
+      showToast({
+        message: `הקבוצה "${name}" נוצרה אך הנמענים לא נוספו`,
+        variant: "error",
+      });
+    } else {
+      showToast(`הקבוצה "${name}" נוצרה עם ${ids.length} נמענים`);
+    }
+
+    // Refresh so the new group is immediately pickable from the dropdown
+    // beside the button that just created it.
+    listContactGroupsAction().then(setGroups);
+    setGroupDialogOpen(false);
   }
 
   // §8.8 — live ETA, recomputed on every change.
@@ -592,6 +640,19 @@ export function BroadcastView({
                     statusOptions={statusOptions}
                     groups={groups}
                     onSelectGroup={selectGroup}
+                    onCreateGroup={() => {
+                      // The dropdown row is always reachable — that is the
+                      // point — so the "nothing selected" case is explained
+                      // here rather than by a dialog that cannot do anything.
+                      if (selectedContacts.length === 0) {
+                        showToast({
+                          message: "בחרו נמענים כדי לשמור אותם כקבוצה",
+                          variant: "error",
+                        });
+                        return;
+                      }
+                      setGroupDialogOpen(true);
+                    }}
                     groupBusy={groupBusy}
                     selectedCount={selectedContacts.length}
                     skippedCount={skippedCount}
@@ -720,10 +781,27 @@ export function BroadcastView({
 
           {/* History */}
           {!loading && history.length > 0 && (
-            <BroadcastHistory broadcasts={history} />
+            <BroadcastHistory
+              broadcasts={history}
+              showToast={showToast}
+              onRenamed={(id, title) =>
+                setHistory((prev) =>
+                  prev.map((b) => (b.id === id ? { ...b, subject: title } : b)),
+                )
+              }
+            />
           )}
         </div>
       </div>
+
+      {groupDialogOpen && (
+        <NewGroupDialog
+          count={selectedContacts.length}
+          busy={groupBusy}
+          onCreate={createGroupFromSelection}
+          onClose={() => setGroupDialogOpen(false)}
+        />
+      )}
     </div>
   );
 }
@@ -945,6 +1023,7 @@ function StepRecipients({
   statusOptions,
   groups,
   onSelectGroup,
+  onCreateGroup,
   groupBusy,
   selectedCount,
   skippedCount,
@@ -965,6 +1044,7 @@ function StepRecipients({
   statusOptions: string[];
   groups: ContactGroup[];
   onSelectGroup: (groupId: string) => void;
+  onCreateGroup: () => void;
   groupBusy: boolean;
   selectedCount: number;
   skippedCount: number;
@@ -1004,20 +1084,39 @@ function StepRecipients({
             // adds that group's contacts to the selection) rather than a value
             // this control holds, so it resets itself every time.
             value=""
-            onChange={(v) => v && onSelectGroup(v)}
-            disabled={groupBusy || groups.length === 0}
-            placeholder={
-              groupBusy
-                ? "טוען קבוצה…"
-                : groups.length === 0
-                  ? "אין קבוצות שמורות"
-                  : "הוסף קבוצה"
-            }
-            options={groups.map((g) => ({
-              value: g.id,
-              label: g.name,
-              hint: String(g.memberCount),
-            }))}
+            onChange={(v) => {
+              if (!v) return;
+              if (v === NEW_GROUP_OPTION) onCreateGroup();
+              else onSelectGroup(v);
+            }}
+            // Client request (2026-08-17): create a group from inside this
+            // dropdown. It used to disable itself when no groups existed, which
+            // made it a dead end at exactly the moment you needed to make one —
+            // the state in the screenshot. The menu now always has at least the
+            // create entry, so it is only ever disabled while loading.
+            disabled={groupBusy}
+            placeholder={groupBusy ? "טוען קבוצה…" : "קבוצות"}
+            options={[
+              ...groups.map((g) => ({
+                value: g.id,
+                label: g.name,
+                hint: String(g.memberCount),
+              })),
+              {
+                value: NEW_GROUP_OPTION,
+                label: (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-primary-accessible)]">
+                    <PlusGlyph />
+                    קבוצה חדשה
+                  </span>
+                ),
+                // Doubles as the reason the action may not do anything yet.
+                hint:
+                  selectedCount > 0
+                    ? `${selectedCount} נבחרו`
+                    : "בחרו נמענים",
+              },
+            ]}
           />
         </div>
 
@@ -1199,7 +1298,7 @@ function StepComposer({
   isHtml: boolean;
   onIsHtml: (v: boolean) => void;
 }) {
-  return (
+  const composer = (
     <div className="flex flex-col gap-4">
       {channel === "email" && (
         <label className="block">
@@ -1258,6 +1357,131 @@ function StepComposer({
         )}
       </div>
     </div>
+  );
+
+  // Client request (2026-08-17) — see the message as the recipient will.
+  // WhatsApp only: an email preview would have to render HTML and is a
+  // different problem.
+  if (channel !== "whatsapp") return composer;
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_260px]">
+      {composer}
+      <WhatsAppPreview message={message} />
+    </div>
+  );
+}
+
+/**
+ * A phone-shaped preview of the outgoing broadcast.
+ *
+ * Bubble colour, alignment and the timestamp row are copied from the WhatsApp
+ * inbox in this app rather than invented, so the preview and the real thread
+ * agree with each other.
+ */
+function WhatsAppPreview({ message }: { message: string }) {
+  const body = message.trim();
+  const now = new Date().toLocaleTimeString("he-IL", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+  return (
+    <div className="lg:sticky lg:top-2">
+      <span className="mb-1 block text-[12px] font-semibold text-[var(--color-fg-muted)]">
+        כך ההודעה תיראה
+      </span>
+
+      <div className="overflow-hidden rounded-[26px] border-[6px] border-[#111b21] bg-[#111b21] shadow-[0_10px_28px_rgba(15,17,21,0.18)]">
+        {/* Header — a generic recipient, since a broadcast has many. */}
+        <div className="flex items-center gap-2 bg-[#075E54] px-3 py-2.5 text-white">
+          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-white/25 text-[12px] font-bold">
+            ?
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[12.5px] font-semibold">
+              איש קשר
+            </span>
+            <span className="block text-[10.5px] text-white/70">מקוון</span>
+          </span>
+        </div>
+
+        <div
+          className="min-h-[240px] bg-[#ECE5DD] px-2.5 py-3"
+          // The faint doodle texture of a real chat, drawn rather than fetched
+          // so the preview has no network dependency.
+          style={{
+            backgroundImage:
+              "radial-gradient(rgba(0,0,0,0.045) 1px, transparent 1px)",
+            backgroundSize: "14px 14px",
+          }}
+        >
+          {body ? (
+            // `justify-start` is the RIGHT edge under RTL, matching how the
+            // inbox places our own messages.
+            <div className="flex justify-start">
+              <div className="max-w-[85%] rounded-2xl rounded-tr-md bg-[#DCF8C6] px-3 py-2 text-[13px] leading-relaxed text-[var(--color-fg)] shadow-[0_1px_1px_rgba(15,17,21,0.10)]">
+                <span className="whitespace-pre-wrap break-words">
+                  <FormattedMessage text={body} />
+                </span>
+                <span className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-[#667781]">
+                  {now}
+                  <BlueTicks />
+                </span>
+              </div>
+            </div>
+          ) : (
+            <p className="pt-16 text-center text-[12px] text-[#667781]">
+              ההודעה תופיע כאן
+            </p>
+          )}
+        </div>
+      </div>
+
+      <p className="mt-1.5 text-[11px] leading-relaxed text-[var(--color-fg-muted)]">
+        תצוגה מקדימה בלבד. עיצוב טקסט:{" "}
+        <span className="font-mono">*מודגש*</span>,{" "}
+        <span className="font-mono">_נטוי_</span>,{" "}
+        <span className="font-mono">~קו חוצה~</span>
+      </p>
+    </div>
+  );
+}
+
+/** Renders WhatsApp's inline markup the way the recipient will see it. */
+function FormattedMessage({ text }: { text: string }) {
+  return (
+    <>
+      {parseWhatsAppMarkup(text).map((seg, i) => (
+        <span
+          key={i}
+          className={[
+            seg.bold ? "font-bold" : "",
+            seg.italic ? "italic" : "",
+            seg.strike ? "line-through" : "",
+            seg.mono ? "font-mono text-[12px]" : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
+        >
+          {seg.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
+function BlueTicks() {
+  return (
+    <svg width="15" height="11" viewBox="0 0 16 11" fill="none" aria-hidden="true">
+      <path
+        d="M1 5.5 4 8.5 9.5 2M6 5.5 9 8.5 14.5 2"
+        stroke="#53BDEB"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
   );
 }
 
@@ -1499,7 +1723,35 @@ function ActiveBroadcastPanel({
  * History
  * ========================================================================= */
 
-function BroadcastHistory({ broadcasts }: { broadcasts: Broadcast[] }) {
+/**
+ * Client request (2026-08-17): "can you make the history visible? I want an eye
+ * icon so I can see the msg that I sent + option to rename title".
+ *
+ * The history row used to show only the channel, the date and the counts, so a
+ * list of WhatsApp broadcasts was indistinguishable row to row — you could see
+ * that you sent something, never what. Everything needed to answer that was
+ * already loaded with the list (`message`, `recipients`); it just was not
+ * rendered anywhere.
+ */
+/** Sentinel for the "create a group" row inside the groups dropdown. Prefixed
+ *  so it can never collide with a real group's uuid. */
+const NEW_GROUP_OPTION = "__new_group__";
+
+/** Matches the shape `useToast` exposes. */
+type ShowToast = (arg: string | { message: string; variant?: "error" }) => void;
+
+function BroadcastHistory({
+  broadcasts,
+  onRenamed,
+  showToast,
+}: {
+  broadcasts: Broadcast[];
+  onRenamed: (id: string, title: string) => void;
+  showToast: ShowToast;
+}) {
+  const [viewing, setViewing] = React.useState<Broadcast | null>(null);
+  const [renaming, setRenaming] = React.useState<Broadcast | null>(null);
+
   return (
     <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white">
       <h3 className="border-b border-[var(--color-border-soft)] px-6 py-4 text-[15px] font-bold text-[var(--color-fg)]">
@@ -1513,30 +1765,411 @@ function BroadcastHistory({ broadcasts }: { broadcasts: Broadcast[] }) {
               key={b.id}
               className="flex flex-wrap items-center gap-3 border-b border-[var(--color-border-soft)] px-6 py-3 last:border-b-0"
             >
-              <span className="w-20 text-[13px] font-semibold text-[var(--color-fg)]">
+              <span className="w-20 shrink-0 text-[13px] font-semibold text-[var(--color-fg)]">
                 {b.channel === "whatsapp" ? "וואטסאפ" : "אימייל"}
               </span>
-              <span className="text-[13px] text-[var(--color-fg-muted)]">
+
+              {/* The title, when one has been given. Falling back to the first
+                  words of the message keeps every row identifiable even before
+                  anyone renames anything — which is the actual complaint. */}
+              <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-fg)]">
+                {b.subject.trim() || messagePreview(b.message)}
+              </span>
+
+              <span className="shrink-0 text-[13px] text-[var(--color-fg-muted)]">
                 {fmtDateTime(b.createdAt)}
               </span>
-              <span className="flex-1" />
-              <span className="text-[13px] text-[var(--color-fg)]">
+              <span className="shrink-0 text-[13px] text-[var(--color-fg)]">
                 {b.sentCount}/{b.totalCount} נשלחו
               </span>
               {b.failedCount > 0 && (
-                <span className="text-[12px] font-semibold text-[#B3261E]">
+                <span className="shrink-0 text-[12px] font-semibold text-[#B3261E]">
                   {b.failedCount} נכשלו
                 </span>
               )}
               <span
-                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${chip.cls}`}
+                className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${chip.cls}`}
               >
                 {chip.label}
+              </span>
+
+              <span className="flex shrink-0 items-center gap-1">
+                <IconAction
+                  label="צפייה בהודעה"
+                  onClick={() => setViewing(b)}
+                >
+                  <EyeIcon size={16} />
+                </IconAction>
+                <IconAction label="שינוי שם" onClick={() => setRenaming(b)}>
+                  <RenameGlyph />
+                </IconAction>
               </span>
             </div>
           );
         })}
       </div>
+
+      {viewing && (
+        <BroadcastDetailDialog
+          broadcast={viewing}
+          onClose={() => setViewing(null)}
+        />
+      )}
+      {renaming && (
+        <RenameBroadcastDialog
+          broadcast={renaming}
+          onClose={() => setRenaming(null)}
+          onRenamed={onRenamed}
+          showToast={showToast}
+        />
+      )}
+    </div>
+  );
+}
+
+/** First line of the message, trimmed — a stand-in title for unnamed sends. */
+function messagePreview(message: string): string {
+  const line = message.trim().split("\n")[0]?.trim() ?? "";
+  if (!line) return "ללא תוכן";
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line;
+}
+
+function IconAction({
+  label,
+  onClick,
+  children,
+}: {
+  label: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="grid h-8 w-8 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+    >
+      {children}
+    </button>
+  );
+}
+
+function PlusGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+/** Name-only dialog for saving the current recipient selection as a group. */
+function NewGroupDialog({
+  count,
+  busy,
+  onCreate,
+  onClose,
+}: {
+  count: number;
+  busy: boolean;
+  onCreate: (name: string) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = React.useState("");
+  const trimmed = name.trim();
+
+  return (
+    <DialogShell title="קבוצה חדשה" onClose={onClose}>
+      <Field
+        label="שם הקבוצה"
+        hint={`${count} הנמענים שנבחרו יישמרו בקבוצה.`}
+      >
+        <input
+          autoFocus
+          value={name}
+          maxLength={60}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && trimmed && !busy) onCreate(trimmed);
+          }}
+          placeholder="לדוגמה: לקוחות תל אביב"
+          className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-3 text-[13.5px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]"
+        />
+      </Field>
+      <div className="mt-5 flex justify-start gap-2">
+        <button
+          type="button"
+          onClick={() => onCreate(trimmed)}
+          disabled={!trimmed || busy}
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--color-primary)] px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+        >
+          <ButtonSpinner loading={busy} />
+          יצירה
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={busy}
+          className="h-10 rounded-xl border border-[var(--color-border)] px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+        >
+          ביטול
+        </button>
+      </div>
+    </DialogShell>
+  );
+}
+
+function RenameGlyph() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  );
+}
+
+/** §— the "eye": exactly what went out, and to whom. */
+function BroadcastDetailDialog({
+  broadcast: b,
+  onClose,
+}: {
+  broadcast: Broadcast;
+  onClose: () => void;
+}) {
+  const chip = STATUS_CHIP[b.status];
+  return (
+    <DialogShell title={b.subject.trim() || "פרטי התפוצה"} onClose={onClose}>
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-[var(--color-fg-muted)]">
+          <span
+            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${chip.cls}`}
+          >
+            {chip.label}
+          </span>
+          <span>{b.channel === "whatsapp" ? "וואטסאפ" : "אימייל"}</span>
+          <span>·</span>
+          <span>{fmtDateTime(b.createdAt)}</span>
+          <span>·</span>
+          <span>
+            {b.sentCount}/{b.totalCount} נשלחו
+          </span>
+          {b.failedCount > 0 && (
+            <span className="font-semibold text-[#B3261E]">
+              {b.failedCount} נכשלו
+            </span>
+          )}
+        </div>
+
+        {b.channel === "email" && b.subject.trim() && (
+          <Field label="נושא">
+            <p className="text-[13.5px] text-[var(--color-fg)]">{b.subject}</p>
+          </Field>
+        )}
+
+        <Field label="ההודעה שנשלחה">
+          {/* `whitespace-pre-wrap` so the message reads exactly as it was sent —
+              line breaks are meaningful in a WhatsApp broadcast. */}
+          <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--color-bg-soft)] px-3 py-2.5 text-[13.5px] leading-relaxed text-[var(--color-fg)]">
+            {b.message.trim() || "—"}
+          </p>
+        </Field>
+
+        <Field label={`נמענים (${b.recipients.length})`}>
+          <ul className="max-h-48 space-y-1 overflow-y-auto rounded-xl bg-[var(--color-bg-soft)] px-3 py-2.5">
+            {b.recipients.length === 0 && (
+              <li className="text-[13px] text-[var(--color-fg-muted)]">
+                לא נשמרה רשימת נמענים.
+              </li>
+            )}
+            {b.recipients.map((r) => (
+              <li
+                key={r.id}
+                className="flex items-center justify-between gap-3 text-[13px]"
+              >
+                <span className="truncate text-[var(--color-fg)]">
+                  {r.name || "—"}
+                </span>
+                <span
+                  dir="ltr"
+                  className="shrink-0 font-mono text-[12px] text-[var(--color-fg-muted)]"
+                >
+                  {b.channel === "whatsapp" ? r.phone : r.email}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Field>
+
+        {b.lastError && (
+          <Field label="שגיאה אחרונה">
+            <p className="rounded-xl bg-[#fdeaea] px-3 py-2 text-[13px] text-[#b42318]">
+              {b.lastError}
+            </p>
+          </Field>
+        )}
+      </div>
+    </DialogShell>
+  );
+}
+
+function RenameBroadcastDialog({
+  broadcast: b,
+  onClose,
+  onRenamed,
+  showToast,
+}: {
+  broadcast: Broadcast;
+  onClose: () => void;
+  onRenamed: (id: string, title: string) => void;
+  showToast: ShowToast;
+}) {
+  const [title, setTitle] = React.useState(b.subject);
+  const [busy, setBusy] = React.useState(false);
+
+  const save = async () => {
+    setBusy(true);
+    const next = title.trim().slice(0, BROADCAST_TITLE_MAX);
+    const res = await renameBroadcastAction(b.id, next);
+    setBusy(false);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    // Update in place rather than refetching the whole history for one field.
+    onRenamed(b.id, next);
+    showToast("השם עודכן");
+    onClose();
+  };
+
+  return (
+    <DialogShell title="שינוי שם התפוצה" onClose={onClose}>
+      <Field label="שם" hint={`עד ${BROADCAST_TITLE_MAX} תווים. גלוי לך בלבד.`}>
+        <input
+          autoFocus
+          value={title}
+          maxLength={BROADCAST_TITLE_MAX}
+          onChange={(e) => setTitle(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !busy) void save();
+          }}
+          placeholder={messagePreview(b.message)}
+          className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-3 text-[13.5px] text-[var(--color-fg)] outline-none transition-colors focus:border-[var(--color-primary)]"
+        />
+      </Field>
+      <div className="mt-5 flex justify-start gap-2">
+        <button
+          type="button"
+          onClick={save}
+          disabled={busy}
+          className="inline-flex h-10 items-center gap-2 rounded-xl bg-[var(--color-primary)] px-4 text-[13px] font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+        >
+          <ButtonSpinner loading={busy} />
+          שמירה
+        </button>
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={busy}
+          className="h-10 rounded-xl border border-[var(--color-border)] px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+        >
+          ביטול
+        </button>
+      </div>
+    </DialogShell>
+  );
+}
+
+/** Shared chrome for the two history dialogs. */
+function DialogShell({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 grid place-items-center bg-black/40 p-4"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        dir="rtl"
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onClick={(e) => e.stopPropagation()}
+        className="dialog-anim-card max-h-[85vh] w-[min(560px,100%)] overflow-y-auto rounded-2xl bg-white p-5 shadow-[0_12px_32px_rgba(15,17,21,0.16)]"
+      >
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
+            {title}
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="סגירה"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)]"
+          >
+            ✕
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <span className="mb-1.5 block text-[12.5px] font-semibold text-[var(--color-fg-muted)]">
+        {label}
+      </span>
+      {children}
+      {hint && (
+        <span className="mt-1 block text-[11.5px] text-[var(--color-fg-muted)]">
+          {hint}
+        </span>
+      )}
     </div>
   );
 }
