@@ -3,6 +3,7 @@
 import * as React from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { DatePickerField } from "@/components/ui/DatePickerField";
+import { isWithinDatePicker } from "@/components/ui/DatePicker";
 import { formatRangePill } from "@/lib/dates/range-pill";
 import {
   EMPTY_DRAFT,
@@ -81,6 +82,10 @@ export function AdminDateFilter({ range }: { range: DateRange }) {
   React.useEffect(() => {
     if (!open) return;
     const onPointer = (e: MouseEvent) => {
+      // The calendar is portalled to document.body, so it is not a descendant
+      // of this wrapper — without this check, clicking a day closed the whole
+      // popover and the range could never be set.
+      if (isWithinDatePicker(e.target)) return;
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
         setOpen(false);
       }

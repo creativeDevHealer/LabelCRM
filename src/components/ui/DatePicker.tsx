@@ -3,6 +3,31 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+/**
+ * Is this event target inside an open date-picker calendar?
+ *
+ * The calendar renders through a portal on `document.body` so it can escape
+ * the overflow of whatever contains its trigger. That means it is NOT a DOM
+ * descendant of the popover the trigger lives in, so a plain
+ * `wrapper.contains(target)` outside-click test says "outside" for every click
+ * on a day, a month arrow or the "היום" button — closing the popover, taking
+ * the calendar with it, and making the date impossible to pick.
+ *
+ * Any popover that closes on outside click AND contains a `DatePickerField`
+ * must consult this before deciding a click was outside.
+ */
+export function isWithinDatePicker(target: EventTarget | null): boolean {
+  // A mousedown target is normally an Element, but fall back through a text
+  // node's parent rather than assuming.
+  const el =
+    target instanceof Element
+      ? target
+      : target instanceof Node
+        ? target.parentElement
+        : null;
+  return Boolean(el?.closest("[data-datepicker-panel]"));
+}
+
 /** Hebrew month names (Jan–Dec). */
 const MONTHS = [
   "ינואר",
@@ -675,6 +700,9 @@ export function DatePicker({
       dir="rtl"
       role="dialog"
       aria-label="בחירת תאריך"
+      // Marks this subtree as "part of the date picker" for any surrounding
+      // popover's outside-click handler. See `isWithinDatePicker`.
+      data-datepicker-panel=""
       style={{ top, left, width: PANEL_WIDTH }}
       className="dialog-anim-card fixed z-[100] rounded-2xl border border-[var(--color-border-soft)] bg-white p-3 shadow-[0_20px_60px_rgba(15,17,21,0.18)]"
     >
