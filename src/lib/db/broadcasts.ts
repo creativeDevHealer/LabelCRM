@@ -1,4 +1,11 @@
 import { createClient } from "@/lib/supabase/server";
+import {
+  BROADCAST_TITLE_MAX,
+  type Broadcast,
+  type BroadcastChannel,
+  type BroadcastRecipient,
+  type BroadcastStatus,
+} from "@/lib/db/broadcast-types";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
 
@@ -11,34 +18,15 @@ import { getCurrentTeamId } from "@/lib/db/teams";
  * service-role client; this module is the user-facing DAL.
  */
 
-export type BroadcastChannel = "whatsapp" | "email";
-export type BroadcastStatus = "running" | "completed" | "stopped" | "failed";
-
-export type BroadcastRecipient = {
-  id: string;
-  name: string;
-  phone: string;
-  email: string;
-};
-
-export type Broadcast = {
-  id: string;
-  channel: BroadcastChannel;
-  subject: string;
-  message: string;
-  isHtml: boolean;
-  recipients: BroadcastRecipient[];
-  batchSize: number;
-  batchDelaySeconds: number;
-  status: BroadcastStatus;
-  totalCount: number;
-  sentCount: number;
-  failedCount: number;
-  nextBatchAt: string;
-  lastError: string | null;
-  createdAt: string;
-  completedAt: string | null;
-};
+// Re-exported so existing server-side importers keep working unchanged; the
+// definitions live in the client-safe module next door.
+export type {
+  Broadcast,
+  BroadcastChannel,
+  BroadcastRecipient,
+  BroadcastStatus,
+} from "@/lib/db/broadcast-types";
+export { BROADCAST_TITLE_MAX } from "@/lib/db/broadcast-types";
 
 type Row = {
   id: string;
@@ -193,8 +181,6 @@ export async function createBroadcast(input: {
  * Renaming is metadata only — it never touches the message that was sent, the
  * recipients, or the counts, so it is safe on a broadcast that is still running.
  */
-export const BROADCAST_TITLE_MAX = 80;
-
 export async function renameBroadcast(
   id: string,
   title: string,

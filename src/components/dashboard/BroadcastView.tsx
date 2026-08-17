@@ -7,8 +7,15 @@ import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { CheckBox } from "@/components/ui/Checkbox";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
-import { BROADCAST_TITLE_MAX } from "@/lib/db/broadcasts";
-import type { Broadcast, BroadcastChannel } from "@/lib/db/broadcasts";
+// NB: `@/lib/db/broadcasts` is the SERVER dal — importing a value from it here
+// pulls `next/headers` into the browser bundle and fails the build. Types are
+// erased so they would be safe, but both come from the client-safe module to
+// keep the rule obvious at the import site.
+import {
+  BROADCAST_TITLE_MAX,
+  type Broadcast,
+  type BroadcastChannel,
+} from "@/lib/db/broadcast-types";
 import { EyeIcon } from "@/components/icons";
 import { parseWhatsAppMarkup } from "@/lib/whatsapp/format";
 import {
