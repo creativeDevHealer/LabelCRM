@@ -4,7 +4,8 @@ import { Container, Logo } from "@/components/landing/primitives";
 import { COMPANY } from "@/lib/legal/company";
 
 /**
- * Shell for the public legal documents (/accessibility, /terms, /privacy).
+ * Shell for the public legal documents (/accessibility, /terms, /privacy,
+ * /data-deletion).
  *
  * Deliberately plain: no animation, no reveal-on-scroll, no decorative art.
  * These pages exist to be read (and, for the accessibility statement, to be
@@ -58,6 +59,12 @@ export default function LegalLayout({
             </Link>
             <Link href="/privacy" className="transition-colors hover:text-[var(--color-fg)]">
               פרטיות
+            </Link>
+            {/* Meta requires the deletion instructions to be publicly
+                reachable; linking it here means the URL is discoverable rather
+                than a page that only exists because a form field asked for one. */}
+            <Link href="/data-deletion" className="transition-colors hover:text-[var(--color-fg)]">
+              מחיקת נתונים
             </Link>
           </nav>
         </Container>

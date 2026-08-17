@@ -17,6 +17,11 @@ const PUBLIC_ROUTES = [
   "/accessibility",
   "/terms",
   "/privacy",
+  // Meta requires the data-deletion instructions to be reachable without
+  // logging in — their reviewer opens it cold, and so does someone who has
+  // already removed the app and therefore CANNOT sign in. Bouncing this to
+  // /login fails App Review.
+  "/data-deletion",
 ];
 
 const isPublic = (pathname: string) =>

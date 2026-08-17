@@ -334,4 +334,5 @@ export const FOOTER_LINKS: { label: string; href: string }[] = [
   { label: "נגישות", href: "/accessibility" },
   { label: "תנאי שימוש", href: "/terms" },
   { label: "פרטיות", href: "/privacy" },
+  { label: "מחיקת נתונים", href: "/data-deletion" },
 ];
