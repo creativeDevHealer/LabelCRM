@@ -34,13 +34,13 @@ import {
   isCadence,
   isPaidPlan,
   resolveChargeAmount,
-  resolveCheckoutMode,
   resolveProductIdentifier,
   resolveSiteUrl,
   type Cadence,
   type CheckoutMode,
   type PaidPlanId,
 } from "@/lib/tranzila/config";
+import { resolveCheckoutModeForUser } from "@/lib/billing/checkout-mode";
 import {
   getCurrentSubscription,
   listBillingInvoices,
@@ -54,17 +54,23 @@ export type BillingOverview = {
   subscription: BillingSubscription | null;
   invoices: BillingInvoice[];
   tranzilaConfigured: boolean;
+  /** Whether this person still has their one lifetime trial. Drives the CTA
+   *  copy: without it the upgrade dialog offers "30 days free" to someone the
+   *  server will charge immediately. */
+  canStartTrial: boolean;
 };
 
 export async function getBillingOverviewAction(): Promise<BillingOverview> {
-  const [subscription, invoices] = await Promise.all([
+  const [subscription, invoices, canStartTrial] = await Promise.all([
     getCurrentSubscription(),
     listBillingInvoices(),
+    trialAvailable(),
   ]);
   return {
     subscription,
     invoices,
     tranzilaConfigured: isTranzilaConfigured(),
+    canStartTrial,
   };
 }
 
@@ -119,7 +125,12 @@ export async function createTranzilaCheckoutAction(input: {
     return { ok: false, error: "שירות התשלומים אינו זמין כרגע." };
   }
 
-  const mode = resolveCheckoutMode(input.mode);
+  // One trial per person, however many teams they create. A forced trial for
+  // someone who has none left is refused; an env-defaulted one is downgraded
+  // to a straight purchase rather than dead-ending them.
+  const resolvedMode = await resolveCheckoutModeForUser(input.mode);
+  if (!resolvedMode.ok) return { ok: false, error: resolvedMode.error };
+  const mode = resolvedMode.mode;
   const amount = resolveChargeAmount(input.plan, input.cadence);
   const isTrial = mode === "trial";
   const redirectPath = input.redirectPath ?? "/dashboard/settings";
@@ -128,14 +139,6 @@ export async function createTranzilaCheckoutAction(input: {
   // the owner may buy for it.
   const target = await resolveBillingTeam();
   if ("error" in target) return { ok: false, error: target.error };
-
-  // One trial per person, however many teams they create.
-  if (isTrial && !(await trialAvailable())) {
-    return {
-      ok: false,
-      error: "כבר נוצלה תקופת הניסיון החינם שלך. ניתן להתחיל מנוי בתשלום.",
-    };
-  }
 
   const { data: session, error: insertErr } = await admin
     .from("tranzila_checkout_sessions")

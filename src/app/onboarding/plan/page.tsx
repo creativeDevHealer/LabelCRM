@@ -82,6 +82,11 @@ export default function PlanPage() {
     const res = await createHostedFieldsCheckoutAction({
       plan: "growth",
       cadence: "monthly",
+      // Forced rather than left to TRANZILA_TRIAL_ENABLED. Every word on this
+      // card promises 30 free days, so if the trial is somehow already spent
+      // the checkout must refuse and say so — never quietly fall back to
+      // charging ₪49.90 behind a button that reads "התחל תקופת ניסיון בחינם".
+      mode: "trial",
     });
     setPending(false);
     if (!res.ok) {

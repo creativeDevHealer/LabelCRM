@@ -25,18 +25,14 @@ import {
   isCaptureOnlyMode,
   isPaidPlan,
   resolveChargeAmount,
-  resolveCheckoutMode,
   resolveSiteUrl,
   type Cadence,
   type CheckoutMode,
   type PaidPlanId,
 } from "@/lib/tranzila/config";
+import { resolveCheckoutModeForUser } from "@/lib/billing/checkout-mode";
 import { applyTranzilaCheckoutResult } from "@/lib/billing/provision";
-import {
-  getCurrentSubscription,
-  resolveBillingTeam,
-  trialAvailable,
-} from "@/lib/db/billing";
+import { getCurrentSubscription, resolveBillingTeam } from "@/lib/db/billing";
 
 /** ₪1 J5 verify hold for capture-only modes (wallets/token need a non-zero sum). */
 const VERIFY_SUM_ILS = 1;
@@ -78,13 +74,9 @@ async function startCheckout(input: {
   const target = await resolveBillingTeam();
   if ("error" in target) return { ok: false, error: target.error };
 
-  // One trial per person, however many teams they create.
-  if (input.mode === "trial" && !(await trialAvailable())) {
-    return {
-      ok: false,
-      error: "כבר נוצלה תקופת הניסיון החינם שלך. ניתן להתחיל מנוי בתשלום.",
-    };
-  }
+  // One trial per person, however many teams they create. Already settled by
+  // `resolveCheckoutModeForUser` at the action boundary, which either refused
+  // the request or downgraded it to "immediate" — by here the mode is honest.
 
   const captureOnly = isCaptureOnlyMode(input.mode);
   const planAmount = resolveChargeAmount(input.plan, input.cadence);
@@ -149,11 +141,14 @@ export async function createHostedFieldsCheckoutAction(input: {
   const user = await currentUser();
   if (!user) return { ok: false, error: "יש להתחבר לפני רכישת מנוי." };
 
+  const mode = await resolveCheckoutModeForUser(input.mode);
+  if (!mode.ok) return { ok: false, error: mode.error };
+
   return startCheckout({
     userId: user.id,
     plan: input.plan,
     cadence: input.cadence,
-    mode: resolveCheckoutMode(input.mode),
+    mode: mode.mode,
   });
 }
 

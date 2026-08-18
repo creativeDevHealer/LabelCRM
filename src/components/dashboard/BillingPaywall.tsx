@@ -61,10 +61,13 @@ export function BillingPaywall({
       const res = await createHostedFieldsCheckoutAction({
         plan,
         cadence,
-        // Trial checkout only tokenises the card; the first charge lands when
-        // the trial ends. The server re-checks eligibility, so a stale page
-        // cannot mint a second trial.
-        mode: canStartTrial ? "trial" : undefined,
+        // Explicit on both branches. Leaving it undefined would let
+        // TRANZILA_TRIAL_ENABLED pick "trial" for someone who already spent
+        // theirs, and the server would then refuse the checkout outright
+        // rather than selling them the plan. Trial checkout only tokenises
+        // the card; the first charge lands when the trial ends, and the
+        // server re-checks eligibility so a stale page cannot mint a second.
+        mode: canStartTrial ? "trial" : "immediate",
       });
       if (res.ok) setCheckout(res);
       else setError(res.error);

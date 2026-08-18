@@ -42,6 +42,10 @@ export function BillingTab() {
     React.useState<BillingSubscription | null>(null);
   const [invoices, setInvoices] = React.useState<BillingInvoice[]>([]);
   const [configured, setConfigured] = React.useState(true);
+  // Whether this person still has their one lifetime trial. Decides both the
+  // CTA copy and the checkout mode, so the button never promises free days
+  // the server will not grant.
+  const [canStartTrial, setCanStartTrial] = React.useState(false);
   const [message, setMessage] = React.useState<{
     tone: "ok" | "error";
     text: string;
@@ -58,6 +62,7 @@ export function BillingTab() {
     setSubscription(overview.subscription);
     setInvoices(overview.invoices);
     setConfigured(overview.tranzilaConfigured);
+    setCanStartTrial(overview.canStartTrial);
   }, []);
 
   React.useEffect(() => {
@@ -139,7 +144,11 @@ export function BillingTab() {
     setMessage(null);
     // Open the modal immediately (session:null → loading), then fill it.
     setUpgradeOpen(false);
-    const res = await createHostedFieldsCheckoutAction({ plan, cadence });
+    const res = await createHostedFieldsCheckoutAction({
+      plan,
+      cadence,
+      mode: canStartTrial ? "trial" : "immediate",
+    });
     setBusy(false);
     if (!res.ok) {
       setMessage({ tone: "error", text: res.error });
@@ -368,6 +377,7 @@ export function BillingTab() {
       {upgradeOpen && (
         <UpgradePlanDialog
           currentPlanId={subscription?.planId ?? null}
+          canStartTrial={canStartTrial}
           busy={busy}
           onClose={() => setUpgradeOpen(false)}
           onSelect={(plan, cadence) => void startCheckout(plan, cadence)}
@@ -448,19 +458,17 @@ function InvoiceRow({ invoice }: { invoice: BillingInvoice }) {
 
 function UpgradePlanDialog({
   currentPlanId,
+  canStartTrial,
   busy,
   onClose,
   onSelect,
 }: {
   currentPlanId: string | null;
+  canStartTrial: boolean;
   busy: boolean;
   onClose: () => void;
   onSelect: (plan: PaidPlanId, cadence: Cadence) => void;
 }) {
-  // A paid subscriber picking a different plan isn't starting a trial —
-  // the CTA copy switches from "נסו 30 ימים בחינם" to "בחר מסלול זה".
-  const hasPaidPlan =
-    currentPlanId === "growth" || currentPlanId === "advanced";
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -490,7 +498,7 @@ function UpgradePlanDialog({
         title="יש לנו מסלול שמתאים לך!"
         subtitle="גישה מלאה לכל הכלים המתקדמים שלנו, והפכו את העסק שלך למכונת מכירות משומנת שעובדת בשבילך."
         currentPlanId={currentPlanId}
-        paidCta={hasPaidPlan ? "select" : "trial"}
+        paidCta={canStartTrial ? "trial" : "select"}
         busy={busy}
         onSelect={onSelect}
       />
