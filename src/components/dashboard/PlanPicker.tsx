@@ -134,6 +134,15 @@ function PlanCard({
           / חודשי
         </span>
       </div>
+      {/* The headline price is always per-month so the two cadences compare
+          at a glance, but yearly is billed as ONE payment of 12×. Saying so
+          is not optional — without it the card reads as "₪29.94 a month" for
+          a customer whose card is about to be charged ₪359.28. */}
+      {!isFree && cadence === "yearly" && (
+        <div className="mt-1.5 text-[12px] font-medium text-[var(--color-fg-muted)]">
+          <bdi>{plan.priceYearly.toFixed(2)} ₪</bdi> בחיוב שנתי
+        </div>
+      )}
       <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
         {plan.description}
       </p>

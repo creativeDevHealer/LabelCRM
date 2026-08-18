@@ -2,6 +2,8 @@
 
 import * as React from "react";
 import type { BillingGrace } from "@/lib/db/billing-types";
+import type { PaywallContext } from "@/lib/billing/paywall-context";
+import { switchTeamAction } from "@/app/dashboard/teams/actions";
 import {
   PlanPicker,
   type Cadence,
@@ -13,6 +15,7 @@ import {
 } from "@/app/dashboard/settings/hosted-fields-actions";
 import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
+import { LockIcon } from "@/components/icons";
 
 /**
  * The hard paywall, rendered as a PAGE rather than an overlay.
@@ -40,9 +43,11 @@ import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCh
 export function BillingPaywall({
   canStartTrial = false,
   grace = null,
+  context,
 }: {
   canStartTrial?: boolean;
   grace?: BillingGrace | null;
+  context: PaywallContext;
 }) {
   const [checkout, setCheckout] = React.useState<Extract<
     HostedFieldsCheckoutResult,
@@ -115,18 +120,22 @@ export function BillingPaywall({
         </header>
 
         <div className="flex flex-1 flex-col justify-center py-10">
-          <PlanPicker
-            title={title}
-            subtitle={subtitle}
-            // No live subscription, so the free plan is what they are on —
-            // and every paid plan stays selectable, which is the whole point
-            // of this screen. Passing a lapsed subscription's plan id here
-            // would grey out the very plan they need to renew.
-            currentPlanId={null}
-            paidCta={canStartTrial ? "trial" : "select"}
-            busy={busy}
-            onSelect={(plan, cadence) => void startCheckout(plan, cadence)}
-          />
+          {context.isOwner ? (
+            <PlanPicker
+              title={title}
+              subtitle={subtitle}
+              // No live subscription, so the free plan is what they are on —
+              // and every paid plan stays selectable, which is the whole point
+              // of this screen. Passing a lapsed subscription's plan id here
+              // would grey out the very plan they need to renew.
+              currentPlanId={null}
+              paidCta={canStartTrial ? "trial" : "select"}
+              busy={busy}
+              onSelect={(plan, cadence) => void startCheckout(plan, cadence)}
+            />
+          ) : (
+            <MemberNotice context={context} />
+          )}
 
           {error && (
             <p
@@ -135,6 +144,17 @@ export function BillingPaywall({
             >
               {error}
             </p>
+          )}
+
+          {/* The header's team switcher is gone with the shell, so a member of
+              several workspaces would otherwise be locked inside the one that
+              lapsed — even with a paid team a click away. */}
+          {context.teams.length > 1 && (
+            <TeamSwitchPanel
+              teams={context.teams}
+              currentTeamId={context.teamId}
+              isOwner={context.isOwner}
+            />
           )}
         </div>
 
@@ -163,9 +183,126 @@ export function BillingPaywall({
           }
           onClose={() => setCheckout(null)}
           onComplete={() => void onCheckoutComplete()}
-          onError={() => setCheckout(null)}
+          // The message matters here more than anywhere else. Besides a plain
+          // decline, the modal reports the "stranded" case — card verified but
+          // provisioning failed — whose whole point is telling the customer
+          // NOT to enter their card again. Dropping it would leave them
+          // staring at the paywall with no explanation and every reason to
+          // retry a card that already went through.
+          onError={(message) => {
+            setCheckout(null);
+            setError(message);
+          }}
         />
       )}
+    </div>
+  );
+}
+
+/**
+ * What an invited member sees instead of a pricing table.
+ *
+ * `resolveBillingTeam` refuses any purchase by a non-owner, so plan cards here
+ * would be buttons whose only possible outcome is an error. Naming the person
+ * who CAN renew turns a dead end into an action.
+ */
+function MemberNotice({ context }: { context: PaywallContext }) {
+  const owner = context.owner;
+  const ownerLabel = owner?.name || owner?.email || "";
+
+  return (
+    <div dir="rtl" className="mx-auto w-full max-w-[560px] text-center">
+      <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--color-primary)]/10 text-[var(--color-primary)]">
+        <LockIcon size={22} />
+      </div>
+      <h1 className="mt-5 text-[26px] font-bold leading-tight tracking-tight text-[#1E1B4B] sm:text-[32px]">
+        המנוי של הצוות אינו פעיל
+      </h1>
+      <p className="mx-auto mt-4 text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
+        {context.teamName
+          ? `הגישה ל״${context.teamName}״ מושהית עד שהמנוי יחודש.`
+          : "הגישה לצוות מושהית עד שהמנוי יחודש."}{" "}
+        רק בעל הצוות יכול לרכוש או לחדש מנוי.
+      </p>
+
+      {ownerLabel && (
+        <div className="mx-auto mt-6 rounded-2xl bg-white p-5 ring-1 ring-[var(--color-border-soft)]">
+          <div className="text-[12.5px] font-semibold text-[var(--color-fg-muted)]">
+            בעל הצוות
+          </div>
+          <div className="mt-1 text-[15px] font-bold text-[var(--color-fg)]">
+            {ownerLabel}
+          </div>
+          {owner?.email && (
+            <a
+              href={`mailto:${owner.email}?subject=${encodeURIComponent("חידוש המנוי ב-Label")}`}
+              className="mt-3 inline-flex h-11 items-center justify-center rounded-full bg-[var(--color-primary)] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+            >
+              שליחת בקשה לחידוש
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Switch to another workspace without going through the (absent) header. */
+function TeamSwitchPanel({
+  teams,
+  currentTeamId,
+  isOwner,
+}: {
+  teams: PaywallContext["teams"];
+  currentTeamId: string | null;
+  isOwner: boolean;
+}) {
+  const [switching, setSwitching] = React.useState<string | null>(null);
+  const others = teams.filter((t) => t.id !== currentTeamId);
+  if (others.length === 0) return null;
+
+  const go = async (teamId: string) => {
+    setSwitching(teamId);
+    const res = await switchTeamAction(teamId);
+    if (res.ok) {
+      // Full navigation, not a router push: the layout resolves billing
+      // server-side and has to re-run against the newly selected team.
+      window.location.assign("/dashboard");
+      return;
+    }
+    setSwitching(null);
+  };
+
+  return (
+    <div
+      dir="rtl"
+      className={[
+        "mx-auto w-full max-w-[560px] text-center",
+        // Sits closer under the member notice than under the wide plan grid.
+        isOwner ? "mt-10" : "mt-8",
+      ].join(" ")}
+    >
+      <div className="text-[13px] text-[var(--color-fg-muted)]">
+        או עברו לחשבון אחר שלכם:
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+        {others.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            disabled={switching !== null}
+            onClick={() => void go(t.id)}
+            className="inline-flex h-10 items-center gap-2 rounded-full bg-white px-4 text-[13.5px] font-semibold text-[var(--color-fg)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-60"
+          >
+            <span>{t.name}</span>
+            {switching === t.id && (
+              <span className="text-[12px] font-normal text-[var(--color-fg-muted)]">
+                מעבר…
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }

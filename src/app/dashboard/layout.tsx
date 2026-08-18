@@ -11,6 +11,7 @@ import { PermissionsProvider } from "@/lib/permissions/PermissionsProvider";
 import { fullPermissions } from "@/lib/permissions/types";
 import { occupationLabel } from "@/lib/occupations";
 import { resolveBillingGate } from "@/lib/billing/access";
+import { resolvePaywallContext } from "@/lib/billing/paywall-context";
 import { getCurrentSubscription } from "@/lib/db/billing";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import { canSeeSuperAdminLink } from "@/lib/superadmin/access";
@@ -53,8 +54,19 @@ export default async function DashboardLayout({
   // visible behind the wall. It also applies uniformly to every dashboard
   // route, /dashboard/settings included — a gated user has exactly one screen
   // and one action, so there is no half-open UI to navigate around.
+  //
+  // Because the header goes with the shell, the paywall inherits two of its
+  // jobs: telling a non-owner who can actually pay, and offering the team
+  // switcher so a member of several workspaces isn't locked inside the one
+  // that lapsed. `resolvePaywallContext` supplies both.
   if (enforceBilling && !hasAccess) {
-    return <BillingPaywall canStartTrial={canStartTrial} grace={grace} />;
+    return (
+      <BillingPaywall
+        canStartTrial={canStartTrial}
+        grace={grace}
+        context={await resolvePaywallContext(userId)}
+      />
+    );
   }
 
   const profile = await getCurrentProfile();
