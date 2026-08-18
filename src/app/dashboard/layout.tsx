@@ -3,6 +3,7 @@ import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Header } from "@/components/dashboard/Header";
 import { DashboardShell } from "@/components/dashboard/DashboardShell";
 import { BillingGuard } from "@/components/dashboard/BillingGuard";
+import { BillingPaywall } from "@/components/dashboard/BillingPaywall";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getCurrentTeam, getMyTeamPermissions } from "@/lib/db/teams";
@@ -30,6 +31,32 @@ export default async function DashboardLayout({
   const { data } = await supabase.auth.getClaims();
   const userId = data?.claims?.sub ?? "";
   const email = (data?.claims?.email as string | undefined) ?? "";
+
+  // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
+  // when Tranzila is configured — otherwise there's no way to pay, so we
+  // never gate. This prevents a config-less deploy from locking everyone out.
+  //
+  // Resolved before anything else so a gated team costs one subscription
+  // query instead of the profile / team / permissions / announcement fan-out
+  // below, none of which the paywall renders.
+  const {
+    enforced: enforceBilling,
+    hasAccess,
+    subscription,
+    canStartTrial,
+    grace,
+  } = await resolveBillingGate();
+
+  // No access → the paywall REPLACES the shell rather than overlaying it.
+  // Returning early is what makes that true: no sidebar, no header, no
+  // protected page fetched or streamed server-side, and nothing of the app
+  // visible behind the wall. It also applies uniformly to every dashboard
+  // route, /dashboard/settings included — a gated user has exactly one screen
+  // and one action, so there is no half-open UI to navigate around.
+  if (enforceBilling && !hasAccess) {
+    return <BillingPaywall canStartTrial={canStartTrial} grace={grace} />;
+  }
+
   const profile = await getCurrentProfile();
   const currentTeam = await getCurrentTeam();
   // §23/§24 — is this user a Super Admin currently inside a customer
@@ -53,17 +80,6 @@ export default async function DashboardLayout({
     impersonation?.mode === "admin" && currentTeam
       ? fullPermissions(currentTeam.id)
       : await getMyTeamPermissions();
-
-  // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
-  // when Tranzila is configured — otherwise there's no way to pay, so we
-  // never gate. This prevents a config-less deploy from locking everyone out.
-  const {
-    enforced: enforceBilling,
-    hasAccess,
-    subscription,
-    canStartTrial,
-    grace,
-  } = await resolveBillingGate();
 
   // Dev Corrections §16 + client request (2026-07-17): the sidebar upgrade
   // upsell is fully hidden for now. The card/pill components and the
@@ -146,20 +162,19 @@ export default async function DashboardLayout({
           />
         }
       >
+        {/* Status strip only (trial / "pay later" countdowns + the post-
+            checkout celebration). Reaching this point means access was
+            granted; the no-access case returned the paywall above. */}
         <BillingGuard
           subscription={subscription}
           enforced={enforceBilling}
-          canStartTrial={canStartTrial}
           grace={grace}
         />
-        {/* When enforcement is on and access has lapsed we deliberately do NOT
-            render protected pages — BillingGuard's paywall overlays the empty
-            area, and no page data is fetched/streamed server-side. */}
         <main className="scrollbar-modern flex-1 overflow-y-auto bg-white">
           {/* §30 — inside the scroll container so the banner scrolls away
               instead of permanently occupying vertical space. */}
           {announcement && <AnnouncementBanner announcement={announcement} />}
-          {!enforceBilling || hasAccess ? children : null}
+          {children}
         </main>
       </DashboardShell>
       </div>
