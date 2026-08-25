@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { consumeMonthlyQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { hashPassword, verifyPassword } from "@/lib/db/password-hash";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
@@ -210,6 +211,16 @@ export async function createDocument(
 ): Promise<{ data?: CrmDocument; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+
+  // §8.4 — the quota is "מסמכים לחתימה בחודש", so it is spent by SENDING, not
+  // by drafting. Saving a draft is free and stays free however many times it
+  // is edited; this is the "create and send" path, where the document leaves
+  // in a non-draft state and therefore counts immediately.
+  if ((input.status ?? "טיוטה") !== "טיוטה") {
+    const denied = await consumeMonthlyQuota("documents_monthly");
+    if (denied) return { error: denied.message };
+  }
+
   const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
@@ -379,6 +390,12 @@ export async function updateDocument(
       .eq("id", id)
       .maybeSingle();
     if (cur && cur.sent_at == null) {
+      // §8.4 — first send of this document. Piggy-backing on the existing
+      // `sent_at == null` test is deliberate: it is already the codebase's
+      // definition of "this is the first send", so re-sending a document that
+      // has been out before cannot be made to charge the quota twice.
+      const denied = await consumeMonthlyQuota("documents_monthly");
+      if (denied) return { error: denied.message };
       row.sent_at = new Date().toISOString();
     }
   }

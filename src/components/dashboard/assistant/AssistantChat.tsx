@@ -153,9 +153,14 @@ const QUICK_ACTIONS: { label: string; seed: string; icon: "calendar" | "mail" | 
 export function AssistantChat({
   firstName,
   initialHistory = [],
+  compact = false,
 }: {
   firstName: string;
   initialHistory?: ChatTurn[];
+  /** Dev Corrections §36 — rendered inside the floating widget's panel rather
+   *  than as the full page. Drops the page-sized minimum height and the wide
+   *  gutters, both of which assume a full viewport column. */
+  compact?: boolean;
 }) {
   const [messages, setMessages] = React.useState<Message[]>(() =>
     turnsToMessages(initialHistory),
@@ -254,7 +259,12 @@ export function AssistantChat({
   const empty = messages.length === 0;
 
   return (
-    <section className="flex min-h-[60vh] min-w-0 flex-1 flex-col gap-4 xl:min-h-0">
+    <section
+      className={[
+        "flex min-w-0 flex-1 flex-col",
+        compact ? "min-h-0 gap-2.5" : "min-h-[60vh] gap-4 xl:min-h-0",
+      ].join(" ")}
+    >
       {!empty && (
         <div className="flex justify-end px-1">
           <button
@@ -276,7 +286,12 @@ export function AssistantChat({
             onPick={(seed) => void send(seed)}
           />
         ) : (
-          <div className="flex w-full flex-col gap-5 px-4 py-6 sm:px-10 sm:py-8">
+          <div
+            className={[
+              "flex w-full flex-col gap-5",
+              compact ? "px-3 py-4" : "px-4 py-6 sm:px-10 sm:py-8",
+            ].join(" ")}
+          >
             {messages.map((m) => (
               <MessageBubble key={m.id} msg={m} />
             ))}

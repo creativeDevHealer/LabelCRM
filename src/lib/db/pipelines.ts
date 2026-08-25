@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { checkAbsoluteQuota, requireFeature } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
 import type {
@@ -205,6 +206,15 @@ export async function createPipeline(
 ): Promise<{ data?: Pipeline; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+
+  // §8.3 — "Projects are not available" on בסיסי. The board itself is gated,
+  // not just the items on it: a plan that cannot hold projects should not be
+  // able to mint the container either. `ensureDefaultPipeline` therefore
+  // returns null on that plan, which is exactly what the page's upgrade state
+  // needs to render instead of an empty board.
+  const locked = await requireFeature("projects");
+  if (locked) return { error: locked.message };
+
   const teamId = await getCurrentTeamId();
   const supabase = await createClient();
   const { data, error } = await supabase
@@ -305,6 +315,13 @@ export async function createPipelineItem(
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
   if (!input.pipelineId) return { error: "יש לבחור פייפליין" };
+
+  // §8.3 — "פרויקטים פעילים" is the metered thing (up to 100 on צמיחה). A zero
+  // quota comes back as a `feature` denial, so בסיסי gets the upgrade state
+  // rather than a "you ran out" message for something it never had.
+  const denied = await checkAbsoluteQuota("projects");
+  if (denied) return { error: denied.message };
+
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("pipeline_items")

@@ -58,6 +58,10 @@ export const ANALYTICS_EVENTS = [
   // Billing lifecycle
   "subscription_started",
   "subscription_cancelled",
+  // Dev Corrections §15 — a cancellation attempt that ended in the customer
+  // staying. Distinct from "never cancelled": the retention funnel is only
+  // measurable if the saves are counted, not just the losses.
+  "subscription_retained",
   "trial_ended",
 ] as const;
 

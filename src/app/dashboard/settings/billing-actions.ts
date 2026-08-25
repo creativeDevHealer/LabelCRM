@@ -49,6 +49,21 @@ import {
   type BillingInvoice,
   type BillingSubscription,
 } from "@/lib/db/billing";
+import {
+  activePaymentProvider,
+  isStripeConfigured,
+  type PaymentProvider,
+} from "@/lib/stripe/config";
+import {
+  currentActiveSeats,
+  seatBreakdown,
+  type Cadence as SeatCadence,
+  type SeatBreakdown,
+} from "@/lib/entitlements/seats";
+import {
+  entitlementsSnapshot,
+  type EntitlementsSnapshot,
+} from "@/lib/entitlements/snapshot";
 
 export type BillingOverview = {
   subscription: BillingSubscription | null;
@@ -58,19 +73,35 @@ export type BillingOverview = {
    *  copy: without it the upgrade dialog offers "30 days free" to someone the
    *  server will charge immediately. */
   canStartTrial: boolean;
+  /** Dev Corrections §1 — which provider takes a checkout started right now.
+   *  The billing tab and the paywall branch on this rather than on a build
+   *  flag, so the Tranzila → Stripe cutover is a server-side switch. */
+  provider: PaymentProvider;
+  /** Dev Corrections §12 — the plan/seat split behind `subscription.amount`,
+   *  so the price on screen can be explained rather than just stated. */
+  seats: SeatBreakdown;
 };
 
 export async function getBillingOverviewAction(): Promise<BillingOverview> {
-  const [subscription, invoices, canStartTrial] = await Promise.all([
-    getCurrentSubscription(),
-    listBillingInvoices(),
-    trialAvailable(),
-  ]);
+  const [subscription, invoices, canStartTrial, activeSeats] =
+    await Promise.all([
+      getCurrentSubscription(),
+      listBillingInvoices(),
+      trialAvailable(),
+      currentActiveSeats(),
+    ]);
+  const cadence: SeatCadence =
+    subscription?.cadence === "yearly" ? "yearly" : "monthly";
   return {
     subscription,
     invoices,
-    tranzilaConfigured: isTranzilaConfigured(),
+    // Stripe carries its own configured check; this flag stays specific to the
+    // legacy provider so the "not configured" warning it drives does not fire
+    // on a deploy that has moved to Stripe.
+    tranzilaConfigured: isTranzilaConfigured() || isStripeConfigured(),
     canStartTrial,
+    provider: activePaymentProvider(),
+    seats: seatBreakdown(subscription?.planId ?? "basic", cadence, activeSeats),
   };
 }
 
@@ -441,4 +472,19 @@ export async function resumeSubscriptionAction(): Promise<{
   if (error) return { error: error.message };
   revalidatePath("/dashboard/settings");
   return { ok: true };
+}
+
+/**
+ * Dev Corrections §8 — the workspace's quota picture, for display.
+ *
+ * §8 requires the system to know "what quota applies to each feature" and
+ * "current usage". The enforcement path already does; this exposes the same
+ * numbers to the billing tab so a customer can see how close they are before
+ * they hit a wall, rather than discovering the limit by being stopped at it.
+ *
+ * Read-only. Never the basis for an allow/deny decision — those re-derive the
+ * answer at the moment of the write.
+ */
+export async function getEntitlementsSnapshotAction(): Promise<EntitlementsSnapshot> {
+  return entitlementsSnapshot();
 }

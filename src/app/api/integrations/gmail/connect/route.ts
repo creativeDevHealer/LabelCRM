@@ -9,6 +9,14 @@ import { cookies } from "next/headers";
 import crypto from "node:crypto";
 import { buildGmailAuthUrl } from "@/lib/gmail/client";
 
+// Dev Corrections §32-§35 — the onboarding integration steps bounce through
+// the same OAuth routes, so the allowlist covers /onboarding as well as
+// /dashboard. Both are first-party app paths; the guard exists to stop an
+// open redirect to another ORIGIN, which a leading-slash path cannot express.
+function isAllowedReturnPath(path: string): boolean {
+  return path.startsWith("/dashboard") || path.startsWith("/onboarding");
+}
+
 export async function GET(req: Request) {
   const reqUrl = new URL(req.url);
   const origin =
@@ -20,7 +28,7 @@ export async function GET(req: Request) {
 
   const fromParam = reqUrl.searchParams.get("from");
   const returnPath =
-    fromParam && fromParam.startsWith("/dashboard")
+    fromParam && isAllowedReturnPath(fromParam)
       ? fromParam
       : "/dashboard/integrations";
 

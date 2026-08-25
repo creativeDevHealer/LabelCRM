@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { checkAbsoluteQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
 import {
@@ -147,6 +148,14 @@ export async function createContact(
 ): Promise<{ data?: Contact; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+
+  // §8.1 — "Prevent creating additional contacts" once the plan's ceiling is
+  // reached. Enforced here rather than in the action layer because contacts
+  // are created from six different places (form, drawer, lead webhook, Excel
+  // import, the assistant, the public API) and only the DAL sees all of them.
+  const denied = await checkAbsoluteQuota("contacts");
+  if (denied) return { error: denied.message };
+
   const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
@@ -201,6 +210,15 @@ export async function createContacts(
   if (inputs.length === 0) return { created: 0 };
   const userId = await getUserId();
   if (!userId) return { created: 0, error: "לא מחובר" };
+
+  // §8.1 — "Prevent importing additional contacts beyond the limit." Checked
+  // for the WHOLE batch: a 5,000-row sheet against a 1,000-contact plan is
+  // refused outright rather than silently truncated, because a half-imported
+  // spreadsheet is worse than a rejected one — the user cannot tell which
+  // rows made it without diffing by hand.
+  const denied = await checkAbsoluteQuota("contacts", inputs.length);
+  if (denied) return { created: 0, error: denied.message };
+
   const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();

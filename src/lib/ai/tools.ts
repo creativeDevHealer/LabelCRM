@@ -36,7 +36,11 @@ import {
   createCalendarEvent,
   deleteCalendarEvent,
 } from "@/lib/db/calendars";
-import { listContacts, createContact } from "@/lib/db/contacts";
+import {
+  listContacts,
+  createContact,
+  updateContact,
+} from "@/lib/db/contacts";
 import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
 import { createContactActivity } from "@/lib/db/contact-children";
 import {
@@ -462,6 +466,47 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      // Dev Corrections §43 — "Updating contact details" and "Changing
+      // statuses" are both on the QA list, and neither was reachable: the
+      // assistant could create a contact and note against it, but never
+      // correct one. Asked to fix a phone number it had no move except to
+      // create a duplicate.
+      name: "contacts_update",
+      description:
+        "Update an existing contact's details or status. MUTATING. Resolve the contact with contacts_search or contacts_list first — never guess an id. Only the fields you pass are changed; omit everything you are not deliberately setting.",
+      parameters: {
+        type: "object",
+        properties: {
+          contactId: { type: "string" },
+          fullName: { type: "string" },
+          email: { type: "string" },
+          phone: { type: "string" },
+          company: { type: "string" },
+          type: {
+            type: "string",
+            enum: ["ליד", "לקוח", "ספק", "קולגה", "צוות"],
+          },
+          status: {
+            type: "string",
+            enum: [
+              "חדש",
+              "בטיפול",
+              "אבוד",
+              "פעיל",
+              "ללא הצלחה",
+              "חוסר רלוונטיות",
+            ],
+            description: "Contact status.",
+          },
+          ...USER_CONFIRMED_PROP,
+        },
+        required: ["contactId"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "contacts_create_note",
       description:
         "Add an activity note to a contact's history. Use this to autonomously document something that happened ('logged call', 'sent quote', etc). MUTATING.",
@@ -652,6 +697,8 @@ export async function executeToolCall(
         return await exec_contacts_list(cleanArgs);
       case "contacts_create":
         return await exec_contacts_create(cleanArgs);
+      case "contacts_update":
+        return await exec_contacts_update(cleanArgs);
       case "contacts_create_note":
         return await exec_contacts_create_note(cleanArgs);
       case "documents_list":
@@ -1456,6 +1503,70 @@ async function exec_contacts_create(
       phone: res.data.phone,
     },
     summary: `נוצר איש קשר: ${res.data.fullName}`,
+    mutated: true,
+  };
+}
+
+/**
+ * Dev Corrections §43 — update an existing contact.
+ *
+ * Only keys actually present in `args` are forwarded, so a model that sends
+ * `{contactId, phone}` changes the phone and nothing else. Passing every field
+ * with an empty-string default (as `exec_contacts_create` does, where empty
+ * genuinely means "not supplied for a new row") would silently blank the
+ * company and email of every contact it touched.
+ */
+async function exec_contacts_update(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const contactId = String(args.contactId ?? "").trim();
+  if (!contactId) {
+    return {
+      result: { error: "contactId required" },
+      summary: "עדכון איש קשר: חסר מזהה",
+      mutated: false,
+    };
+  }
+
+  const patch: Record<string, unknown> = {};
+  for (const key of [
+    "fullName",
+    "email",
+    "phone",
+    "company",
+    "type",
+    "status",
+  ] as const) {
+    const value = args[key];
+    if (typeof value === "string" && value.trim()) patch[key] = value.trim();
+  }
+
+  if (Object.keys(patch).length === 0) {
+    return {
+      result: { error: "no fields to update" },
+      summary: "עדכון איש קשר: לא צוינו שדות לעדכון",
+      mutated: false,
+    };
+  }
+
+  const res = await updateContact(contactId, patch as never);
+  if (res.error || !res.data) {
+    return {
+      result: { error: res.error ?? "update failed" },
+      summary: `עדכון איש קשר נכשל: ${res.error ?? ""}`,
+      mutated: false,
+    };
+  }
+  return {
+    result: {
+      id: res.data.id,
+      fullName: res.data.fullName,
+      email: res.data.email,
+      phone: res.data.phone,
+      company: res.data.company,
+      status: res.data.status,
+    },
+    summary: `עודכן איש קשר: ${res.data.fullName}`,
     mutated: true,
   };
 }

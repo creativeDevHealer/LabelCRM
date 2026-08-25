@@ -13,7 +13,11 @@
 import { BILLING_PLANS, type BillingPlanId } from "@/lib/db/settings-types";
 
 /** Only paid plans are purchasable. */
-export type PaidPlanId = Extract<BillingPlanId, "growth" | "advanced">;
+// Every tier is paid since Dev Corrections §2.1 retired the ₪0 plan, so
+// this is now the whole catalogue rather than a subset of it. Kept as a
+// distinct name because "the plans you can check out with" is still a
+// different idea from "the plans that exist".
+export type PaidPlanId = BillingPlanId;
 export type Cadence = "monthly" | "yearly";
 // "update_card" captures a fresh card token (amount 0, like trial) but does
 // NOT change access/plan — it just replaces the saved payment method.
@@ -25,7 +29,7 @@ export function isCaptureOnlyMode(mode: CheckoutMode): boolean {
 }
 
 export function isPaidPlan(value: unknown): value is PaidPlanId {
-  return value === "growth" || value === "advanced";
+  return value === "basic" || value === "growth" || value === "advanced";
 }
 
 export function isCadence(value: unknown): value is Cadence {

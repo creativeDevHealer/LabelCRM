@@ -9,10 +9,15 @@ import { ProfileSecurityTab } from "@/components/dashboard/profile/ProfileSecuri
 import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
 import { AVATAR_ACCEPT, avatarFileError } from "@/lib/avatar-image";
 import { occupationLabel } from "@/lib/occupations";
+import { ProfileHelpTab } from "@/components/dashboard/profile/ProfileHelpTab";
 
 const TABS = [
   { id: "personal", label: "פרטים אישיים" },
   { id: "notifications", label: "התראות" },
+  // Dev Corrections §19 — "We should allow tutorials to be enabled again later
+  // through the Help area." This tab is that area; without it the in-tour
+  // opt-out is a one-way door.
+  { id: "help", label: "עזרה והדרכות" },
   { id: "security", label: "אבטחה והרשאות" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
@@ -100,6 +105,7 @@ export function ProfileView({
           {activeTab === "notifications" && (
             <ProfileNotificationsTab initial={initialNotifications} />
           )}
+          {activeTab === "help" && <ProfileHelpTab />}
           {activeTab === "security" && (
             <ProfileSecurityTab hasPassword={hasPassword} />
           )}
@@ -265,6 +271,14 @@ function TabIcon({ tab, active }: { tab: TabId; active: boolean }) {
         <svg {...props}>
           <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+        </svg>
+      );
+    case "help":
+      return (
+        <svg {...props}>
+          <circle cx="12" cy="12" r="10" />
+          <path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3" />
+          <path d="M12 17h.01" />
         </svg>
       );
     case "security":

@@ -30,7 +30,7 @@ export default function ProcessingPage() {
     const pending = takePendingOnboarding<OnboardingPayload>();
     if (!pending) {
       // Direct hit / refresh after completion — nothing to do, move on.
-      router.replace("/onboarding/plan");
+      router.replace("/onboarding/integrations");
       return;
     }
 
@@ -64,7 +64,7 @@ export default function ProcessingPage() {
 
       const elapsed = Date.now() - startedAt;
       const wait = Math.max(0, MIN_VISIBLE_MS - elapsed);
-      window.setTimeout(() => router.replace("/onboarding/plan"), wait);
+      window.setTimeout(() => router.replace("/onboarding/integrations"), wait);
     };
 
     void run();

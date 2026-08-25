@@ -1,0 +1,151 @@
+# Stripe setup — Dev Corrections §1
+
+Stripe replaces Tranzila as the payment provider. The code is merged and inert:
+until `STRIPE_SECRET_KEY` is set, `activePaymentProvider()` keeps returning the
+existing provider and nothing about the app changes. That is deliberate — §1
+notes the account is still being established, and the alternative was leaving
+the branch unmerged for weeks.
+
+> A local `.env.stripe.example` holds the same variable list in copy-paste form.
+> It is untracked, because this repo ignores all `.env*` files — including
+> `.env.example`. This document is the tracked copy.
+
+## What Ron needs to provide
+
+1. Access to the Stripe account (US company, Delaware EIN).
+2. Nothing else. The integration can run without a pre-built price book.
+
+## Cutover, in order
+
+### 1. Keys
+
+```
+STRIPE_SECRET_KEY=sk_live_...
+STRIPE_WEBHOOK_SECRET=whsec_...
+```
+
+The moment `STRIPE_SECRET_KEY` is present, **new** checkouts go to Stripe.
+Existing Tranzila/PayPlus subscriptions keep renewing on their own cron until
+they lapse or the customer re-subscribes; nothing is migrated behind anyone's
+back, and no saved card moves between providers.
+
+### 2. Webhook endpoint
+
+Add in the Stripe dashboard:
+
+- **URL** `https://<your-domain>/api/billing/stripe/webhook`
+- **Events**
+  - `checkout.session.completed`
+  - `customer.subscription.created`
+  - `customer.subscription.updated`
+  - `customer.subscription.deleted`
+  - `invoice.paid`
+  - `invoice.payment_failed`
+
+Copy the signing secret into `STRIPE_WEBHOOK_SECRET`. **Without it the endpoint
+refuses every request** (503/400, never 200). The events it processes grant and
+revoke paid access, so an unverified one is an access-control hole, not a
+configuration inconvenience.
+
+Locally: `stripe listen --forward-to localhost:3000/api/billing/stripe/webhook`.
+
+### 3. Migrations
+
+```
+supabase/migrations/20260825120000_plan_entitlements_and_seats.sql
+supabase/migrations/20260825130000_stripe_billing.sql
+```
+
+Both need pushing before the first Stripe checkout — the second adds the
+`stripe_customer_id` / `stripe_subscription_id` columns the webhook writes to.
+
+### 4. Prices (optional)
+
+Without any `STRIPE_PRICE_*` variables the integration builds equivalent prices
+inline from `BILLING_PLANS` on each checkout. That works, but every checkout
+mints an anonymous price, which groups poorly in Stripe's revenue reporting.
+
+To use real Price objects, create them as **recurring, ILS**:
+
+| Plan | Monthly | Env |
+|------|---------|-----|
+| בסיסי | ₪79 | `STRIPE_PRICE_BASIC_MONTHLY` |
+| צמיחה | ₪129 | `STRIPE_PRICE_GROWTH_MONTHLY` |
+| מתקדם | ₪199 | `STRIPE_PRICE_ADVANCED_MONTHLY` |
+| משתמש פעיל נוסף | ₪29 | `STRIPE_PRICE_SEAT_MONTHLY` |
+
+Yearly equivalents use the `_YEARLY` suffix. The yearly figure is
+`monthly × 12 × 0.6` (the existing 40% annual discount), seats included — see
+the note in `lib/entitlements/seats.ts` on why seats are discounted too.
+
+### 5. Billing portal
+
+Configure the portal in the Stripe dashboard with **payment methods and invoice
+history enabled, and cancellation DISABLED**. §13 requires our own survey and
+retention offer before a cancellation, so the cancel button stays in Label. If
+the portal is left with cancellation on, customers can bypass the §13/§15 flow
+entirely and the retention funnel goes dark.
+
+### 6. Rollback
+
+```
+PAYMENT_PROVIDER=tranzila
+```
+
+Forces the provider regardless of which keys are present. Also useful for a
+staged cutover: Stripe on staging, Tranzila still on production.
+
+## How the subscription is shaped (§1.6, §12)
+
+§1.6 requires the Stripe subscription to reflect the plan, the number of active
+seats, and changes to that number. It is modelled as a **two-item
+subscription**:
+
+```
+item[0]  plan price   quantity 1
+item[1]  seat price   quantity = extra active users (active − 1)
+```
+
+The seat item is omitted entirely for a workspace of one, so a solo customer's
+invoice carries no `0 × ₪29` line.
+
+Seat changes are a quantity update with `proration_behavior:
+"create_prorations"`, which is §12's "Stripe quantity/proration should
+preferably be used for billing changes during the month" — a user added on the
+28th is charged for three days, not a month. `syncSeatsAction` fires after every
+roster mutation and returns early when the count has not moved.
+
+Plan and cadence travel in the subscription's **metadata**, not in the price
+ids: the inline-price mode mints an anonymous price per checkout, so the id
+carries no plan information. `readSubscription` reads metadata for exactly this
+reason.
+
+## Things worth knowing
+
+- **`past_due` and `unpaid` keep access.** Stripe is still retrying the card;
+  cutting someone off on the first failed charge would undo the dunning grace
+  the legacy flow gives them. Access ends at `canceled`.
+- **The success redirect reconciles optimistically.** The webhook is the
+  authority and writes the same state — `persistSubscription` writes current
+  truth rather than a delta, so doing it twice is safe. Without the optimistic
+  path the customer lands back on the paywall they just paid to clear.
+- **The webhook always re-fetches the subscription** rather than trusting the
+  event's embedded copy. Stripe redelivers out of order under retry, and a
+  delayed `subscription.updated` would otherwise resurrect a cancelled one.
+- **A subscription with no `team_id` metadata is logged and skipped**, never
+  guessed at. Writing it to the wrong team would hand paid access to someone
+  who did not pay.
+
+## Verifying end to end
+
+1. `ENTITLEMENTS_ENFORCE=true BILLING_ENFORCE=true` on a test deploy.
+2. Sign up → onboarding → the plan step should redirect to Stripe Checkout in
+   Hebrew.
+3. Pay with `4242 4242 4242 4242`. You should land on `/dashboard` with the
+   celebration dialog, not the paywall.
+4. Settings → billing: plan name, price, next charge date, and the seat note.
+5. Add a second active user in ניהול משתמשים. Stripe should show a prorated
+   seat line and the billing tab should show `₪129 + 1 × ₪29`.
+6. Cancel: the §13 survey must appear, then the §15 free-month offer, and only
+   then `cancel_at_period_end` on the Stripe subscription.
+7. Cancel again on the same account — the offer must NOT reappear (§16).

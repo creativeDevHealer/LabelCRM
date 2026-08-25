@@ -1669,6 +1669,9 @@ export function ContactsView({
           <button
             type="button"
             onClick={() => setNewContactOpen(true)}
+            /* Dev Corrections §22 — spotlight target for the contacts
+               walkthrough ("בואו נוסיף את איש הקשר הראשון שלכם"). */
+            data-tour="contacts-new-row"
             className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
           >
             <span>שורה חדשה</span>

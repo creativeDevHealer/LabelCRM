@@ -36,6 +36,11 @@ import { issueTaxInvoiceForSession } from "@/lib/billing/tax-invoice";
 import { trackEvent } from "@/lib/analytics/events";
 import { claimTrialGrant, personalTeamId } from "@/lib/billing/team-scope";
 import {
+  seatAmount,
+  teamActiveSeats,
+  type Cadence as SeatCadence,
+} from "@/lib/entitlements/seats";
+import {
   notifySubscriptionPaid,
   notifyTrialStarted,
 } from "@/lib/marketing/subscribe-webhook";
@@ -170,7 +175,15 @@ export async function applyTranzilaCheckoutResult(
     return { outcome: "complete" };
   }
 
-  const chargeAmount = resolveChargeAmount(plan, cadence);
+  // §12 — the seat count is fixed at checkout from the roster as it stands
+  // right now, and stored on the subscription. Later roster changes move it
+  // via syncSeatQuantity(), which is also what decides a proration is due.
+  const activeSeats = await teamActiveSeats(admin, teamId);
+  const chargeAmount =
+    Math.round(
+      (resolveChargeAmount(plan, cadence) +
+        seatAmount(activeSeats, cadence as SeatCadence)) * 100,
+    ) / 100;
   const renewalTokenMissing = !token || !expdate;
 
   const baseRow = {
@@ -178,6 +191,7 @@ export async function applyTranzilaCheckoutResult(
     purchased_by_user_id: userId,
     plan_id: plan,
     cadence,
+    seats: activeSeats,
     product_identifier: resolveProductIdentifier(plan, cadence),
     store: "tranzila",
     currency: "ILS",

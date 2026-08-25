@@ -1,10 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { BILLING_PLANS, type BillingPlan } from "@/lib/db/settings-types";
+import {
+  BILLING_PLANS,
+  FAIR_USE_FOOTNOTE,
+  SEAT_PRICING_NOTE,
+  type BillingPlan,
+} from "@/lib/db/settings-types";
 
 export type Cadence = "monthly" | "yearly";
-export type PaidPlanId = "growth" | "advanced";
+export type PaidPlanId = "basic" | "growth" | "advanced";
 
 /**
  * The three-plan pricing block: heading, monthly/yearly toggle, and the
@@ -15,8 +20,8 @@ export type PaidPlanId = "growth" | "advanced";
  * on. It renders the plans and reports the choice; the caller owns the
  * surrounding chrome (dialog vs. page) and the checkout it kicks off.
  *
- * RTL note: `BILLING_PLANS` is ordered free → growth → advanced, which in an
- * RTL grid places התחלה on the right, the highlighted צמיחה in the middle and
+ * RTL note: `BILLING_PLANS` is ordered basic → growth → advanced, which in an
+ * RTL grid places בסיסי on the right, the highlighted צמיחה in the middle and
  * מתקדם on the left. That ordering is the design, so don't sort it here.
  */
 export function PlanPicker({
@@ -30,8 +35,8 @@ export function PlanPicker({
 }: {
   title: string;
   subtitle: string;
-  /** Marked "your current plan" and disabled. `null` resolves to the free
-   *  plan, which is what someone with no live subscription effectively has. */
+  /** Marked "your current plan" and disabled. `null` means no live
+   *  subscription, in which case no card is marked as current. */
   currentPlanId: string | null;
   /** Paid-plan CTA copy. "trial" promises the 30 free days; "select" is for
    *  anyone who has already used their one trial. */
@@ -83,17 +88,19 @@ export function PlanPicker({
             key={p.id}
             plan={p}
             cadence={cadence}
-            isCurrent={p.id === (currentPlanId ?? "free")}
+            isCurrent={p.id === currentPlanId}
             paidCta={paidCta}
             busy={busy}
-            onSelect={() => {
-              if (p.id === "growth" || p.id === "advanced") {
-                onSelect(p.id, cadence);
-              }
-            }}
+            onSelect={() => onSelect(p.id, cadence)}
           />
         ))}
       </div>
+
+      {/* §6 Fair Use. Required wherever an unlimited bullet is shown — the
+          asterisk on the card is only meaningful if this is on screen. */}
+      <p className="max-w-[720px] text-center text-[12px] leading-relaxed text-[var(--color-fg-subtle)]">
+        {FAIR_USE_FOOTNOTE}
+      </p>
     </div>
   );
 }
@@ -115,8 +122,13 @@ function PlanCard({
 }) {
   const monthly =
     cadence === "monthly" ? plan.priceMonthly : plan.priceYearly / 12;
-  const isFree = plan.id === "free";
   const highlight = !!plan.highlight;
+
+  // Whole shekels for the spec's headline prices (₪79 / ₪129 / ₪199); the
+  // yearly cadence divides by 12 and does need the agorot.
+  const priceText = Number.isInteger(monthly)
+    ? String(monthly)
+    : monthly.toFixed(2);
 
   const header = (
     <div className="text-center">
@@ -125,7 +137,7 @@ function PlanCard({
       </h3>
       <div className="mt-4 flex items-baseline justify-center gap-1.5">
         <span className="text-[42px] font-bold leading-none tracking-tight text-[var(--color-fg)]">
-          {isFree ? "0" : monthly.toFixed(2)}
+          {priceText}
         </span>
         <span className="text-[20px] font-semibold text-[var(--color-fg)]">
           ₪
@@ -138,11 +150,15 @@ function PlanCard({
           at a glance, but yearly is billed as ONE payment of 12×. Saying so
           is not optional — without it the card reads as "₪29.94 a month" for
           a customer whose card is about to be charged ₪359.28. */}
-      {!isFree && cadence === "yearly" && (
+      {cadence === "yearly" && (
         <div className="mt-1.5 text-[12px] font-medium text-[var(--color-fg-muted)]">
           <bdi>{plan.priceYearly.toFixed(2)} ₪</bdi> בחיוב שנתי
         </div>
       )}
+      {/* §11 — seat pricing, "visually secondary to the main price". */}
+      <div className="mt-2 text-[12px] font-medium text-[var(--color-fg-subtle)]">
+        {SEAT_PRICING_NOTE}
+      </div>
       <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
         {plan.description}
       </p>
@@ -188,10 +204,10 @@ function PlanCard({
       <button
         type="button"
         onClick={onSelect}
-        disabled={isFree || isCurrent || busy}
+        disabled={isCurrent || busy}
         className={[
           "mt-auto inline-flex h-12 items-center justify-center rounded-full text-[14px] font-semibold transition-colors disabled:cursor-not-allowed",
-          isCurrent || isFree
+          isCurrent
             ? "bg-[var(--color-primary)]/10 text-[var(--color-fg)] disabled:opacity-100"
             : highlight
               ? "bg-[var(--color-primary)] text-white hover:opacity-90 disabled:opacity-60"
@@ -200,11 +216,9 @@ function PlanCard({
       >
         {isCurrent
           ? "התוכנית הנוכחית שלך"
-          : isFree
-            ? "המסלול הבסיסי"
-            : paidCta === "trial"
-              ? "נסו 30 ימים בחינם"
-              : "בחר מסלול זה"}
+          : paidCta === "trial"
+            ? "נסו 30 ימים בחינם"
+            : "בחר מסלול זה"}
       </button>
     </div>
   );

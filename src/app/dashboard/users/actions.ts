@@ -27,8 +27,31 @@ import {
   sendInvitationEmail,
 } from "@/lib/teams/send-invitation-email";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+import { syncSeatsAction } from "@/app/dashboard/settings/stripe-billing-actions";
 
 const touch = () => revalidatePath("/dashboard/users");
+
+/**
+ * Dev Corrections §12 — keep the billed seat count in step with the roster.
+ *
+ * Fired after every roster mutation rather than only the obviously
+ * seat-affecting ones: `syncSeatsAction` re-reads the roster and returns early
+ * when nothing moved, so the callers do not have to reason about which edits
+ * change the active-user count (activating, suspending, deleting and accepting
+ * an invitation all can).
+ *
+ * Deliberately not awaited for its result and never surfaced as an error. A
+ * Stripe hiccup must not make "rename a team member" fail; the count is
+ * reconciled again on the next roster edit, and the renewal charge reads the
+ * stored value either way.
+ */
+async function reconcileSeats(): Promise<void> {
+  try {
+    await syncSeatsAction();
+  } catch {
+    // Best-effort.
+  }
+}
 
 /**
  * Returns only ACTIVE team members (spec 4.4 — "Must be selected from
@@ -151,6 +174,7 @@ export async function createMemberAction(
     return res;
   }
   touch();
+  await reconcileSeats();
 
   // Fire the invitation only when we have an email — directory rows
   // without an email are a legitimate use case (reference contacts
@@ -204,6 +228,8 @@ export async function updateMemberAction(
   const res = await updateTeamMember(id, patch);
   if (res.error) return res;
   touch();
+  // A status change (active <-> suspended/on_hold) is the common seat mover.
+  await reconcileSeats();
 
   // Mirror to profile only when (a) the updated row belongs to the
   // signed-in user and (b) at least one mirror-eligible field
@@ -250,7 +276,10 @@ export async function deleteMembersAction(
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await deleteTeamMembers(ids);
-  if (!res.error) touch();
+  if (!res.error) {
+    touch();
+    await reconcileSeats();
+  }
   return res;
 }
 

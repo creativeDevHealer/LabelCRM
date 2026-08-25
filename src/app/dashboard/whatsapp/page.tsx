@@ -1,4 +1,6 @@
 import { WhatsAppView } from "@/components/dashboard/WhatsAppView";
+import { hasFeature } from "@/lib/entitlements/server";
+import { FeatureUpgradeState } from "@/components/dashboard/FeatureUpgradeState";
 
 /**
  * Spec 8 / 10.1 — WhatsApp module.
@@ -18,6 +20,23 @@ import { WhatsAppView } from "@/components/dashboard/WhatsAppView";
  * The view self-gates: with no connected session it shows the QR connect panel
  * rather than an empty inbox, so the route is safe to reach at any time.
  */
-export default function WhatsAppPage() {
+export default async function WhatsAppPage() {
+  // §7 usage table — וואטסאפ is "לא כלול" on בסיסי and "כלול" on צמיחה and
+  // מתקדם. The view's own QR panel gates on the SESSION, which is a different
+  // question from whether the plan includes the feature at all.
+  if (!(await hasFeature("whatsapp"))) {
+    return (
+      <FeatureUpgradeState
+        featureName="צ'אט וואטסאפ"
+        description="ניהול שיחות וואטסאפ מתוך Label זמין בחבילת צמיחה ומעלה."
+        requiredPlanId="growth"
+        highlights={[
+          "שיחות עם לקוחות ישירות מתוך המערכת",
+          "מספר אחד משותף לכל חברי הצוות",
+          "תפוצות בוואטסאפ לקבוצות אנשי קשר",
+        ]}
+      />
+    );
+  }
   return <WhatsAppView />;
 }

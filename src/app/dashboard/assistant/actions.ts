@@ -21,6 +21,7 @@ import {
 } from "@/lib/db/assistant-chat";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+import { consumeMonthlyQuota } from "@/lib/entitlements/server";
 import { recordAiUsage } from "@/lib/analytics/ai-usage";
 
 export type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
@@ -45,6 +46,16 @@ export async function assistantChatAction(
 ): Promise<AssistantChatResult> {
   const gate = await billingGateError();
   if (gate) return { newTurns: [], error: gate };
+
+  // §8.6 — AI is metered separately from everything else because it is the
+  // one feature that spends tokens per use. Charged per TURN, before the
+  // model is called: a turn can fan out into six tool-calling iterations, so
+  // billing the response would let one quota unit buy an unbounded amount of
+  // work. Even מתקדם passes through here — its "ללא הגבלה*" resolves to the
+  // §6 fair-use ceiling rather than to no limit at all.
+  const denied = await consumeMonthlyQuota("ai_monthly");
+  if (denied) return { newTurns: [], error: denied.message };
+
   // §19 AI usage. Recorded on the request rather than the response so an
   // upstream OpenAI failure still counts as the customer having reached for
   // the feature — that is the signal §19 asks for.
@@ -218,6 +229,13 @@ export async function transcribeAudioAction(
   if (file.size > MAX_AUDIO_BYTES) {
     return { ok: false, error: "קובץ השמע גדול מדי (מקסימום 25MB)." };
   }
+
+  // §8.6 — dictation is the assistant reached by voice, and Whisper bills us
+  // per minute of audio. Charged after the size checks so a rejected file
+  // never costs the user a unit of their allowance.
+  const denied = await consumeMonthlyQuota("ai_monthly");
+  if (denied) return { ok: false, error: denied.message };
+
   void recordAiUsage("assistant_transcribe");
   try {
     const openai = getOpenAI();

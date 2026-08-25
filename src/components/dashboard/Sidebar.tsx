@@ -61,8 +61,24 @@ const SECONDARY_GROUP: NavItem[] = [
   { label: "תפוצות", href: "/dashboard/broadcast", icon: "/assets/send.svg" },
   // Spec 8 / 10.1 — WhatsApp inbox. Live now that WAHA is the backend; the
   // view self-gates to a QR connect panel when no session is linked.
-  { label: "ווטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },
+  { label: "וואטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },
 ];
+
+/**
+ * Dev Corrections §20–§24 — anchors for the initial walkthrough.
+ *
+ * Keyed by href rather than added as a `NavItem` field so the drag-to-reorder
+ * and hide machinery, which serialises NavItems into user preferences, is
+ * untouched. A hidden or permission-filtered row simply has no anchor in the
+ * DOM, and `Spotlight` falls back to a centred card for that step.
+ */
+const TOUR_ANCHORS: Record<string, string> = {
+  "/dashboard/assistant": "nav-assistant",
+  "/dashboard": "nav-dashboard",
+  "/dashboard/contacts": "nav-contacts",
+  "/dashboard/tasks": "nav-tasks",
+  "/dashboard/integrations": "nav-integrations",
+};
 
 // Nav hrefs backed by a permission module — links to modules the member's
 // role sets to 'none' are hidden entirely. Other links stay untouched.
@@ -553,6 +569,7 @@ const NavRowVisual = React.forwardRef<HTMLAnchorElement, NavRowVisualProps>(
             active indicator bar gets trimmed to the rounded corners. The
             tooltip lives outside this wrapper so it can extend past the row. */}
         <div
+          data-tour={TOUR_ANCHORS[item.href]}
           className={[
             "relative flex h-11 items-center gap-3 overflow-hidden rounded-[20px] text-[14px] transition-colors",
             collapsed ? "justify-center px-0" : "justify-start px-3",

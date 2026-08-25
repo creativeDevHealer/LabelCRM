@@ -200,7 +200,7 @@ Linked Devices. Status flips to **מחובר**.
 `WAHA_BASE_URL` and the firewall.
 
 **e. Inbound message** — send a WhatsApp from another phone to the connected
-number. It should appear in Dashboard → ווטסאפ within ~5s.
+number. It should appear in Dashboard → וואטסאפ within ~5s.
 
 *If it doesn't:* the webhook isn't landing. Check
 `docker compose logs waha` for delivery errors, and confirm

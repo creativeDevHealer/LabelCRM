@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { raiseLimitDialog } from "@/lib/entitlements/limit-signal";
 
 /**
  * Project-wide ephemeral toast.
@@ -152,6 +153,16 @@ export function useToast() {
 
   const showToast = React.useCallback(
     (opts: ShowToastOpts) => {
+      const message = typeof opts === "string" ? opts : opts.message;
+
+      // Dev Corrections §9 — a plan-limit error is not a toast, it is a
+      // dialog with an upgrade CTA. Intercepted here rather than at each call
+      // site because every view's error path already funnels through this
+      // hook (`setErrorToast` wraps it), which makes this the one place that
+      // sees all of them. Anything that is not a limit error falls straight
+      // through unchanged.
+      if (raiseLimitDialog(message)) return;
+
       clearTimer();
       const parsed: {
         message: string;

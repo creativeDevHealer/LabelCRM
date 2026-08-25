@@ -103,11 +103,21 @@ export const ACTIVITY_STATUS_LABEL: Record<ActivityLogStatus, string> = {
   unknown: "לא ידוע",
 };
 
+
 /* ===========================================================================
- * Billing (UI-only — populated from real provider once integrated)
+ * Billing — plan catalogue (Dev Corrections §2–§6, §11)
+ *
+ * Names, prices and the feature bullets shown on the three pricing cards.
+ * The ENFORCED side of a plan (quotas, feature switches, fair-use ceilings)
+ * lives in `lib/entitlements/plans.ts`; the ids here are the join between the
+ * two, so a card and its enforcement always describe the same tier.
+ *
+ * §2.1 — the displayed names are בסיסי / צמיחה / מתקדם. "Basic / Growth /
+ * Advanced" are development context only and must never reach the front-end,
+ * which is why they survive as ids and nowhere else.
  * ========================================================================= */
 
-export type BillingPlanId = "free" | "growth" | "advanced";
+export type BillingPlanId = "basic" | "growth" | "advanced";
 
 export type BillingPlan = {
   id: BillingPlanId;
@@ -119,49 +129,83 @@ export type BillingPlan = {
   features: { label: string; included: boolean }[];
 };
 
+/**
+ * §6 — every "ללא הגבלה" bullet carries an asterisk, and the pricing area
+ * footnotes it. Kept next to the plans so a new unlimited bullet can't be
+ * added without the footnote that legally qualifies it.
+ */
+export const UNLIMITED_LABEL = "ללא הגבלה*";
+
+export const FAIR_USE_FOOTNOTE =
+  "*השימוש כפוף למדיניות שימוש הוגן ולמגבלות שימוש חריגות, לרבות שימושי AI וטוקנים.";
+
+/** §11 — grey secondary line under each card's price. */
+export const SEAT_PRICING_NOTE = "+ ₪29 לחודש לכל משתמש פעיל נוסף";
+
+/**
+ * The eight capabilities every paid plan includes (§3 / §4 shared block).
+ * Extracted so בסיסי and צמיחה cannot drift apart on the shared rows.
+ */
+const CORE_FEATURES: { label: string; included: boolean }[] = [
+  { label: "עוזר אישי מבוסס AI", included: true },
+  { label: "דשבורד נתונים", included: true },
+  { label: "אנשי קשר ולידים", included: true },
+  { label: "ניהול משימות", included: true },
+  { label: "מסמכים וחתימה דיגיטלית", included: true },
+  { label: "יומן פגישות", included: true },
+  { label: "אינטגרציות", included: true },
+  { label: "ניהול משתמשים וצוות", included: true },
+];
+
 export const BILLING_PLANS: BillingPlan[] = [
   {
-    id: "free",
-    name: "התחלה",
-    priceMonthly: 0,
-    priceYearly: 0,
-    description: "המסלול הבסיסי להתנסות במערכת.",
+    // §3 — חבילת בסיסי. Replaces the old ₪0 "התחלה" tier: there is no free
+    // plan any more, so the entry point into Label is a paid subscription.
+    id: "basic",
+    name: "בסיסי",
+    priceMonthly: 79,
+    priceYearly: 79 * 12 * 0.6,
+    description: "כל מה שצריך כדי לנהל את הלקוחות והמשימות במקום אחד.",
     features: [
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "משהו שלא נמצא בחבילה הזאת", included: false },
-      { label: "משהו שלא נמצא בחבילה הזאת", included: false },
-      { label: "משהו שלא נמצא בחבילה הזאת", included: false },
+      ...CORE_FEATURES,
+      { label: "פרויקטים", included: false },
+      { label: "תפוצות באימייל ובוואטסאפ", included: false },
+      { label: "צ'אט וואטסאפ בתוך המערכת", included: false },
     ],
   },
   {
+    // §4 — חבילת צמיחה.
     id: "growth",
     name: "צמיחה",
-    priceMonthly: 49.9,
-    priceYearly: 49.9 * 12 * 0.6,
+    priceMonthly: 129,
+    priceYearly: 129 * 12 * 0.6,
     highlight: true,
     description: "מיועד לעסקים שרוצים לגדול מהר וחכם יותר.",
     features: [
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "משהו שלא נמצא בחבילה הזאת", included: false },
+      ...CORE_FEATURES,
+      { label: "ניהול פרויקטים", included: true },
+      { label: "תפוצות באימייל ובוואטסאפ", included: true },
+      { label: "צ'אט וואטסאפ בתוך המערכת", included: true },
+      { label: "מגבלות שימוש מורחבות", included: true },
     ],
   },
   {
+    // §5 — חבילת מתקדם. "This plan includes all features available in צמיחה,
+    // with the primary usage limits displayed as ללא הגבלה*", so the card
+    // leads with the limits rather than repeating the same feature list.
     id: "advanced",
     name: "מתקדם",
-    priceMonthly: 89.9,
-    priceYearly: 89.9 * 12 * 0.6,
-    description: "ולעסקים וחברות גדולות",
+    priceMonthly: 199,
+    priceYearly: 199 * 12 * 0.6,
+    description: "כל היכולות של צמיחה, ללא תקרות שימוש.",
     features: [
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
-      { label: "איזשהו משהו לבחבילה הזאת", included: true },
+      { label: `אנשי קשר – ${UNLIMITED_LABEL}`, included: true },
+      { label: `משימות – ${UNLIMITED_LABEL}`, included: true },
+      { label: `פרויקטים – ${UNLIMITED_LABEL}`, included: true },
+      { label: `מסמכים – ${UNLIMITED_LABEL}`, included: true },
+      { label: `תפוצות – ${UNLIMITED_LABEL}`, included: true },
+      { label: `שימוש בעוזר AI – ${UNLIMITED_LABEL}`, included: true },
+      { label: "צ'אט וואטסאפ בתוך המערכת", included: true },
     ],
   },
 ];

@@ -39,6 +39,11 @@ import {
   notifySubscriptionStopped,
 } from "@/lib/marketing/subscribe-webhook";
 
+import {
+  seatAmount,
+  type Cadence as SeatCadence,
+} from "@/lib/entitlements/seats";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
@@ -65,6 +70,9 @@ type SubRow = {
   payplus_customer_uid: string | null;
   charge_retry_count: number | null;
   sync_payload: Record<string, unknown> | null;
+  /** Dev Corrections §12 — active users billed for. Null on rows written
+   *  before seat billing shipped; treated as the one included seat. */
+  seats: number | null;
 };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -73,7 +81,7 @@ type Admin = any;
 // `user_id` is aliased from purchased_by_user_id so the person-scoped call
 // sites below read naturally; `team_id` is what every write filters on.
 const SELECT =
-  "team_id, user_id:purchased_by_user_id, plan_id, cadence, payplus_token, payplus_customer_uid, charge_retry_count, sync_payload";
+  "team_id, user_id:purchased_by_user_id, plan_id, cadence, payplus_token, payplus_customer_uid, charge_retry_count, sync_payload, seats";
 
 /** Best-effort dunning email to the customer whose renewal was declined. */
 async function sendDunningEmail(
@@ -124,7 +132,17 @@ async function chargeRow(
   const cadence = (row.cadence as Cadence) ?? "monthly";
   const token = (row.payplus_token ?? "").trim();
   const customerUid = (row.payplus_customer_uid ?? "").trim();
-  const amount = resolveChargeAmount(plan, cadence);
+  // §12 — the renewal charges the plan PLUS the extra active users. Reading
+  // `seats` off the row rather than recounting the roster here is deliberate:
+  // this is the figure the customer was last told about, and a mid-period
+  // roster change should reach them as a proration, not as a silently larger
+  // charge on renewal day.
+  const seats = Math.max(1, row.seats ?? 1);
+  const amount =
+    Math.round(
+      (resolveChargeAmount(plan, cadence) +
+        seatAmount(seats, cadence as SeatCadence)) * 100,
+    ) / 100;
   const syncPayload = (row.sync_payload ?? {}) as Record<string, unknown>;
 
   // PayPlus rejects use_token without customer_uid, so both are required for a

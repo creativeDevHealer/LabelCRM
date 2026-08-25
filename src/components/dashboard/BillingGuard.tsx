@@ -38,15 +38,24 @@ export function BillingGuard({
   >(null);
   const trialActive = subscription?.trialActive === true;
 
-  // Landing back from a successful Tranzila checkout (?tranzila=success).
+  // Landing back from a successful checkout. Two params because two providers
+  // are live during the Dev Corrections §1 cutover: `?tranzila=success` from
+  // the legacy hosted-fields flow, `?stripe=success` from Stripe Checkout.
   // Only on the main dashboard page — the settings page has its own handler
   // for the same params (upgrade / card-update flows) and must see them.
+  //
+  // The subscription this reads was resolved server-side before the redirect
+  // was processed, so on a brand-new Stripe checkout `trialActive` can still
+  // be false while the webhook lands. That only picks the celebration copy,
+  // and the settings page reconciles the real state.
   React.useEffect(() => {
     if (window.location.pathname !== "/dashboard") return;
     const url = new URL(window.location.href);
-    const status = url.searchParams.get("tranzila");
+    const status =
+      url.searchParams.get("tranzila") ?? url.searchParams.get("stripe");
     if (!status) return;
     url.searchParams.delete("tranzila");
+    url.searchParams.delete("stripe");
     url.searchParams.delete("session");
     window.history.replaceState({}, "", url.toString());
     if (status === "success") {

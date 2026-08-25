@@ -19,6 +19,9 @@ import { getActiveImpersonation } from "@/lib/superadmin/impersonation";
 import { activeAnnouncementFor } from "@/lib/superadmin/announcements";
 import { ImpersonationBanner } from "@/components/dashboard/ImpersonationBanner";
 import { AnnouncementBanner } from "@/components/dashboard/AnnouncementBanner";
+import { UpgradeLimitDialog } from "@/components/dashboard/UpgradeLimitDialog";
+import { WalkthroughHost } from "@/components/walkthrough/WalkthroughHost";
+import { AssistantWidget } from "@/components/dashboard/AssistantWidget";
 
 export default async function DashboardLayout({
   children,
@@ -188,6 +191,21 @@ export default async function DashboardLayout({
           {announcement && <AnnouncementBanner announcement={announcement} />}
           {children}
         </main>
+        {/* Dev Corrections §9 — one listener for the whole dashboard. A quota
+            can be hit from any view, so the dialog lives here rather than
+            being repeated in each of them. */}
+        <UpgradeLimitDialog />
+        {/* Dev Corrections §17 — both walkthrough layers. Mounted at the shell
+            so every dashboard route is covered without opting in page by
+            page, and so the initial tour can spotlight the sidebar from
+            whichever screen the user happens to land on first. */}
+        <WalkthroughHost />
+        {/* Dev Corrections §36/§37 — floating assistant, bottom-left, on every
+            dashboard screen except the dedicated assistant page (the widget
+            hides itself there). */}
+        <AssistantWidget
+          firstName={profile?.full_name?.trim().split(/\s+/)[0] ?? ""}
+        />
       </DashboardShell>
       </div>
       </PermissionsProvider>

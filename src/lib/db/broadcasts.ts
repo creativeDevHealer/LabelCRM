@@ -8,6 +8,11 @@ import {
 } from "@/lib/db/broadcast-types";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import {
+  consumeMonthlyQuota,
+  refundMonthlyQuota,
+  requireFeature,
+} from "@/lib/entitlements/server";
 
 /**
  * Dev Corrections §8/§9 — WhatsApp / Email broadcast state machine.
@@ -133,10 +138,28 @@ export async function createBroadcast(input: {
 }): Promise<{ data?: Broadcast; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+
+  // §8.5 — תפוצות are not included in בסיסי at all.
+  const locked = await requireFeature("broadcasts");
+  if (locked) return { error: locked.message };
+
   const teamId = await getCurrentTeamId();
   if (!input.recipients.length) return { error: "לא נבחרו נמענים" };
   if (!input.message.trim() && !input.isHtml)
     return { error: "יש להזין תוכן הודעה" };
+
+  // §8.5 — the monthly quota is counted in RECIPIENTS, not in sends: one
+  // button press can be five thousand messages, and both the cost to us and
+  // the abuse surface scale with the list, not with the click.
+  //
+  // Spent up-front so a list that would overrun the allowance is refused
+  // before any message goes out. A partially-sent broadcast cannot be
+  // un-sent, so refusing the whole thing is the only honest option.
+  const denied = await consumeMonthlyQuota(
+    "broadcasts_monthly",
+    input.recipients.length,
+  );
+  if (denied) return { error: denied.message };
 
   const supabase = await createClient();
   const { data, error } = await supabase
@@ -158,6 +181,8 @@ export async function createBroadcast(input: {
     .select(SELECT)
     .single();
   if (error || !data) {
+    // Nothing was sent, so nothing should have been charged.
+    await refundMonthlyQuota("broadcasts_monthly", input.recipients.length);
     const msg = error?.message ?? "יצירת התפוצה נכשלה";
     return {
       // The partial unique index enforces one running broadcast per channel.

@@ -13,6 +13,14 @@ import { cookies } from "next/headers";
 import crypto from "node:crypto";
 import { buildFacebookAuthUrl } from "@/lib/facebook/client";
 
+// Dev Corrections §32-§35 — the onboarding integration steps bounce through
+// the same OAuth routes, so the allowlist covers /onboarding as well as
+// /dashboard. Both are first-party app paths; the guard exists to stop an
+// open redirect to another ORIGIN, which a leading-slash path cannot express.
+function isAllowedReturnPath(path: string): boolean {
+  return path.startsWith("/dashboard") || path.startsWith("/onboarding");
+}
+
 export async function GET(req: Request) {
   const reqUrl = new URL(req.url);
   const origin =
@@ -26,7 +34,7 @@ export async function GET(req: Request) {
   // /dashboard paths allowed.
   const fromParam = reqUrl.searchParams.get("from");
   let returnPath = "/dashboard/integrations";
-  if (fromParam && fromParam.startsWith("/dashboard")) {
+  if (fromParam && isAllowedReturnPath(fromParam)) {
     returnPath = fromParam;
   } else {
     const referer = req.headers.get("referer");
@@ -35,7 +43,7 @@ export async function GET(req: Request) {
         const refUrl = new URL(referer);
         if (
           refUrl.origin === origin &&
-          refUrl.pathname.startsWith("/dashboard")
+          isAllowedReturnPath(refUrl.pathname)
         ) {
           returnPath = refUrl.pathname + refUrl.search;
         }

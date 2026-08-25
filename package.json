@@ -32,6 +32,7 @@
     "react-dom": "19.2.4",
     "react-markdown": "^10.1.0",
     "standardwebhooks": "^1.0.0",
+    "stripe": "^22.5.0",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {

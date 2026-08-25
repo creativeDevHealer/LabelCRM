@@ -15,6 +15,10 @@ import {
 } from "@/app/dashboard/settings/hosted-fields-actions";
 import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
+import {
+  createStripeCheckoutAction,
+  stripeIsActiveAction,
+} from "@/app/dashboard/settings/stripe-billing-actions";
 import { LockIcon } from "@/components/icons";
 
 /**
@@ -59,9 +63,40 @@ export function BillingPaywall({
   // Had a grant, no longer live: budget spent or window closed.
   const graceSpent = grace != null && !grace.active;
 
+  // §1 — resolved once on mount rather than read from a build flag, so the
+  // Tranzila → Stripe cutover happens the moment the keys land in the
+  // environment, with no redeploy of the client.
+  const [stripeActive, setStripeActive] = React.useState(false);
+  React.useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const active = await stripeIsActiveAction();
+      if (!cancelled) setStripeActive(active);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   const startCheckout = async (plan: PaidPlanId, cadence: Cadence) => {
     setBusy(true);
     setError(null);
+
+    // §1.4 — Stripe Checkout is a redirect. The gated user leaves for Stripe
+    // and comes back to /dashboard, where the layout re-evaluates access and
+    // renders the real shell instead of this wall.
+    if (stripeActive) {
+      const res = await createStripeCheckoutAction({
+        plan,
+        cadence,
+        mode: canStartTrial ? "trial" : "immediate",
+      });
+      setBusy(false);
+      if (res.ok) window.location.assign(res.url);
+      else setError(res.error);
+      return;
+    }
+
     try {
       const res = await createHostedFieldsCheckoutAction({
         plan,

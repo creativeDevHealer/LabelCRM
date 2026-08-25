@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { checkAbsoluteQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
 import type {
@@ -84,6 +85,12 @@ export async function createTask(
 ): Promise<{ data?: Task; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+
+  // §8.2 — the quota counts ACTIVE tasks, so a team at the ceiling can always
+  // free space by closing work rather than by deleting their history.
+  const denied = await checkAbsoluteQuota("tasks");
+  if (denied) return { error: denied.message };
+
   const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();
@@ -125,6 +132,11 @@ export async function createTasks(
   if (inputs.length === 0) return { created: 0 };
   const userId = await getUserId();
   if (!userId) return { created: 0, error: "לא מחובר" };
+
+  // §8.2 — same all-or-nothing rule as the contact import.
+  const denied = await checkAbsoluteQuota("tasks", inputs.length);
+  if (denied) return { created: 0, error: denied.message };
+
   const teamId = await getCurrentTeamId();
 
   const supabase = await createClient();

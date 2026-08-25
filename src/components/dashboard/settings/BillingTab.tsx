@@ -5,7 +5,6 @@ import { BILLING_PLANS } from "@/lib/db/settings-types";
 import type { BillingInvoice, BillingSubscription } from "@/lib/db/billing-types";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import {
-  cancelSubscriptionAction,
   getBillingOverviewAction,
   reconcileTranzilaCheckoutAction,
   resumeSubscriptionAction,
@@ -22,6 +21,15 @@ import {
   type PaidPlanId,
 } from "@/components/dashboard/PlanPicker";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { CancellationFlowDialog } from "@/components/dashboard/settings/CancellationFlowDialog";
+import { PlanUsageCard } from "@/components/dashboard/settings/PlanUsageCard";
+import {
+  createStripeCheckoutAction,
+  openStripePortalAction,
+  reconcileStripeCheckoutAction,
+} from "@/app/dashboard/settings/stripe-billing-actions";
+import type { SeatBreakdown } from "@/lib/entitlements/seats";
+import { SEAT_PRICING_NOTE } from "@/lib/db/settings-types";
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
@@ -51,6 +59,13 @@ export function BillingTab() {
     text: string;
   } | null>(null);
 
+  const [provider, setProvider] = React.useState<
+    "stripe" | "payplus" | "tranzila"
+  >("tranzila");
+  const [seats, setSeats] = React.useState<SeatBreakdown | null>(null);
+  // §13 — the cancel button opens this flow instead of cancelling.
+  const [cancelOpen, setCancelOpen] = React.useState(false);
+
   const [upgradeOpen, setUpgradeOpen] = React.useState(false);
   const [checkout, setCheckout] = React.useState<
     Extract<HostedFieldsCheckoutResult, { ok: true }> | null
@@ -63,6 +78,8 @@ export function BillingTab() {
     setInvoices(overview.invoices);
     setConfigured(overview.tranzilaConfigured);
     setCanStartTrial(overview.canStartTrial);
+    setProvider(overview.provider);
+    setSeats(overview.seats);
   }, []);
 
   React.useEffect(() => {
@@ -112,6 +129,39 @@ export function BillingTab() {
     [refresh],
   );
 
+  // §1 — the Stripe success redirect (?stripe=success&session=cs_...).
+  // Reconciled optimistically so the new plan shows immediately; the webhook
+  // writes the same state and is the authority.
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const stripe = params.get("stripe");
+    if (!stripe) return;
+    const session = params.get("session") ?? "";
+    const url = new URL(window.location.href);
+    url.searchParams.delete("stripe");
+    url.searchParams.delete("session");
+    window.history.replaceState({}, "", url.toString());
+
+    if (stripe === "cancelled") {
+      setMessage({ tone: "error", text: "התשלום בוטל. אפשר לנסות שוב." });
+      return;
+    }
+    if (stripe !== "success" || !session) return;
+
+    void (async () => {
+      setBusy(true);
+      const res = await reconcileStripeCheckoutAction(session);
+      await refresh();
+      setBusy(false);
+      setMessage(
+        res.error
+          ? { tone: "error", text: res.error }
+          : { tone: "ok", text: "התשלום התקבל והמנוי עודכן." },
+      );
+    })();
+  }, [refresh]);
+
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
@@ -144,6 +194,25 @@ export function BillingTab() {
     setMessage(null);
     // Open the modal immediately (session:null → loading), then fill it.
     setUpgradeOpen(false);
+
+    // §1.4 — "All new subscriptions and payments should use Stripe." Stripe
+    // Checkout is a redirect, not an embedded modal: it owns 3-D Secure,
+    // wallets and SCA, all of which the hosted-fields modal had to special-case.
+    if (provider === "stripe") {
+      const stripeRes = await createStripeCheckoutAction({
+        plan,
+        cadence,
+        mode: canStartTrial ? "trial" : "immediate",
+      });
+      setBusy(false);
+      if (!stripeRes.ok) {
+        setMessage({ tone: "error", text: stripeRes.error });
+        return;
+      }
+      window.location.assign(stripeRes.url);
+      return;
+    }
+
     const res = await createHostedFieldsCheckoutAction({
       plan,
       cadence,
@@ -160,6 +229,25 @@ export function BillingTab() {
   const startCardUpdate = async () => {
     setBusy(true);
     setMessage(null);
+
+    // §1 — Stripe's hosted portal replaces the bespoke card-update modal, and
+    // brings invoice history and payment methods with it. Cancellation stays
+    // ours: §13 requires the survey and the retention offer first, so the
+    // portal is configured without a cancel option.
+    if (provider === "stripe") {
+      const portal = await openStripePortalAction();
+      setBusy(false);
+      if (portal.error || !portal.url) {
+        setMessage({
+          tone: "error",
+          text: portal.error ?? "פתיחת אזור החיוב נכשלה.",
+        });
+        return;
+      }
+      window.location.assign(portal.url);
+      return;
+    }
+
     const res = await createHostedFieldsCardUpdateAction();
     setBusy(false);
     if (!res.ok) {
@@ -178,17 +266,10 @@ export function BillingTab() {
     if (sessionId) await reconcileSession(sessionId, kind);
   };
 
-  const doCancel = async () => {
-    setBusy(true);
-    const res = await cancelSubscriptionAction();
-    setBusy(false);
-    if (res.error) return setMessage({ tone: "error", text: res.error });
-    await refresh();
-    setMessage({
-      tone: "ok",
-      text: "החידוש בוטל. הגישה תישאר פעילה עד סוף התקופה.",
-    });
-  };
+  // §13 — "do not immediately cancel. First open the cancellation flow."
+  // The dialog owns the survey, the §15 retention offer and the cancellation
+  // itself; this only opens it.
+  const doCancel = () => setCancelOpen(true);
 
   const doResume = async () => {
     setBusy(true);
@@ -283,7 +364,7 @@ export function BillingTab() {
                       onClick={doCancel}
                       className="text-[13px] font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] disabled:opacity-60"
                     >
-                      ביטול חידוש
+                      ביטול מנוי
                     </button>
                   )}
                   {hasAccess && !subscription?.willRenew && (
@@ -317,7 +398,50 @@ export function BillingTab() {
                 </div>
               )}
             </div>
+
+            {/* §12 — show the plan/seat split behind the headline figure. A
+                customer looking at ₪187 should be able to see that it is
+                ₪129 plus two extra users, without emailing us to ask. */}
+            {hasAccess && seats && seats.extraSeats > 0 && (
+              <dl className="mt-5 flex flex-col gap-1.5 border-t border-[var(--color-border-soft)] pt-4 text-[12.5px]">
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-[var(--color-fg-muted)]">
+                    {currentPlan ? `חבילת ${currentPlan.name}` : "המסלול"}
+                  </dt>
+                  <dd className="font-semibold text-[var(--color-fg)]">
+                    <bdi>{seats.planAmount.toFixed(2)} ₪</bdi>
+                  </dd>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-[var(--color-fg-muted)]">
+                    {`${seats.extraSeats} משתמשים פעילים נוספים × ${seats.seatPrice.toFixed(0)} ₪`}
+                  </dt>
+                  <dd className="font-semibold text-[var(--color-fg)]">
+                    <bdi>{seats.seatAmount.toFixed(2)} ₪</bdi>
+                  </dd>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-4 border-t border-[var(--color-border-soft)] pt-2">
+                  <dt className="font-semibold text-[var(--color-fg)]">
+                    {`סה"כ (${seats.activeSeats} משתמשים פעילים)`}
+                  </dt>
+                  <dd className="font-bold text-[var(--color-fg)]">
+                    <bdi>{seats.total.toFixed(2)} ₪</bdi>
+                  </dd>
+                </div>
+              </dl>
+            )}
+
+            {/* §11 — the seat price is stated even for a workspace of one, so
+                adding a colleague is never a surprise on the next invoice. */}
+            {hasAccess && seats && seats.extraSeats === 0 && (
+              <p className="mt-4 border-t border-[var(--color-border-soft)] pt-3 text-[12px] text-[var(--color-fg-subtle)]">
+                {SEAT_PRICING_NOTE}
+              </p>
+            )}
           </div>
+
+          {/* §8 — current usage against the plan's quotas. */}
+          {hasAccess && <PlanUsageCard />}
 
           {/* Payment method */}
           {hasAccess && (
@@ -409,6 +533,13 @@ export function BillingTab() {
           }}
         />
       )}
+
+      {/* §13–§16 — survey, retention offer, cancellation. */}
+      <CancellationFlowDialog
+        open={cancelOpen}
+        onClose={() => setCancelOpen(false)}
+        onFinished={() => void refresh()}
+      />
     </div>
   );
 }

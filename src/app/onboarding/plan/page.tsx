@@ -21,12 +21,22 @@ import {
   eventId,
   META_CURRENCY,
 } from "@/lib/tracking/meta/constants";
+import {
+  createStripeCheckoutAction,
+  stripeIsActiveAction,
+} from "@/app/dashboard/settings/stripe-billing-actions";
 
+/**
+ * Dev Corrections §3-§6 — the onboarding card sells חבילת צמיחה, so its
+ * bullets have to be that plan's bullets. The previous list promised "ניהול
+ * לקוחות, לידים ומשימות ללא הגבלה", which is now the מתקדם tier's claim and
+ * would be an unqualified unlimited promise on a ₪129 plan.
+ */
 const PLAN_FEATURES = [
-  "ניהול לקוחות, לידים ומשימות ללא הגבלה",
+  "עד 5,000 אנשי קשר ו-2,500 משימות פעילות",
   "עוזר AI חכם שמבין עברית מושלמת",
-  "אוטומציות לחיסכון של שעות עבודה בשבוע",
-  "קליטת לידים ישירות מהוואטסאפ והמייל",
+  "ניהול פרויקטים, מסמכים לחתימה ויומן פגישות",
+  "תפוצות וצ'אט וואטסאפ בתוך המערכת",
   "תמיכה אנושית מהירה (בעברית כמובן)",
 ];
 
@@ -43,6 +53,18 @@ export default function PlanPage() {
   // would be worse than showing it a beat late.
   const [skip, setSkip] = React.useState<SkipEligibility | null>(null);
   const [skipping, setSkipping] = React.useState(false);
+  // §1 — resolved from the server so the cutover needs no client redeploy.
+  const [stripeActive, setStripeActive] = React.useState(false);
+
+  React.useEffect(() => {
+    let alive = true;
+    void stripeIsActiveAction().then((active) => {
+      if (alive) setStripeActive(active);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Onboarding always starts the growth/monthly trial.
   const CONTENT_ID = "label.growth.monthly";
@@ -79,6 +101,35 @@ export default function PlanPage() {
     setPending(true);
     // Capture UTM/fb context now (browser) for the server-side revenue events.
     captureAttribution();
+
+    // §1.4 — new subscriptions go through Stripe once it is configured.
+    // Redirect rather than modal, and the Meta InitiateCheckout fires on the
+    // session id Stripe hands back so attribution survives the bounce.
+    if (stripeActive) {
+      const stripeRes = await createStripeCheckoutAction({
+        plan: "growth",
+        cadence: "monthly",
+        mode: "trial",
+      });
+      setPending(false);
+      if (!stripeRes.ok) {
+        setError(stripeRes.error);
+        return;
+      }
+      trackMeta(
+        "InitiateCheckout",
+        {
+          content_type: ContentType.subscription,
+          content_ids: [CONTENT_ID],
+          value: 0,
+          currency: META_CURRENCY,
+        },
+        eventId.initiateCheckout(stripeRes.sessionId),
+      );
+      window.location.assign(stripeRes.url);
+      return;
+    }
+
     const res = await createHostedFieldsCheckoutAction({
       plan: "growth",
       cadence: "monthly",

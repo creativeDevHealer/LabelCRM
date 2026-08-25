@@ -19,6 +19,9 @@ const listContacts = vi.fn();
 vi.mock("@/lib/db/contacts", () => ({
   listContacts: () => listContacts(),
   createContact: vi.fn(),
+  // Dev Corrections §43 — contacts_update joined the tool registry, so the
+  // module mock has to carry it or the named import resolves to undefined.
+  updateContact: vi.fn(),
 }));
 
 // The tools module pulls in the whole CRM DAL; stub the rest so the import
