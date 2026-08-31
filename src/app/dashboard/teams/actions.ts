@@ -7,7 +7,9 @@ import {
   CURRENT_TEAM_COOKIE,
   COOKIE_MAX_AGE_DAYS,
   acceptInvitation,
+  countOwnedTeams,
   createInvitation,
+  createTeam,
   getCurrentTeam,
   isTeamMemberEmail,
   listMyTeams,
@@ -18,6 +20,7 @@ import {
   renameTeam,
   revokeInvitation,
   updateMembershipRole,
+  MAX_OWNED_TEAMS,
   type TeamInvitation,
   type TeamWithRole,
 } from "@/lib/db/teams";
@@ -58,6 +61,52 @@ export async function listMyTeamsAction(): Promise<{
   const teams = await listMyTeams();
   const current = await getCurrentTeam();
   return { teams, currentTeamId: current?.id ?? null };
+}
+
+/**
+ * How many more companies this user may create — QA 31/08 §9.
+ *
+ * Read by the switcher so the "new company" entry can show "3/10" and disable
+ * itself at the cap, instead of offering an action that is guaranteed to fail.
+ */
+export async function teamCapacityAction(): Promise<{
+  owned: number;
+  max: number;
+}> {
+  return { owned: await countOwnedTeams(), max: MAX_OWNED_TEAMS };
+}
+
+/**
+ * Create a team and switch into it — QA 31/08 §9.
+ *
+ * Deliberately NOT billing-gated, for the same reason `listMyTeamsAction` is
+ * not: the gate is per team, and the team being created does not exist yet.
+ * Gating on the CURRENT team would mean a user whose first company lapsed
+ * could not open a second one — while §11 wants exactly that second
+ * subscription. The new team is paywalled on arrival, which is the correct
+ * place for the ask.
+ *
+ * Switching in as part of the same action is the behaviour that makes it feel
+ * finished: creating a company and being left looking at the previous one
+ * reads as a failure.
+ */
+export async function createTeamAction(name: string): Promise<{
+  teamId?: string;
+  error?: string;
+}> {
+  const { team, error } = await createTeam(name);
+  if (error || !team) return { error: error ?? "יצירת הצוות נכשלה" };
+
+  const jar = await cookies();
+  jar.set(CURRENT_TEAM_COOKIE, team.id, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: COOKIE_MAX_AGE_DAYS * 24 * 60 * 60,
+  });
+  revalidatePath("/", "layout");
+  return { teamId: team.id };
 }
 
 export async function switchTeamAction(teamId: string): Promise<{

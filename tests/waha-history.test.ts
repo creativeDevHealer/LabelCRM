@@ -153,13 +153,51 @@ describe("importWhatsAppHistory", () => {
     expect(preview).toBeTruthy();
   });
 
-  it("skips group conversations, matching the webhook path", async () => {
-    listWahaChats.mockResolvedValue([{ chatId: "123-456@g.us", name: "קבוצה" }]);
+  it("imports group conversations, marked as groups and without a phone", async () => {
+    // QA 31/08 §14 reversed the original rule. Groups used to be skipped here
+    // ("the CRM maps a conversation to one counterparty"); the client asked for
+    // them in the inbox behind an All | Private | Groups filter.
+    //
+    // The phone assertion is the important half. A group id looks like
+    // "<creator>-<timestamp>@g.us", so `phoneFromChatId` happily parses a
+    // plausible number out of it — which belongs to whoever created the group.
+    // Storing that would make §19's contact matching attach an entire group
+    // thread to one member's CRM contact.
+    listWahaChats.mockResolvedValue([
+      { chatId: "972501234567-1699999999@g.us", name: "קבוצת עבודה" },
+    ]);
+    fetchWahaChatMessages.mockResolvedValue([msg()]);
 
     const res = await run();
 
-    expect(res.chats).toBe(0);
-    expect(fetchWahaChatMessages).not.toHaveBeenCalled();
+    expect(res.chats).toBe(1);
+    const chatWrite = ops.find(
+      (o) => o.table === "whatsapp_chats" && o.op === "upsert",
+    );
+    expect(chatWrite?.payload).toMatchObject({
+      is_group: true,
+      display_name: "קבוצת עבודה",
+    });
+    expect(chatWrite?.payload).not.toHaveProperty("phone");
+  });
+
+  it("titles a group from the chat listing, never from a member's push name", async () => {
+    // A group message payload only names the individual who sent it, so the
+    // push-name fallback that rescues nameless 1:1 chats would rename the group
+    // after whoever posted last.
+    listWahaChats.mockResolvedValue([
+      { chatId: "972501234567-1699999999@g.us", name: "" },
+    ]);
+    fetchWahaChatMessages.mockResolvedValue([
+      msg({ fromMe: false, notifyName: "רועי" }),
+    ]);
+
+    await run();
+
+    const chatWrite = ops.find(
+      (o) => o.table === "whatsapp_chats" && o.op === "upsert",
+    );
+    expect(chatWrite?.payload).not.toHaveProperty("display_name");
   });
 
   it("reports `unsupported` when the engine exposes no chats endpoint", async () => {

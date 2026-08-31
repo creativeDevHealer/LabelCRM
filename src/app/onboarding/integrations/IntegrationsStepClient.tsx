@@ -4,62 +4,70 @@
 import * as React from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
+import { BrandIcon } from "@/components/dashboard/IntegrationBrandIcons";
 import { CircleCheckIcon, SpinnerIcon } from "@/components/icons";
 
 /**
- * Onboarding integrations — Dev Corrections §32–§35.
+ * Onboarding integrations — Dev Corrections §32–§35, reworked per QA 31/08 §7.
  *
- * §32: "During account onboarding, show the three most important
- * integrations. They are optional. Every integration step must have a
- * דלג כרגע option. If skipped, it can be connected later from אינטגרציות."
+ * §32 asks for the three most important integrations: all optional, each
+ * skippable, each connectable later from אינטגרציות. That was originally built
+ * as three sequential sub-steps (Facebook → Google → WhatsApp), one card at a
+ * time, because §32 calls each of them a "step".
  *
- * One card at a time rather than three side by side, because §32 calls each of
- * them a *step* and gives each its own title, copy and pair of CTAs (§33–§35).
- * Three cards in a row would collapse that into a single decision and lose the
- * per-step skip the spec asks for.
+ * QA 31/08 §7 asks for the opposite shape and gives the reason: "the
+ * integrations could all appear on the same screen, allowing the user to
+ * connect any of them or skip the whole integrations screen." Three sequential
+ * screens turn skipping into three separate refusals, and make it easy to
+ * believe a skip has dropped you out of the funnel entirely.
+ *
+ * The per-step skip §32 asked for survives in substance — every row is
+ * independently connectable and nothing here is required — while the single
+ * secondary CTA now skips the screen as a whole.
  *
  * Facebook and Google leave the app for OAuth and come back to this route (the
  * connect routes' return-path allowlist covers /onboarding for exactly this).
- * WhatsApp does not: WAHA pairs by QR scan, so its panel renders inline — a
+ * WhatsApp does not: WAHA pairs by QR scan, so its panel expands inline — a
  * bounce would have nowhere to bounce to.
  */
 
-type StepId = "facebook" | "google" | "whatsapp";
+type IntegrationId = "facebook" | "google" | "whatsapp";
 
-const STEPS: {
-  id: StepId;
+const INTEGRATIONS: {
+  id: IntegrationId;
+  /** Catalog id, for the shared brand glyph. */
+  brandId: string;
   title: string;
   body: string;
-  cta: string;
   /** Absent for WhatsApp, which connects in place. */
   href?: string;
 }[] = [
   {
     // §33
     id: "facebook",
-    title: "חברו את הלידים שלכם",
-    body: "חברו את טפסי הלידים של Facebook כדי שלידים חדשים ייכנסו אוטומטית ל-Label.",
-    cta: "חיבור Facebook",
+    brandId: "facebook-lead-forms",
+    title: "Facebook",
+    body: "לידים חדשים מטפסי הלידים שלכם ייכנסו אוטומטית ל-Label.",
     href: "/api/integrations/facebook/connect?from=/onboarding/integrations",
   },
   {
     // §34
     id: "google",
-    title: "חברו את היומן שלכם",
-    body: "חברו את חשבון Google כדי לסנכרן את היומן והפגישות שלכם עם Label.",
-    cta: "חיבור Google",
+    brandId: "google-calendar",
+    title: "Google",
+    body: "סנכרון היומן והפגישות שלכם עם Label, בשני הכיוונים.",
     href: "/api/integrations/google-calendar/connect?from=/onboarding/integrations",
   },
   {
-    // §35 — no href: the QR panel below is the connect flow.
+    // §35 — no href: the QR panel is the connect flow.
     id: "whatsapp",
-    title: "חברו את הוואטסאפ שלכם",
-    body: "חברו את הוואטסאפ כדי לנהל שיחות עם לקוחות וליהנות מיכולות התקשורת של Label.",
-    cta: "חיבור וואטסאפ",
+    brandId: "whatsapp-waha",
+    title: "WhatsApp",
+    body: "ניהול שיחות עם לקוחות ישירות מתוך המערכת.",
   },
 ];
 
-/** §32 — the same secondary CTA on every step. */
+/** §32 — the secondary CTA. Skips the screen now, not one row. */
 const SKIP_LABEL = "דלג כרגע";
 
 export function IntegrationsStepClient({
@@ -67,131 +75,152 @@ export function IntegrationsStepClient({
    *  A returning OAuth bounce lands here with one more of them true. */
   connected,
 }: {
-  connected: Partial<Record<StepId, boolean>>;
+  connected: Partial<Record<IntegrationId, boolean>>;
 }) {
   const router = useRouter();
   const params = useSearchParams();
 
-  // Resume on the step the OAuth bounce came back to, so a returning user sees
-  // the result of what they just did rather than restarting at Facebook.
-  const [index, setIndex] = React.useState(() => {
-    const from = params?.get("step");
-    const i = STEPS.findIndex((s) => s.id === from);
-    if (i >= 0) return i;
-    // Otherwise open on the first step that is not already connected.
-    const firstUnconnected = STEPS.findIndex((s) => !connected[s.id]);
-    return firstUnconnected < 0 ? STEPS.length - 1 : firstUnconnected;
-  });
   const [leaving, setLeaving] = React.useState(false);
+
+  // WhatsApp's QR panel is heavy and pointless until asked for, so the row
+  // expands on demand. Someone who returns with WhatsApp already connected
+  // never sees it at all.
   const [showWhatsApp, setShowWhatsApp] = React.useState(false);
 
-  const step = STEPS[index];
-  const isLast = index === STEPS.length - 1;
-  const isConnected = Boolean(connected[step.id]);
+  const anyConnected = INTEGRATIONS.some((i) => connected[i.id]);
 
-  const advance = React.useCallback(() => {
-    if (isLast) {
-      setLeaving(true);
-      // §32 — onboarding continues to the plan step. Integrations are
-      // optional, so this is reached whether they connected all three or
-      // skipped all three.
-      router.push("/onboarding/plan");
-      return;
-    }
-    setShowWhatsApp(false);
-    setIndex((i) => i + 1);
-  }, [isLast, router]);
+  const finish = React.useCallback(() => {
+    setLeaving(true);
+    // §32 — onboarding continues to the plan step. Integrations are optional,
+    // so this is reached whether they connected all three or none.
+    router.push("/onboarding/plan");
+  }, [router]);
 
-  const connect = () => {
-    if (step.id === "whatsapp") {
+  const connect = (id: IntegrationId) => {
+    const integration = INTEGRATIONS.find((i) => i.id === id);
+    if (!integration) return;
+    if (id === "whatsapp") {
       setShowWhatsApp(true);
       return;
     }
-    if (step.href) {
+    if (integration.href) {
       // Full navigation — this leaves the app for the provider's consent page.
-      window.location.assign(`${step.href}&step=${step.id}`);
+      window.location.assign(`${integration.href}&step=${id}`);
     }
   };
+
+  // The connect routes append `?error=&step=` on the way back.
+  const failedStep = params?.get("error") ? params?.get("step") : null;
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-white p-3 sm:p-6">
       <main className="relative z-10 mx-auto flex w-full max-w-[680px] flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8">
-        <header className="flex justify-start">
+        <header className="flex shrink-0 justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />
         </header>
 
         <div className="scrollbar-modern mt-8 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto pl-1">
           <div className="flex flex-col gap-2">
             <span className="text-[12.5px] font-semibold text-[var(--color-primary-strong)]">
-              {`שלב ${index + 1} מתוך ${STEPS.length}`}
+              השלב האחרון
             </span>
-            <h1 className="text-[30px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)] sm:text-[36px]">
-              {step.title}
+            <h1 className="text-[28px] font-bold leading-[1.1] tracking-tight text-[var(--color-fg)] sm:text-[36px]">
+              חברו את הכלים שאתם כבר עובדים איתם
             </h1>
-            <p className="max-w-[460px] text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
-              {step.body}
+            <p className="max-w-[520px] text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
+              אפשר לחבר את כולם, חלק מהם, או לדלג ולחזור לזה מאוחר יותר. שום דבר
+              כאן אינו חובה.
             </p>
           </div>
 
-          {/* Progress dots — one per integration step. */}
-          <div className="flex items-center gap-2" aria-hidden="true">
-            {STEPS.map((s, i) => (
-              <span
-                key={s.id}
-                className={[
-                  "h-1.5 rounded-full transition-all",
-                  i === index
-                    ? "w-8 bg-[var(--color-primary)]"
-                    : connected[s.id]
-                      ? "w-4 bg-[var(--color-primary)]/45"
-                      : "w-4 bg-[var(--color-border)]",
-                ].join(" ")}
-              />
-            ))}
-          </div>
+          <ul className="flex flex-col gap-3">
+            {INTEGRATIONS.map((integration) => {
+              const isConnected = Boolean(connected[integration.id]);
+              const expanded =
+                integration.id === "whatsapp" && showWhatsApp && !isConnected;
 
-          {isConnected ? (
-            <div className="flex items-center gap-2.5 rounded-2xl bg-[var(--color-primary-bg)] px-4 py-3.5 text-[13.5px] font-semibold text-[var(--color-primary-strong)]">
-              <CircleCheckIcon size={18} />
-              <span>החיבור הושלם בהצלחה</span>
-            </div>
-          ) : step.id === "whatsapp" && showWhatsApp ? (
-            <WahaConnectPanel heading="סרקו את הקוד מהוואטסאפ שלכם" />
-          ) : null}
+              return (
+                <li
+                  key={integration.id}
+                  className="rounded-2xl border border-[var(--color-border-soft)] p-4"
+                >
+                  <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
+                    <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white ring-1 ring-[var(--color-border-soft)]">
+                      <BrandIcon id={integration.brandId} />
+                    </span>
 
-          {error(step.id, params)}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[15px] font-semibold text-[var(--color-fg)]">
+                        {integration.title}
+                      </p>
+                      <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+                        {integration.body}
+                      </p>
+                    </div>
+
+                    {isConnected ? (
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-primary-bg)] px-3.5 py-2 text-[13px] font-semibold text-[var(--color-primary-strong)]">
+                        <CircleCheckIcon size={16} />
+                        מחובר
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => connect(integration.id)}
+                        disabled={leaving || expanded}
+                        className="inline-flex h-10 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] px-6 text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:opacity-60"
+                      >
+                        {expanded ? "ממתין לסריקה" : "חיבור"}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Showing the failure on the row it belongs to matters: the
+                      alternative is a row that silently still says "connect"
+                      after the user did everything right, with no clue why. */}
+                  {failedStep === integration.id && (
+                    <p
+                      role="alert"
+                      className="mt-3 rounded-xl bg-[#FFF1F0] px-3.5 py-2.5 text-[12.5px] font-medium text-[#B3261E]"
+                    >
+                      החיבור לא הושלם. אפשר לנסות שוב או לדלג ולחבר מאוחר יותר.
+                    </p>
+                  )}
+
+                  {expanded && (
+                    <div className="mt-4 border-t border-[var(--color-border-soft)] pt-4">
+                      <WahaConnectPanel heading="סרקו את הקוד מהוואטסאפ שלכם" />
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
         </div>
 
         <div className="mt-6 flex shrink-0 flex-col gap-3 sm:flex-row-reverse sm:items-center">
-          {isConnected ? (
-            <button
-              type="button"
-              onClick={advance}
-              disabled={leaving}
-              className="inline-flex h-12 items-center justify-center rounded-full bg-[var(--color-primary)] px-8 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:opacity-60 sm:min-w-[180px]"
-            >
-              {leaving ? <SpinnerIcon size={18} /> : isLast ? "סיום" : "המשך"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={connect}
-              disabled={leaving}
-              className="inline-flex h-12 items-center justify-center rounded-full bg-[var(--color-primary)] px-8 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:opacity-60 sm:min-w-[180px]"
-            >
-              {step.cta}
-            </button>
-          )}
-
-          {/* §32 — every step must offer this, including the last one. */}
           <button
             type="button"
-            onClick={advance}
+            onClick={finish}
             disabled={leaving}
-            className="inline-flex h-12 items-center justify-center rounded-full px-6 text-[14px] font-semibold text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)] disabled:opacity-60"
+            className="inline-flex h-12 items-center justify-center rounded-full bg-[var(--color-primary)] px-8 text-[14px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:opacity-60 sm:min-w-[180px]"
           >
-            {SKIP_LABEL}
+            {leaving ? <SpinnerIcon size={18} /> : anyConnected ? "סיום" : "המשך"}
           </button>
+
+          {/* §32 — skipping must always be available. It skips the whole screen
+              now rather than advancing one row at a time. Hidden once something
+              is connected, where "המשך" is the honest label for the same act. */}
+          {!anyConnected && (
+            <button
+              type="button"
+              onClick={finish}
+              disabled={leaving}
+              className="inline-flex h-12 items-center justify-center rounded-full px-6 text-[14px] font-semibold text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)] disabled:opacity-60"
+            >
+              {SKIP_LABEL}
+            </button>
+          )}
         </div>
 
         <p className="mt-3 shrink-0 text-[12px] text-[var(--color-fg-subtle)]">
@@ -201,30 +230,5 @@ export function IntegrationsStepClient({
         </p>
       </main>
     </div>
-  );
-}
-
-/**
- * Surface a failed OAuth bounce.
- *
- * The connect routes append their own `?error=` on the way back. Showing it
- * here matters because the alternative is a card that silently still says
- * "not connected" after the user did everything right, with no clue why.
- */
-function error(
-  stepId: StepId,
-  params: ReturnType<typeof useSearchParams>,
-): React.ReactNode {
-  const raw = params?.get("error");
-  if (!raw) return null;
-  const step = params?.get("step");
-  if (step && step !== stepId) return null;
-  return (
-    <p
-      role="alert"
-      className="rounded-2xl bg-[#FFF1F0] px-4 py-3 text-[13px] font-medium text-[#B3261E]"
-    >
-      החיבור לא הושלם. אפשר לנסות שוב או לדלג ולחבר מאוחר יותר.
-    </p>
   );
 }

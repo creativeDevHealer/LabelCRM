@@ -83,6 +83,36 @@ function VerifyForm() {
           <br />
           אנא הזן אותו כאן למטה.
         </p>
+
+        {/* QA 31/08 §5 — during QA the verification mail landed in Spam. Users
+            who don't find it in the inbox assume it was never sent and abandon
+            the signup, so the hint has to sit next to the instructions rather
+            than behind a "didn't get a code?" click. */}
+        <p
+          className="flex items-start gap-2.5 rounded-2xl bg-[var(--color-primary-bg)] px-4 py-3 text-[13.5px] leading-relaxed text-[var(--color-fg)]"
+          role="note"
+        >
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="mt-[2px] shrink-0 text-[var(--color-primary-strong)]"
+          >
+            <rect x="2.5" y="4.5" width="19" height="15" rx="2.5" />
+            <path d="m3 6.5 8.15 5.6a1.5 1.5 0 0 0 1.7 0L21 6.5" />
+          </svg>
+          <span>
+            לא רואים את המייל בתיבת הדואר הנכנס? כדאי לבדוק גם בתיקיית הספאם
+            (דואר זבל) או בקטגוריית הקידומים. אם מצאתם אותו שם, סמנו
+            &quot;דיווח שאינו ספאם&quot; כדי שההודעות הבאות יגיעו לתיבה הראשית.
+          </span>
+        </p>
       </div>
 
       <form className="flex flex-col gap-6" onSubmit={handleSubmit}>

@@ -4,9 +4,11 @@ import * as React from "react";
 import {
   listMyTeamsAction,
   switchTeamAction,
+  teamCapacityAction,
 } from "@/app/dashboard/teams/actions";
 import { SpinnerIcon } from "@/components/icons";
 import { TeamManageDialog } from "@/components/dashboard/TeamManageDialog";
+import { CreateTeamDialog } from "@/components/dashboard/CreateTeamDialog";
 
 type TeamRow = {
   id: string;
@@ -27,9 +29,10 @@ type TeamRow = {
  *     stays cheap to render.
  *   - Switch: server action sets the cookie + revalidates, then a router
  *     refresh updates the page.
- *   - The "+ New team" affordance is deferred to Phase 3 — for Phase 1
- *     every user has one owned team auto-created at signup, and joining
- *     additional teams happens via invitation only.
+ *   - "חברה חדשה" creates an additional company (QA 31/08 §9). Each one is
+ *     a separate CRM with its own data, settings and subscription (§10, §11),
+ *     capped at 10 owned companies by a trigger on `teams`. Joining SOMEONE
+ *     ELSE'S team still happens by invitation only and is not capped.
  * ========================================================================= */
 
 export function TeamSwitcher({
@@ -43,6 +46,12 @@ export function TeamSwitcher({
   const [currentTeamId, setCurrentTeamId] = React.useState<string | null>(null);
   const [switching, setSwitching] = React.useState<string | null>(null);
   const [managing, setManaging] = React.useState(false);
+  const [creating, setCreating] = React.useState(false);
+  /** §9 cap, fetched alongside the list so the entry can show "3/10". */
+  const [capacity, setCapacity] = React.useState<{
+    owned: number;
+    max: number;
+  } | null>(null);
   const wrapperRef = React.useRef<HTMLDivElement>(null);
 
   // Close on outside-click and ESC. Standard dropdown chrome.
@@ -66,9 +75,13 @@ export function TeamSwitcher({
   // Fetch/refresh the team list. Also reused by the manage dialog's
   // onChanged callback so a rename shows up on the chip immediately.
   const loadTeams = React.useCallback(async () => {
-    const res = await listMyTeamsAction();
+    const [res, cap] = await Promise.all([
+      listMyTeamsAction(),
+      teamCapacityAction(),
+    ]);
     setTeams(res.teams);
     setCurrentTeamId(res.currentTeamId);
+    setCapacity(cap);
     setLoaded(true);
   }, []);
 
@@ -178,6 +191,36 @@ export function TeamSwitcher({
               })}
             </ul>
           )}
+          {/* §9 — create another company. Above "ניהול צוות" because it acts on
+              the LIST (what you are choosing between) rather than on the team
+              you happen to be inside. */}
+          {loaded && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                setCreating(true);
+              }}
+              disabled={!!capacity && capacity.owned >= capacity.max}
+              title={
+                capacity && capacity.owned >= capacity.max
+                  ? `הגעתם למספר המרבי של ${capacity.max} חברות`
+                  : undefined
+              }
+              className="flex w-full items-center gap-2 border-t border-[var(--color-border-soft)] px-3 py-2.5 text-right text-[13px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]">
+                <PlusGlyph />
+              </span>
+              <span className="flex-1">חברה חדשה</span>
+              {capacity && (
+                <span className="text-[11px] font-medium text-[var(--color-fg-subtle)]">
+                  {capacity.owned}/{capacity.max}
+                </span>
+              )}
+            </button>
+          )}
+
           {/* Manage entry pinned at the bottom — opens the management
               dialog for the CURRENT team. */}
           {loaded && currentTeam && (
@@ -196,6 +239,18 @@ export function TeamSwitcher({
             </button>
           )}
         </div>
+      )}
+
+      {creating && capacity && (
+        <CreateTeamDialog
+          owned={capacity.owned}
+          max={capacity.max}
+          onClose={() => setCreating(false)}
+          // The action already switched the cookie to the new company, so a
+          // full reload is what actually puts the user inside it — same
+          // reasoning as handleSwitch above.
+          onCreated={() => window.location.reload()}
+        />
       )}
 
       {managing && currentTeam && (
@@ -272,6 +327,23 @@ function TeamGlyph({ small = false }: { small?: boolean }) {
       <circle cx="10" cy="7" r="4" />
       <path d="M21 21v-2a4 4 0 0 0-3-3.87" />
       <path d="M17 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+}
+
+function PlusGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M12 5v14M5 12h14" />
     </svg>
   );
 }

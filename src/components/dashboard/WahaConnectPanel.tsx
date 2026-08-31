@@ -21,6 +21,7 @@ import {
   type WahaStatus,
 } from "@/app/dashboard/integrations/waha-actions";
 import { restartWahaSessionAction } from "@/app/dashboard/integrations/waha-health-actions";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 const POLL_MS = 3000;
 
@@ -41,6 +42,8 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
   const [status, setStatus] = React.useState<WahaStatus | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  /** QA 31/08 §12 — disconnect is confirmed, never immediate. */
+  const [confirmDisconnect, setConfirmDisconnect] = React.useState(false);
 
   const refresh = React.useCallback(async () => {
     try {
@@ -77,7 +80,15 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
     setBusy(false);
   }
 
+  /**
+   * QA 31/08 §12 — "the account should not be disconnected immediately without
+   * confirmation." Disconnecting deletes the WAHA session, which means the
+   * customer has to re-pair by scanning a QR from the physical phone. That is
+   * not something to lose to a misclick, so it goes through the shared
+   * ConfirmDialog in `danger` tone (which focuses CANCEL, not confirm).
+   */
   async function onDisconnect() {
+    setConfirmDisconnect(false);
     setBusy(true);
     setError(null);
     const res = await disconnectWahaAction();
@@ -168,7 +179,7 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
         {status?.configured && (
           <button
             type="button"
-            onClick={onDisconnect}
+            onClick={() => setConfirmDisconnect(true)}
             disabled={busy}
             className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
           >
@@ -176,6 +187,18 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
           </button>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmDisconnect}
+        tone="danger"
+        busy={busy}
+        title="לנתק את הוואטסאפ?"
+        body="החיבור לוואטסאפ ינותק והשיחות יפסיקו להתעדכן במערכת. כדי לחבר מחדש תצטרכו לסרוק שוב קוד QR מהטלפון. השיחות שכבר נשמרו יישארו במערכת."
+        confirmLabel="ניתוק"
+        cancelLabel="ביטול"
+        onConfirm={() => void onDisconnect()}
+        onCancel={() => setConfirmDisconnect(false)}
+      />
     </div>
   );
 }

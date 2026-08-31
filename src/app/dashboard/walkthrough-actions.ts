@@ -32,7 +32,7 @@ export async function getWalkthroughStateAction(): Promise<WalkthroughState> {
     const userId = claims?.claims?.sub as string | undefined;
     if (!userId) return EMPTY;
 
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("profiles")
       .select("walkthroughs_disabled, walkthrough_state")
       .eq("id", userId)
@@ -40,6 +40,25 @@ export async function getWalkthroughStateAction(): Promise<WalkthroughState> {
         walkthroughs_disabled: boolean | null;
         walkthrough_state: Record<string, string> | null;
       }>();
+
+    // QA 31/08 §8 — "after logging out and logging back in the tutorial appears
+    // again as if the user is new."
+    //
+    // The state itself is stored correctly (per user, on `profiles`), so the
+    // replay is a READ failure, not a write one: supabase-js does not throw on
+    // a query error, it returns `{ data: null, error }`. The old code destructured
+    // `data` only, so any error — most likely `walkthrough_state` not existing
+    // yet, because the migration that adds the two columns has not been applied
+    // to that environment — silently became "this user has seen nothing", and
+    // the tour replayed on every single login.
+    //
+    // Handled the same way as the catch below, and for the same reason: a
+    // transient read error must not replay a tour someone already dismissed.
+    // Better a missed tutorial than a nagging one.
+    if (error) {
+      console.error("walkthrough state read failed", error.message);
+      return { disabled: true, seen: [] };
+    }
 
     return {
       disabled: data?.walkthroughs_disabled ?? false,

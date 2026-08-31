@@ -121,6 +121,29 @@ export async function listContacts(): Promise<Contact[]> {
   return (data as ContactRow[]).map(rowToContact);
 }
 
+/**
+ * One contact by id — QA 31/08 §20.
+ *
+ * Added for the WhatsApp conversation header, which opens the shared contact
+ * drawer for whichever contact matched the chat. `listContacts()` would have
+ * worked, but pulling a team's entire contact book (up to 5,000 rows on the
+ * צמיחה plan) across the wire to render one drawer is not a reasonable way to
+ * fetch a single record.
+ */
+export async function getContact(id: string): Promise<Contact | null> {
+  if (!(await crmReadAllowed())) return null;
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return null;
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("contacts")
+    .select(SELECT)
+    .eq("team_id", teamId)
+    .eq("id", id)
+    .maybeSingle<ContactRow>();
+  return data ? rowToContact(data) : null;
+}
+
 /** Lee brief §6 — meetings-per-contact counts for the kanban card
  *  indicators (tasks/projects counts derive client-side from data the
  *  contacts page already loads). */

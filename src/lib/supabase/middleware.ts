@@ -1,6 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { bypassesSessionAuth } from "@/lib/auth/session-bypass-routes";
+import {
+  isOnboardingRoute,
+  isPostSignupRoute,
+} from "@/lib/onboarding/funnel";
 
 const PUBLIC_ROUTES = [
   "/login",
@@ -28,8 +32,9 @@ const isPublic = (pathname: string) =>
   PUBLIC_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ||
   bypassesSessionAuth(pathname);
 
-const isOnboardingRoute = (pathname: string) =>
-  pathname === "/onboarding" || pathname.startsWith("/onboarding/");
+// The funnel's route order and its post-completion allowlist live in
+// lib/onboarding/funnel so they can be tested — see the note there on why a
+// wrong entry in that list is invisible rather than loud.
 
 /**
  * The Super Admin console (Super Admin spec §3).
@@ -138,15 +143,19 @@ export async function updateSession(request: NextRequest) {
     }
 
     // Already onboarded but trying to revisit onboarding → bounce home.
-    // Exception: /onboarding/processing and /onboarding/plan are the
-    // post-completion screens that run *after* onboarding_completed is flipped
-    // to true.
-    if (
-      onboarded &&
-      isOnboardingRoute(pathname) &&
-      pathname !== "/onboarding/processing" &&
-      pathname !== "/onboarding/plan"
-    ) {
+    //
+    // Exception: the tail of the funnel runs *after* `onboarding_completed` is
+    // flipped to true, so those routes must stay reachable to an onboarded
+    // user or they are skipped rather than shown.
+    //
+    // QA 31/08 §7 — /onboarding/integrations was missing from this list, and
+    // that (not the דלג button) is what "skipping the Excel step also skips
+    // Google / WhatsApp / Facebook" actually was. `completeOnboarding` sets the
+    // flag, /processing refreshes the session and pushes to /integrations, and
+    // this branch then redirected straight to /dashboard. It fired whether the
+    // import was completed OR skipped — nobody was reaching the integrations
+    // step at all, and /onboarding/plan after it was equally unreachable.
+    if (onboarded && isOnboardingRoute(pathname) && !isPostSignupRoute(pathname)) {
       const url = request.nextUrl.clone();
       url.pathname = "/dashboard";
       url.search = "";

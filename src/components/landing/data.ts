@@ -3,6 +3,12 @@
  * place so the section components stay presentational. Hebrew (RTL) throughout.
  */
 
+import {
+  BILLING_PLANS,
+  FAIR_USE_FOOTNOTE,
+  SEAT_PRICING_NOTE,
+} from "@/lib/db/settings-types";
+
 export const IMG = (n: number, ext: "png" | "jpg" = "png") =>
   `/landing/testinomial/avatar.svg`;
 
@@ -246,6 +252,21 @@ export const TESTIMONIALS = [
 
 /* ---------- Pricing ---------- */
 
+/**
+ * QA 31/08 §2 — the landing cards and the in-app package screen must show the
+ * same packages.
+ *
+ * They did not: this file used to carry its own hand-written catalogue
+ * (התחלה ₪0 / צמיחה ₪49.9 / מתקדם ₪89.9) which had drifted a whole pricing
+ * revision behind the application (בסיסי ₪79 / צמיחה ₪129 / מתקדם ₪199, and no
+ * free tier at all). Two hand-maintained lists will always drift again, so the
+ * fix is not to retype the new numbers here — it is to delete the second list.
+ *
+ * `BILLING_PLANS` is now the only place a package is described. It is already
+ * client-safe (pure data, no server imports) and is the same module the
+ * in-app PlanPicker reads, so the landing page cannot fall behind again.
+ */
+
 export type Plan = {
   name: string;
   monthly: number;
@@ -255,51 +276,28 @@ export type Plan = {
   features: { text: string; included: boolean }[];
 };
 
-// Ordered right→left for the RTL grid: התחלה (right), צמיחה (center, featured),
-// מתקדם (left).
-export const PLANS: Plan[] = [
-  {
-    name: "התחלה",
-    monthly: 0,
-    tagline: "המסלול הבסיסי להתנסות במערכת.",
-    cta: "התוכנית הנוכחית שלך",
-    features: [
-      { text: "ניהול לידים ואנשי קשר", included: true },
-      { text: "ניהול משימות ותזכורות", included: true },
-      { text: "העוזר החכם (AI)", included: false },
-      { text: "אוטומציות ופולואפים", included: false },
-      { text: "חיבור ערוצים חיצוניים", included: false },
-    ],
-  },
-  {
-    name: "צמיחה",
-    monthly: 49.9,
-    tagline: "מיועד לעסקים שרוצים לגדול מהר וחכם יותר.",
-    featured: true,
-    cta: "נסו 30 ימים בחינם",
-    features: [
-      { text: "כל מה שבמסלול ההתחלה", included: true },
-      { text: "העוזר החכם (AI) ללא הגבלה", included: true },
-      { text: "אוטומציות ופולואפים חכמים", included: true },
-      { text: "חיבור כל ערוצי הפנייה", included: true },
-      { text: "ניהול מסמכים והצעות מחיר", included: true },
-      { text: "תמיכה מועדפת", included: false },
-    ],
-  },
-  {
-    name: "מתקדם",
-    monthly: 89.9,
-    tagline: "לעסקים וחברות גדולות.",
-    cta: "נסו 30 ימים בחינם",
-    features: [
-      { text: "כל מה שבמסלול הצמיחה", included: true },
-      { text: "משתמשים וצוותים ללא הגבלה", included: true },
-      { text: "הרשאות וניהול תפקידים", included: true },
-      { text: "דוחות וניתוחים מתקדמים", included: true },
-      { text: "מנהל לקוח אישי", included: true },
-    ],
-  },
-];
+/** Every tier is paid now, and each one carries the 30-day trial the FAQ on
+ *  this same page promises. There is no longer a "current plan" card. */
+const PLAN_CTA = "נסו 30 ימים בחינם";
+
+// Ordered right→left for the RTL grid: בסיסי (right), צמיחה (center,
+// featured), מתקדם (left) — which is the order BILLING_PLANS already declares.
+export const PLANS: Plan[] = BILLING_PLANS.map((plan) => ({
+  name: plan.name,
+  monthly: plan.priceMonthly,
+  tagline: plan.description,
+  featured: plan.highlight,
+  cta: PLAN_CTA,
+  features: plan.features.map((f) => ({ text: f.label, included: f.included })),
+}));
+
+/** §11 — the per-seat line the in-app cards carry, repeated here so the
+ *  advertised price and the billed price agree. */
+export const PLAN_SEAT_NOTE = SEAT_PRICING_NOTE;
+
+/** §6 — the asterisk on every "ללא הגבלה" bullet has to be footnoted wherever
+ *  those bullets are rendered, and they are rendered here now. */
+export const PLAN_FAIR_USE_NOTE = FAIR_USE_FOOTNOTE;
 
 /* ---------- FAQ ---------- */
 

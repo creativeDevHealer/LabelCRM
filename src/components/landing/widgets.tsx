@@ -11,7 +11,14 @@ import {
 } from "@/components/icons";
 import { Logo, SoftCta } from "./primitives";
 import { Stagger } from "./Stagger";
-import { NAV_LINKS, TESTIMONIALS, PLANS, FAQ } from "./data";
+import {
+  NAV_LINKS,
+  TESTIMONIALS,
+  PLANS,
+  PLAN_SEAT_NOTE,
+  PLAN_FAIR_USE_NOTE,
+  FAQ,
+} from "./data";
 
 /* ============================ Navbar ============================ */
 
@@ -422,12 +429,10 @@ export function PricingCards() {
         </div>
       </div>
 
-      <Stagger variant="scale" step={110} className="grid items-center gap-4 lg:grid-cols-3">
+      <Stagger variant="scale" step={110} className="grid items-stretch gap-4 lg:grid-cols-3">
         {PLANS.map((plan) => {
           const price = yearly ? plan.monthly * 0.6 : plan.monthly;
-          const priceLabel =
-            price === 0 ? "0" : price.toFixed(2).replace(/\.00$/, "");
-          const isFree = plan.monthly === 0;
+          const priceLabel = price.toFixed(2).replace(/\.00$/, "");
           return (
             <div
               key={plan.name}
@@ -474,7 +479,7 @@ export function PricingCards() {
               </div>
 
               <ul
-                className={`flex flex-col gap-3.5 ${
+                className={`mb-8 flex flex-col gap-3.5 ${
                   plan.featured
                     ? "mt-6"
                     : "mt-6 border-t border-[rgba(36,36,36,0.1)] pt-6"
@@ -505,12 +510,10 @@ export function PricingCards() {
 
               <Link
                 href="/signup"
-                className={`mt-8 inline-flex h-[52px] w-full items-center justify-center gap-2 rounded-full text-[15px] font-medium transition-colors ${
+                className={`mt-auto inline-flex h-[52px] w-full items-center justify-center gap-2 rounded-full pt-0 text-[15px] font-medium transition-colors ${
                   plan.featured
                     ? "border border-black bg-[var(--color-primary)] text-white hover:opacity-90"
-                    : isFree
-                      ? "bg-[var(--color-primary-bg)] text-[var(--color-fg)] hover:brightness-95"
-                      : "border border-[var(--color-border)] bg-white text-[var(--color-fg)] hover:bg-white/60"
+                    : "border border-[var(--color-border)] bg-white text-[var(--color-fg)] hover:bg-white/60"
                 }`}
               >
                 {plan.cta}
@@ -520,6 +523,20 @@ export function PricingCards() {
           );
         })}
       </Stagger>
+
+      {/* QA 31/08 §2 — the two qualifiers the in-app cards carry travel with
+          the packages. The seat line is part of the advertised price (§11) and
+          the fair-use note is what the "ללא הגבלה*" asterisks refer to (§6);
+          showing the tiers without them would make the landing page a
+          different offer from the one the app actually sells. */}
+      <div className="mt-8 flex flex-col items-center gap-1.5 text-center">
+        <p className="text-[13px] font-medium text-[var(--color-fg-muted)]">
+          {PLAN_SEAT_NOTE}
+        </p>
+        <p className="max-w-[640px] text-[12px] leading-relaxed text-[var(--color-fg-subtle)]">
+          {PLAN_FAIR_USE_NOTE}
+        </p>
+      </div>
     </div>
   );
 }

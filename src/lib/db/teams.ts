@@ -534,6 +534,75 @@ export async function removeMembership(input: {
 }
 
 /** Rename a team. RLS restricts the update to the team owner. */
+/**
+ * QA 31/08 §9 — the maximum number of companies one person may create.
+ *
+ * Mirrored from the `enforce_team_creation_limit()` trigger so the UI can say
+ * "9 of 10 used" and disable the button BEFORE a round trip. The trigger stays
+ * the authority: this constant is a label, not the enforcement.
+ */
+export const MAX_OWNED_TEAMS = 10;
+
+/** How many teams this user owns, for the §9 cap. Membership in someone
+ *  else's team does not count — see the trigger comment for why. */
+export async function countOwnedTeams(): Promise<number> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return 0;
+  const { count } = await supabase
+    .from("teams")
+    .select("id", { count: "exact", head: true })
+    .eq("owner_user_id", userId);
+  return count ?? 0;
+}
+
+/**
+ * Create a new team / company — QA 31/08 §9.
+ *
+ * The owner membership, the per-team `system_settings` row and the 10-team cap
+ * are all handled by triggers on `teams` (see 20260901120000), so this is a
+ * single insert and cannot half-succeed.
+ *
+ * The new team deliberately starts with NO subscription. §11 is explicit that
+ * "if the user creates another team/company, that second team should require
+ * its own subscription", and `billing_subscriptions` is keyed by team, so the
+ * paywall applies to it the moment the user switches in. Nothing here needs to
+ * grant or copy access from the team they created it from.
+ */
+export async function createTeam(
+  name: string,
+): Promise<{ team?: Team; error?: string }> {
+  const clean = name.trim();
+  if (!clean) return { error: "יש להזין שם צוות" };
+  if (clean.length > 80) return { error: "שם הצוות ארוך מדי" };
+
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "לא מחובר" };
+
+  const { data, error } = await supabase
+    .from("teams")
+    .insert({ owner_user_id: userId, name: clean })
+    .select("id, owner_user_id, name, slug, created_at")
+    .maybeSingle();
+
+  if (error) {
+    // The trigger raises P0001 with a TEAM_LIMIT_REACHED marker. Translate it
+    // rather than leaking the raw Postgres text at the user.
+    if (error.message.includes("TEAM_LIMIT_REACHED")) {
+      return {
+        error: `לא ניתן ליצור יותר מ-${MAX_OWNED_TEAMS} צוותים.`,
+      };
+    }
+    return { error: error.message };
+  }
+  if (!data) return { error: "יצירת הצוות נכשלה" };
+
+  return { team: mapTeam(data as TeamRow) };
+}
+
 export async function renameTeam(
   teamId: string,
   name: string,

@@ -18,6 +18,12 @@ import { useEffect } from "react";
  *
  * The panel override is desktop-only: under 768px the vendor pins the panel to
  * both edges (full-width), and we don't want to undo that.
+ *
+ * QA 31/08 §1 — `bottom` is pinned here too, even though 20px is already the
+ * vendor's value. The AI assistant button sits directly above this toolbar at a
+ * hard-coded 92px (see AssistantWidget), and that clearance is only correct
+ * while the toolbar stays in the corner. Pinning it means a vendor-side config
+ * change cannot silently slide the two back on top of each other.
  */
 const OVERRIDE_ID = "negishot-position-override";
 
@@ -25,6 +31,7 @@ const OVERRIDE_CSS = `
   #negishot-widget {
     right: auto !important;
     left: 20px !important;
+    bottom: 20px !important;
   }
 
   @media (min-width: 769px) {

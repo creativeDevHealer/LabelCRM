@@ -11,7 +11,12 @@
 
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { trackEvent } from "@/lib/analytics/events";
-import { isLidChatId, resolveLidPhone, sessionNameFor } from "@/lib/waha/client";
+import {
+  isLidChatId,
+  pushNameFrom,
+  resolveLidPhone,
+  sessionNameFor,
+} from "@/lib/waha/client";
 
 /** The `message` event payload fields we actually use. */
 export type WahaMessagePayload = {
@@ -53,29 +58,14 @@ export function phoneFromChatId(chatId: string): string | null {
 }
 
 /**
- * The counterparty's WhatsApp display name.
+ * Re-exported from the WAHA client, where it now lives.
  *
- * `notifyName` is the field WAHA documents, but the GOWS engine leaves it unset
- * on plenty of events while still carrying the same value at
- * `_data.Info.PushName`. Reading only the documented field is why every chat in
- * the inbox rendered as "שיחה ללא שם".
+ * It moved because `normaliseWahaMessage` needs it too, and this module
+ * already imports from the client — pulling it the other way would have made
+ * the two files import each other. Kept exported here so the history importer
+ * and the webhook, which both read it from this module, are unaffected.
  */
-export function pushNameFrom(payload: {
-  notifyName?: unknown;
-  _data?: unknown;
-}): string | null {
-  // Deliberately loose about its input: the webhook hands us a typed payload,
-  // while the history importer has raw WAHA records straight off the wire.
-  // Both carry the name in the same two places.
-  const direct =
-    typeof payload.notifyName === "string" ? payload.notifyName.trim() : "";
-  if (direct) return direct;
-
-  const info = (payload._data as { Info?: { PushName?: unknown } } | undefined)
-    ?.Info;
-  const push = typeof info?.PushName === "string" ? info.PushName.trim() : "";
-  return push || null;
-}
+export { pushNameFrom };
 
 function toIso(timestamp?: number): string {
   // WAHA sends seconds; guard against a provider that switches to millis.
@@ -101,12 +91,13 @@ export async function storeWhatsAppMessage(
   const chatId = (outgoing ? payload.to : payload.from)?.trim();
   if (!externalId || !chatId) return false;
 
-  // Group chats are out of scope for now — the CRM maps conversations to
-  // contacts, and a group has no single counterparty.
-  if (chatId.endsWith("@g.us")) {
-    console.info("[waha] ignoring group message", { chatId, externalId });
-    return false;
-  }
+  // QA 31/08 §14 — group chats used to be dropped here ("the CRM maps
+  // conversations to contacts, and a group has no single counterparty"). They
+  // are stored now and marked as groups, so the inbox can offer the
+  // All | Private | Groups filter the client asked for. The "no single
+  // counterparty" observation is still true, which is why a group row carries
+  // no phone and is never matched to a CRM contact.
+  const isGroup = chatId.endsWith("@g.us");
 
   const sentAt = toIso(payload.timestamp);
   const body = payload.body ?? null;
@@ -114,18 +105,31 @@ export async function storeWhatsAppMessage(
   // `@c.us` carries the number in the id itself; `@lid` does not, and has to be
   // resolved against the engine's mapping or the conversation shows up with no
   // number at all. One lookup per new chat, cached thereafter.
-  const phone =
-    phoneFromChatId(chatId) ??
-    (isLidChatId(chatId)
-      ? await resolveLidPhone(sessionNameFor(workspaceUserId), chatId)
-      : null);
+  //
+  // Skipped entirely for a group: "972501234567-1699999999@g.us" would parse
+  // into a plausible-looking number that belongs to whoever created the group,
+  // and §19 would then match a whole group thread onto that person's contact.
+  const phone = isGroup
+    ? null
+    : (phoneFromChatId(chatId) ??
+      (isLidChatId(chatId)
+        ? await resolveLidPhone(sessionNameFor(workspaceUserId), chatId)
+        : null));
 
   // The counterparty's name. `notifyName` is the documented field, but GOWS
   // only populates it on some events — the same name is always present deeper
   // in the raw payload as `Info.PushName`, so fall back to that rather than
   // leaving the row nameless. Never taken from our OWN outgoing messages,
   // where the push name is the account holder's, not the contact's.
-  const senderName = outgoing ? null : pushNameFrom(payload);
+  const pushName = outgoing ? null : pushNameFrom(payload);
+
+  // In a group the push name is the INDIVIDUAL who spoke, not the
+  // conversation. Using it as the chat's display name would rename the group
+  // to whoever posted last. It goes on the message instead, so the thread can
+  // attribute each line; the group's own subject comes from history import,
+  // which reads it from the chat listing.
+  const chatDisplayName = isGroup ? null : pushName;
+  const senderName = isGroup ? pushName : null;
 
   // Identity only. The conversation preview is written separately below,
   // because this upsert runs before the message-level dedupe and would
@@ -137,8 +141,9 @@ export async function storeWhatsAppMessage(
       {
         workspace_user_id: workspaceUserId,
         chat_id: chatId,
+        is_group: isGroup,
         ...(phone ? { phone } : {}),
-        ...(senderName ? { display_name: senderName } : {}),
+        ...(chatDisplayName ? { display_name: chatDisplayName } : {}),
         updated_at: new Date().toISOString(),
       },
       { onConflict: "workspace_user_id,chat_id" },
@@ -181,6 +186,7 @@ export async function storeWhatsAppMessage(
         body,
         message_type: payload.type ?? "chat",
         media_url: payload.media?.url ?? null,
+        sender_name: senderName,
         sent_at: sentAt,
         raw: payload as unknown as Record<string, unknown>,
       },
@@ -220,7 +226,19 @@ export async function storeWhatsAppMessage(
  */
 export async function recordOutboundMessage(
   workspaceUserId: string,
-  opts: { chatRowId: string; chatId: string; body: string; externalId: string },
+  opts: {
+    chatRowId: string;
+    chatId: string;
+    body: string;
+    externalId: string;
+    /** QA 31/08 §17 — 'image' | 'document' | 'audio' | … for an attachment.
+     *  Defaults to a plain text message. */
+    messageType?: string;
+    /** What the conversation list should show as the preview. An attachment
+     *  has no text of its own, so the caller supplies "📷 תמונה" rather than
+     *  letting the preview go blank and the thread look empty. */
+    preview?: string;
+  },
 ): Promise<void> {
   const admin = tryCreateAdminClient();
   if (!admin) return;
@@ -234,7 +252,7 @@ export async function recordOutboundMessage(
       chat_id: opts.chatId,
       direction: "out",
       body: opts.body,
-      message_type: "chat",
+      message_type: opts.messageType ?? "chat",
       sent_at: now,
     },
     { onConflict: "workspace_user_id,external_id" },
@@ -242,7 +260,11 @@ export async function recordOutboundMessage(
 
   const { data: chat } = await admin
     .from("whatsapp_chats")
-    .update({ last_message_at: now, last_message_text: opts.body, updated_at: now })
+    .update({
+      last_message_at: now,
+      last_message_text: opts.preview ?? opts.body,
+      updated_at: now,
+    })
     .eq("id", opts.chatRowId)
     .select("team_id")
     .maybeSingle<{ team_id: string | null }>();

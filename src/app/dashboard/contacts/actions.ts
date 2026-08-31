@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import {
   createContact,
   createContacts,
+  getContact,
   updateContact,
   deleteContacts,
   listContacts,
@@ -21,6 +22,14 @@ export async function listContactsAction(): Promise<Contact[]> {
   const gate = await billingReadGateError();
   if (gate) return [];
   return listContacts();
+}
+
+/** One contact — QA 31/08 §20, for the WhatsApp header's "open contact"
+ *  action, which knows an id and needs the full record to fill the drawer. */
+export async function getContactAction(id: string): Promise<Contact | null> {
+  const gate = await billingReadGateError();
+  if (gate) return null;
+  return getContact(id);
 }
 
 // Each action verifies auth/ownership inside the data layer (RLS + the

@@ -29,6 +29,7 @@ import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
 import { consumeGraceAction, getCurrentGrace } from "@/lib/billing/grace";
 import { isTranzilaConfigured } from "@/lib/tranzila/client";
+import { activePaymentProvider, isStripeConfigured } from "@/lib/stripe/config";
 import { currentImpersonation } from "@/lib/superadmin/impersonation";
 
 export const BILLING_REQUIRED_MESSAGE =
@@ -40,9 +41,26 @@ export const BILLING_REQUIRED_MESSAGE =
 export const BILLING_GRACE_SPENT_MESSAGE =
   "תקופת ההתנסות ללא כרטיס הסתיימה. יש להוסיף אמצעי תשלום כדי להמשיך.";
 
-/** Whether the paywall is switched on for this deploy. */
+/**
+ * Whether the paywall is switched on for this deploy.
+ *
+ * The second condition is what keeps a keyless dev install ungated: with no
+ * payment provider there is no way to buy your way out, so enforcing would lock
+ * us out of our own app.
+ *
+ * QA 31/08 §11 — it used to read `isTranzilaConfigured()` specifically, from
+ * when Tranzila was the only provider. That had become a live trap: §1.4 moves
+ * new subscriptions to Stripe, and the moment a deploy ran Stripe without
+ * Tranzila keys the paywall silently switched OFF for everyone — which is
+ * exactly the enforcement "1 team = 1 subscription" depends on. Asking the
+ * provider resolver instead means the gate follows the cutover.
+ */
 export function billingEnforced(): boolean {
-  return process.env.BILLING_ENFORCE === "true" && isTranzilaConfigured();
+  if (process.env.BILLING_ENFORCE !== "true") return false;
+  const provider = activePaymentProvider();
+  if (provider === "stripe") return isStripeConfigured();
+  if (provider === "payplus") return !!process.env.PAYPLUS_API_KEY?.trim();
+  return isTranzilaConfigured();
 }
 
 /**

@@ -105,7 +105,9 @@ export type ContactOrigin =
   | "api"
   | "ai"
   | "facebook"
-  | "webhook";
+  | "webhook"
+  /** QA 31/08 §24 — created from a WhatsApp conversation. */
+  | "whatsapp";
 
 /**
  * Baseline attribution per origin. Values are deliberately English and stable:
@@ -120,6 +122,7 @@ const ORIGIN_UTM: Record<ContactOrigin, Partial<ContactUtm>> = {
   ai: { platform: "Label AI", medium: "assistant" },
   facebook: { platform: "Facebook" },
   webhook: { platform: "Landing Page", medium: "webhook" },
+  whatsapp: { platform: "WhatsApp", source: "Inbox", medium: "whatsapp" },
 };
 
 /**

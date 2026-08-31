@@ -116,9 +116,12 @@ export async function importWhatsAppHistory(opts: {
   let importedMessages = 0;
 
   for (const chat of chats) {
-    // Groups are out of scope for the same reason as the webhook path: the CRM
-    // maps a conversation to one counterparty.
-    if (chat.chatId.endsWith("@g.us")) continue;
+    // QA 31/08 §14 — groups are imported now rather than skipped. Marked as
+    // groups and left without a phone number, for the same reason as the
+    // webhook path: a group id parses into a plausible number belonging to
+    // whoever created it, and §19 would then match the whole thread onto that
+    // person's CRM contact.
+    const isGroup = chat.chatId.endsWith("@g.us");
 
     let raw: Record<string, unknown>[];
     try {
@@ -137,11 +140,12 @@ export async function importWhatsAppHistory(opts: {
     // Same LID problem as the live webhook path: a `@lid` conversation carries
     // no number in its id, so it has to be resolved or the imported chat lands
     // with a blank phone and no title.
-    const phone =
-      phoneFromChatId(chat.chatId) ??
-      (isLidChatId(chat.chatId)
-        ? await resolveLidPhone(opts.session, chat.chatId)
-        : null);
+    const phone = isGroup
+      ? null
+      : (phoneFromChatId(chat.chatId) ??
+        (isLidChatId(chat.chatId)
+          ? await resolveLidPhone(opts.session, chat.chatId)
+          : null));
 
     // WAHA's chat list often has no name for a LID conversation, but the
     // messages it just returned carry the sender's push name.
@@ -149,13 +153,20 @@ export async function importWhatsAppHistory(opts: {
     // Read from `raw`, NOT from `messages`: `normaliseWahaMessage` keeps only
     // the fields the inbox renders and drops `_data`, so looking for the name
     // on the normalised shape would silently always find nothing.
-    const name =
-      chat.name?.trim() ||
-      raw
-        .filter((m) => (m as { fromMe?: boolean }).fromMe !== true)
-        .map((m) => pushNameFrom(m as { notifyName?: unknown; _data?: unknown }))
-        .find(Boolean) ||
-      null;
+    // The chat listing carries a group's SUBJECT, which is the only place it
+    // is available — a group message payload only names the individual sender.
+    // So for a group the listing name is the whole answer and the push-name
+    // fallback is skipped; using it would title the group after a member.
+    const name = isGroup
+      ? chat.name?.trim() || null
+      : chat.name?.trim() ||
+        raw
+          .filter((m) => (m as { fromMe?: boolean }).fromMe !== true)
+          .map((m) =>
+            pushNameFrom(m as { notifyName?: unknown; _data?: unknown }),
+          )
+          .find(Boolean) ||
+        null;
     const newest = messages.reduce<number | undefined>(
       (max, m) =>
         m.timestamp && (!max || m.timestamp > max) ? m.timestamp : max,
@@ -169,6 +180,7 @@ export async function importWhatsAppHistory(opts: {
           workspace_user_id: opts.workspaceUserId,
           team_id: opts.teamId,
           chat_id: chat.chatId,
+          is_group: isGroup,
           ...(phone ? { phone } : {}),
           ...(name ? { display_name: name } : {}),
           updated_at: new Date().toISOString(),
@@ -192,6 +204,9 @@ export async function importWhatsAppHistory(opts: {
       direction: m.fromMe ? "out" : "in",
       body: m.body,
       message_type: m.type,
+      // Group threads need per-line attribution; a 1:1 thread does not, and
+      // storing the counterparty's name on every row would be noise.
+      sender_name: isGroup && !m.fromMe ? m.senderName : null,
       sent_at: toIso(m.timestamp),
       raw: m as unknown as Record<string, unknown>,
     }));

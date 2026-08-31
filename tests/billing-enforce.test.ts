@@ -57,7 +57,7 @@ beforeEach(() => {
 });
 
 describe("billingEnforced", () => {
-  it("is off unless the flag is set AND Tranzila is configured", () => {
+  it("is off unless the flag is set AND a payment provider is configured", () => {
     isTranzilaConfigured.mockReturnValue(true);
     expect(billingEnforced()).toBe(false); // flag unset
 
@@ -67,6 +67,27 @@ describe("billingEnforced", () => {
 
     isTranzilaConfigured.mockReturnValue(true);
     expect(billingEnforced()).toBe(true);
+  });
+
+  it("follows the ACTIVE provider, not Tranzila specifically", () => {
+    // QA 31/08 §11 — this was a live trap. The check used to be
+    // `isTranzilaConfigured()` alone, from when Tranzila was the only
+    // provider. §1.4 moves new subscriptions to Stripe, so the first deploy
+    // running Stripe without Tranzila keys would have silently switched the
+    // paywall OFF for every customer — and the paywall is precisely what makes
+    // "1 team = 1 subscription" mean anything.
+    process.env.BILLING_ENFORCE = "true";
+    process.env.PAYMENT_PROVIDER = "stripe";
+    isTranzilaConfigured.mockReturnValue(false);
+
+    process.env.STRIPE_SECRET_KEY = "";
+    expect(billingEnforced()).toBe(false); // Stripe chosen but unkeyed
+
+    process.env.STRIPE_SECRET_KEY = "sk_test_x";
+    expect(billingEnforced()).toBe(true); // keyed — enforce, Tranzila absent
+
+    delete process.env.PAYMENT_PROVIDER;
+    delete process.env.STRIPE_SECRET_KEY;
   });
 });
 

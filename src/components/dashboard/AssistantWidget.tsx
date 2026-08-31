@@ -29,6 +29,23 @@ import { AI_WIDGET_TOOLTIP } from "@/lib/walkthrough/tours";
  * navigation. That is the same physical corner an LTR product would use for
  * the opposite reason.
  *
+ * QA 31/08 §1 — the Negishot accessibility toolbar claims the SAME corner
+ * (see AccessibilityWidgetPosition), so the two buttons were pinned to the
+ * same pixel. They are stacked vertically now rather than moved apart:
+ *
+ *   bottom  20px .. 72px   accessibility toolbar (the corner itself)
+ *   bottom  92px .. 148px  this button
+ *   bottom 164px ..        this panel / first-use tooltip, opening upward
+ *
+ * The accessibility toolbar keeps the corner deliberately. It is a compliance
+ * surface that must stay reachable at all times, and anchoring the assistant
+ * ABOVE it means the chat panel — which opens upward from 164px — can never
+ * cover it. The reverse arrangement looked tidier and failed exactly there.
+ *
+ * The offsets are absolute rather than derived because the toolbar lives in a
+ * closed-to-us vendor shadow root: we cannot measure its height, so we reserve
+ * 72px of clearance for a control that renders at roughly 50-60px.
+ *
  * History is shared with the full page: both read and write the same
  * server-side conversation, so a question asked in the widget is still there
  * when the user opens the full assistant.
@@ -124,7 +141,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
           aria-modal="false"
           aria-label="העוזר האישי"
           ref={panelRef}
-          className="dialog-anim-card fixed bottom-24 left-5 z-[190] flex h-[min(620px,calc(100dvh-140px))] w-[min(420px,calc(100vw-40px))] flex-col overflow-hidden rounded-3xl bg-white shadow-[0_24px_70px_rgba(15,17,21,0.28)] ring-1 ring-[var(--color-border-soft)]"
+          className="dialog-anim-card fixed bottom-[164px] left-5 z-[190] flex h-[min(620px,calc(100dvh-212px))] w-[min(420px,calc(100vw-40px))] flex-col overflow-hidden rounded-3xl bg-white shadow-[0_24px_70px_rgba(15,17,21,0.28)] ring-1 ring-[var(--color-border-soft)]"
         >
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border-soft)] px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -174,7 +191,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
       {showTooltip && !open && (
         <div
           dir="rtl"
-          className="fixed bottom-[92px] left-5 z-[190] w-[min(280px,calc(100vw-40px))] rounded-2xl bg-[var(--color-fg)] px-4 py-3 text-[13px] font-medium leading-relaxed text-white shadow-[0_14px_40px_rgba(15,17,21,0.32)]"
+          className="fixed bottom-[164px] left-5 z-[190] w-[min(280px,calc(100vw-40px))] rounded-2xl bg-[var(--color-fg)] px-4 py-3 text-[13px] font-medium leading-relaxed text-white shadow-[0_14px_40px_rgba(15,17,21,0.32)]"
         >
           <div className="flex items-start gap-2">
             <span className="flex-1">{AI_WIDGET_TOOLTIP}</span>
@@ -209,7 +226,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
         }}
         aria-label={open ? "סגירת העוזר האישי" : "פתיחת העוזר האישי"}
         aria-expanded={open}
-        className="fixed bottom-5 left-5 z-[195] grid h-14 w-14 place-items-center rounded-full bg-[var(--color-primary)] text-white shadow-[0_10px_30px_rgba(140,120,255,0.45)] transition-transform hover:scale-105 active:scale-95"
+        className="fixed bottom-[92px] left-5 z-[195] grid h-14 w-14 place-items-center rounded-full bg-[var(--color-primary)] text-white shadow-[0_10px_30px_rgba(140,120,255,0.45)] transition-transform hover:scale-105 active:scale-95"
       >
         {open ? (
           <svg

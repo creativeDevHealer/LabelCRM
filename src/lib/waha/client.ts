@@ -335,6 +335,153 @@ export async function sendText(
   }
 }
 
+/* -------------------- Media + attachments (QA 31/08 §15–§17) -------------- */
+
+/**
+ * What WAHA accepts as an outgoing attachment: base64 rather than a URL.
+ *
+ * A URL would mean publishing the customer's file somewhere the WAHA server
+ * can reach — a public bucket, or a signed URL with a lifetime long enough to
+ * be useful and therefore long enough to leak. Base64 keeps the file inside
+ * the request that sends it and never gives it an address of its own. The cost
+ * is ~33% inflation on the wire, which is why `MAX_OUTBOUND_BYTES` is checked
+ * before we get here.
+ */
+type WahaOutboundFile = {
+  mimetype: string;
+  filename: string;
+  /** Base64, no data: prefix. */
+  data: string;
+};
+
+/**
+ * WhatsApp's own attachment ceiling is 16MB for media and 100MB for documents.
+ * 16MB is used for both: the app is a CRM, not a file-transfer product, and the
+ * base64 body of a 100MB document would be 133MB through two hops.
+ */
+export const MAX_OUTBOUND_BYTES = 16 * 1024 * 1024;
+
+/** The three send endpoints, keyed by the kind of thing being sent. */
+const SEND_ENDPOINT = {
+  image: "/api/sendImage",
+  file: "/api/sendFile",
+  voice: "/api/sendVoice",
+} as const;
+
+export type OutboundMediaKind = keyof typeof SEND_ENDPOINT;
+
+/**
+ * Send an attachment — image, document/other file, or a voice note.
+ *
+ * §15 note on voice: `/api/sendVoice` expects OGG/Opus, which is what WhatsApp
+ * itself uses for a push-to-talk note. Browsers do not agree on what they can
+ * record — Firefox produces `audio/ogg;codecs=opus`, Chrome and Safari produce
+ * `audio/webm` or `audio/mp4`. Rather than pretend, a voice send that WAHA
+ * rejects falls back to `/api/sendFile`: the recording still arrives and still
+ * plays, as an audio attachment rather than a true PTT bubble. Making every
+ * browser produce a real PTT note needs server-side transcoding (ffmpeg
+ * alongside WAHA), which is a deployment change, not a code one.
+ */
+export async function sendMedia(
+  session: string,
+  opts: {
+    kind: OutboundMediaKind;
+    chatId: string;
+    file: WahaOutboundFile;
+    /** Ignored for voice — WhatsApp voice notes carry no caption. */
+    caption?: string;
+  },
+): Promise<{ ok: boolean; id?: string; error?: string }> {
+  const send = async (kind: OutboundMediaKind) => {
+    const res = await waha<{ id?: string | { _serialized?: string } }>(
+      SEND_ENDPOINT[kind],
+      {
+        method: "POST",
+        body: {
+          session,
+          chatId: opts.chatId,
+          file: opts.file,
+          ...(kind !== "voice" && opts.caption
+            ? { caption: opts.caption }
+            : {}),
+        },
+      },
+    );
+    const raw = res?.id;
+    return typeof raw === "string" ? raw : raw?._serialized;
+  };
+
+  try {
+    return { ok: true, id: await send(opts.kind) };
+  } catch (err) {
+    if (opts.kind === "voice") {
+      // See the note above — degrade to a plain audio attachment.
+      console.warn("[waha] sendVoice failed, retrying as file", err);
+      try {
+        return { ok: true, id: await send("file") };
+      } catch (fallbackErr) {
+        return {
+          ok: false,
+          error:
+            fallbackErr instanceof Error
+              ? fallbackErr.message
+              : String(fallbackErr),
+        };
+      }
+    }
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Fetch a media file from the WAHA server on the browser's behalf.
+ *
+ * WAHA serves media from its own host behind the admin `X-Api-Key`, which is a
+ * server-wide credential — it must never reach a browser, and an <img src>
+ * pointing at WAHA would either 401 or require exposing it. So the app proxies:
+ * this reads the bytes server-side, and the route handler streams them back
+ * under the caller's own session and team scope.
+ *
+ * Returns null rather than throwing — a message whose media has expired off the
+ * WAHA server should render as a broken attachment, not a 500.
+ */
+export async function fetchMedia(
+  url: string,
+): Promise<{ body: ArrayBuffer; contentType: string } | null> {
+  const key = process.env.WAHA_API_KEY?.trim();
+  const base = baseUrl();
+  if (!key || !base) return null;
+
+  // Only ever fetch from the configured WAHA server. `media_url` comes from a
+  // webhook payload, and a payload is attacker-influenced input: without this
+  // check the proxy would fetch any URL a forged webhook chose to store, with
+  // our credentials attached — an SSRF straight out of the CRM.
+  if (!url.startsWith(`${base}/`)) {
+    console.warn("[waha] refusing to proxy off-server media", url);
+    return null;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const resp = await fetch(url, {
+      headers: { "X-Api-Key": key },
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    return {
+      body: await resp.arrayBuffer(),
+      contentType: resp.headers.get("content-type") ?? "application/octet-stream",
+    };
+  } catch (err) {
+    console.error("[waha] media fetch failed", err);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /* -------------------- History (existing conversations) -------------------- */
 
 /**
@@ -411,6 +558,31 @@ export async function fetchWahaChatMessages(
   return Array.isArray(rows) ? (rows as Record<string, unknown>[]) : [];
 }
 
+/**
+ * The counterparty's WhatsApp display name.
+ *
+ * `notifyName` is the field WAHA documents, but the GOWS engine leaves it unset
+ * on plenty of events while still carrying the same value at
+ * `_data.Info.PushName`. Reading only the documented field is why every chat in
+ * the inbox rendered as "שיחה ללא שם".
+ */
+export function pushNameFrom(payload: {
+  notifyName?: unknown;
+  _data?: unknown;
+}): string | null {
+  // Deliberately loose about its input: the webhook hands us a typed payload,
+  // while the history importer has raw WAHA records straight off the wire.
+  // Both carry the name in the same two places.
+  const direct =
+    typeof payload.notifyName === "string" ? payload.notifyName.trim() : "";
+  if (direct) return direct;
+
+  const info = (payload._data as { Info?: { PushName?: unknown } } | undefined)
+    ?.Info;
+  const push = typeof info?.PushName === "string" ? info.PushName.trim() : "";
+  return push || null;
+}
+
 /** Normalise one raw WAHA message into the fields history import stores. */
 export function normaliseWahaMessage(raw: Record<string, unknown>): {
   id: string;
@@ -420,7 +592,12 @@ export function normaliseWahaMessage(raw: Record<string, unknown>): {
   type: string;
   from: string;
   to: string;
+  /** Push name of whoever sent it. Only used for group attribution (§14). */
+  senderName: string | null;
+  /** WAHA-hosted media address, when the message carries an attachment. */
+  mediaUrl: string | null;
 } {
+  const media = raw.media as { url?: unknown } | undefined;
   return {
     id: serialisedId(raw.id),
     body: typeof raw.body === "string" ? raw.body : null,
@@ -429,5 +606,8 @@ export function normaliseWahaMessage(raw: Record<string, unknown>): {
     type: typeof raw.type === "string" ? raw.type : "chat",
     from: serialisedId(raw.from),
     to: serialisedId(raw.to),
+    senderName:
+      pushNameFrom(raw as { notifyName?: unknown; _data?: unknown }) || null,
+    mediaUrl: typeof media?.url === "string" ? media.url : null,
   };
 }
