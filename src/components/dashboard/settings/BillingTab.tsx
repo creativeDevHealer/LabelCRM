@@ -45,6 +45,15 @@ function planName(id: string): string {
   return BILLING_PLANS.find((p) => p.id === id)?.name ?? id;
 }
 
+/** Processor names as shown to the customer. Left in Latin script on purpose —
+ *  these are brand names, and they appear on the customer's card statement in
+ *  exactly this form. */
+const PROVIDER_NAME: Record<"stripe" | "payplus" | "tranzila", string> = {
+  stripe: "Stripe",
+  payplus: "PayPlus",
+  tranzila: "Tranzila",
+};
+
 export function BillingTab() {
   const [loading, setLoading] = React.useState(true);
   const [subscription, setSubscription] =
@@ -301,7 +310,7 @@ export function BillingTab() {
 
       {!configured && (
         <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-right text-[13px] text-amber-800">
-          מערכת התשלומים אינה מוגדרת בשרת (חסרים משתני סביבה של Tranzila).
+          {`מערכת התשלומים אינה מוגדרת בשרת (חסרים משתני סביבה של ${PROVIDER_NAME[provider]}).`}
         </div>
       )}
 
@@ -469,8 +478,12 @@ export function BillingTab() {
                   )}
                 </div>
               ) : null}
+              {/* Named from the live provider, not hardcoded: after the §1
+                  cutover this card sat on a Stripe subscription telling the
+                  customer their card was held by Tranzila, which never saw
+                  it. */}
               <p className="text-[13px] text-[var(--color-fg-muted)]">
-                כרטיס האשראי שמור באופן מאובטח אצל Tranzila וישמש לחיוב המנוי.
+                {`כרטיס האשראי שמור באופן מאובטח אצל ${PROVIDER_NAME[provider]} וישמש לחיוב המנוי.`}
               </p>
               <button
                 type="button"
@@ -478,7 +491,11 @@ export function BillingTab() {
                 onClick={() => void startCardUpdate()}
                 className="mt-4 inline-flex h-9 items-center rounded-xl bg-white px-4 text-[13px] font-semibold text-[var(--color-primary-strong)] ring-1 ring-[var(--color-border-soft)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
               >
-                {subscription?.cardLast4 ? "עדכון כרטיס" : "הוספת כרטיס"}
+                {provider === "stripe"
+                  ? "ניהול אמצעי תשלום"
+                  : subscription?.cardLast4
+                    ? "עדכון כרטיס"
+                    : "הוספת כרטיס"}
               </button>
             </div>
           )}

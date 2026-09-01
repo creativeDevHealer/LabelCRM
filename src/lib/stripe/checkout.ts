@@ -185,6 +185,18 @@ export async function createBillingPortalSession(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error("createBillingPortalSession failed", message);
+
+    // The portal refuses every request until a configuration is saved in the
+    // Stripe dashboard, and says so in a message no customer can act on. It is
+    // a setup gap, not a transient failure, so "try again" is actively wrong —
+    // it would have them clicking forever. Named explicitly so whoever sees it
+    // knows where to go.
+    if (/configuration/i.test(message)) {
+      return {
+        error:
+          "אזור החיוב אינו מוגדר עדיין ב-Stripe. יש להגדיר את Customer portal בלוח הבקרה של Stripe.",
+      };
+    }
     return { error: "פתיחת אזור החיוב נכשלה. נסו שוב." };
   }
 }
