@@ -10,6 +10,7 @@ import {
   type HostedFieldsCheckoutResult,
 } from "@/app/dashboard/settings/hosted-fields-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
+import { StripeCheckoutDialog } from "@/components/dashboard/StripeCheckoutDialog";
 import {
   skipEligibilityAction,
   skipPaymentAction,
@@ -48,6 +49,8 @@ export default function PlanPage() {
     { ok: true }
   > | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  /** Client secret of an open Embedded Checkout session, or null. */
+  const [stripeSecret, setStripeSecret] = React.useState<string | null>(null);
   // Null until the server answers. The skip control is deliberately absent
   // rather than disabled while we ask — offering it and then withdrawing it
   // would be worse than showing it a beat late.
@@ -102,9 +105,9 @@ export default function PlanPage() {
     // Capture UTM/fb context now (browser) for the server-side revenue events.
     captureAttribution();
 
-    // §1.4 — new subscriptions go through Stripe once it is configured.
-    // Redirect rather than modal, and the Meta InitiateCheckout fires on the
-    // session id Stripe hands back so attribution survives the bounce.
+    // §1.4 — new subscriptions go through Stripe once it is configured. The
+    // Meta InitiateCheckout fires on the session id Stripe hands back, so
+    // attribution survives either the dialog or the redirect fallback.
     if (stripeActive) {
       const stripeRes = await createStripeCheckoutAction({
         plan: "growth",
@@ -126,7 +129,11 @@ export default function PlanPage() {
         },
         eventId.initiateCheckout(stripeRes.sessionId),
       );
-      window.location.assign(stripeRes.url);
+      // Embedded opens the payment form in a dialog over this step; hosted is
+      // the fallback and still bounces to Stripe. InitiateCheckout has already
+      // fired on the session id either way, so attribution is identical.
+      if (stripeRes.kind === "embedded") setStripeSecret(stripeRes.clientSecret);
+      else window.location.assign(stripeRes.url);
       return;
     }
 
@@ -282,6 +289,12 @@ export default function PlanPage() {
           )}
         </div>
       </main>
+
+      <StripeCheckoutDialog
+        clientSecret={stripeSecret}
+        // Cancelling leaves the user on the plan step with nothing charged.
+        onClose={() => setStripeSecret(null)}
+      />
 
       {checkout && (
         <HostedFieldsCheckoutModal

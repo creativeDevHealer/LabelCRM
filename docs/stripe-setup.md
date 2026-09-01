@@ -139,8 +139,9 @@ reason.
 ## Verifying end to end
 
 1. `ENTITLEMENTS_ENFORCE=true BILLING_ENFORCE=true` on a test deploy.
-2. Sign up → onboarding → the plan step should redirect to Stripe Checkout in
-   Hebrew.
+2. Sign up → onboarding → the plan step should redirect to Stripe Checkout.
+   Note it will NOT be in Hebrew: Stripe Checkout has no `he` locale, so we
+   send `locale: "auto"` and the page follows the customer's browser language.
 3. Pay with `4242 4242 4242 4242`. You should land on `/dashboard` with the
    celebration dialog, not the paywall.
 4. Settings → billing: plan name, price, next charge date, and the seat note.

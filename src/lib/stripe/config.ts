@@ -179,6 +179,31 @@ export function checkoutSuccessUrl(): string {
   return `${appBaseUrl()}/dashboard?stripe=success&session={CHECKOUT_SESSION_ID}`;
 }
 
+/**
+ * Publishable key, for Embedded Checkout (the in-dialog payment form).
+ *
+ * Read as a LITERAL `process.env.NEXT_PUBLIC_...` rather than through `env()`.
+ * Next.js inlines NEXT_PUBLIC_ variables into the client bundle by static
+ * analysis of the source text, and the dynamic `process.env[name]` lookup that
+ * `env()` performs is invisible to it — through `env()` this returns "" in the
+ * browser, which is exactly where it is needed.
+ */
+export function stripePublishableKey(): string {
+  return process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY?.trim() ?? "";
+}
+
+/**
+ * Whether checkout can be rendered inside our own dialog.
+ *
+ * Embedded Checkout mounts Stripe.js in the browser, and Stripe.js cannot load
+ * without a publishable key. When it is absent we fall back to the hosted
+ * redirect rather than failing the purchase: a customer who cannot pay is a
+ * worse outcome than one who pays on Stripe's own page.
+ */
+export function isEmbeddedCheckoutAvailable(): boolean {
+  return stripePublishableKey().length > 0;
+}
+
 export function checkoutCancelUrl(): string {
   return `${appBaseUrl()}/dashboard?stripe=cancelled`;
 }

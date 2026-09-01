@@ -15,6 +15,7 @@ import {
   type HostedFieldsCheckoutResult,
 } from "@/app/dashboard/settings/hosted-fields-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
+import { StripeCheckoutDialog } from "@/components/dashboard/StripeCheckoutDialog";
 import {
   PlanPicker,
   type Cadence,
@@ -71,6 +72,8 @@ export function BillingTab() {
     Extract<HostedFieldsCheckoutResult, { ok: true }> | null
   >(null);
   const [busy, setBusy] = React.useState(false);
+  /** Client secret of an open Embedded Checkout session, or null. */
+  const [stripeSecret, setStripeSecret] = React.useState<string | null>(null);
 
   const refresh = React.useCallback(async () => {
     const overview = await getBillingOverviewAction();
@@ -195,9 +198,10 @@ export function BillingTab() {
     // Open the modal immediately (session:null → loading), then fill it.
     setUpgradeOpen(false);
 
-    // §1.4 — "All new subscriptions and payments should use Stripe." Stripe
-    // Checkout is a redirect, not an embedded modal: it owns 3-D Secure,
-    // wallets and SCA, all of which the hosted-fields modal had to special-case.
+    // §1.4 — "All new subscriptions and payments should use Stripe." Checkout
+    // renders in a dialog via Embedded mode, falling back to a redirect when no
+    // publishable key is set. Either way Stripe owns 3-D Secure, wallets and
+    // SCA — all of which the hosted-fields modal had to special-case itself.
     if (provider === "stripe") {
       const stripeRes = await createStripeCheckoutAction({
         plan,
@@ -209,7 +213,8 @@ export function BillingTab() {
         setMessage({ tone: "error", text: stripeRes.error });
         return;
       }
-      window.location.assign(stripeRes.url);
+      if (stripeRes.kind === "embedded") setStripeSecret(stripeRes.clientSecret);
+      else window.location.assign(stripeRes.url);
       return;
     }
 
@@ -507,6 +512,12 @@ export function BillingTab() {
           onSelect={(plan, cadence) => void startCheckout(plan, cadence)}
         />
       )}
+
+      <StripeCheckoutDialog
+        clientSecret={stripeSecret}
+        // Cancelling changes nothing: the current plan stays exactly as it was.
+        onClose={() => setStripeSecret(null)}
+      />
 
       {checkout && (
         <HostedFieldsCheckoutModal

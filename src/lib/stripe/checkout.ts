@@ -2,14 +2,22 @@
  * Stripe Checkout — Dev Corrections §1.4, §1.5.
  *
  * "All new subscriptions and payments should use Stripe" and "Support
- * recurring monthly subscriptions." Both are satisfied by a hosted Checkout
- * Session in `subscription` mode, which is a redirect rather than the in-page
- * iframe the Tranzila integration uses.
+ * recurring monthly subscriptions." Both are satisfied by a Checkout Session
+ * in `subscription` mode.
  *
- * Redirecting is a deliberate simplification, not a downgrade. The Tranzila
- * flow needed a modal because its hosted fields had to be embedded; Stripe
- * Checkout handles 3-D Secure, wallets, card updates and SCA on its own pages,
- * and every one of those is a case the embedded flow had to special-case.
+ * The session is created in one of two UI modes:
+ *
+ *   - **embedded** (default, whenever a publishable key is configured) — the
+ *     payment form renders inside a Label dialog via Stripe.js, so the
+ *     customer never leaves the app. Note this is NOT an iframe of the hosted
+ *     page: Stripe serves `checkout.stripe.com` with `frame-ancestors 'none'`
+ *     and framing it does not work. Embedded mode is the supported route.
+ *   - **hosted** — a redirect to Stripe's own page. The fallback when no
+ *     publishable key is set, since Stripe.js cannot load without one.
+ *
+ * Either way Stripe still owns 3-D Secure, wallets, card updates and SCA —
+ * every one of those was a case the old Tranzila hosted-fields modal had to
+ * special-case for itself.
  *
  * Server-only.
  */
@@ -21,6 +29,7 @@ import {
   billingPortalReturnUrl,
   checkoutCancelUrl,
   checkoutSuccessUrl,
+  isEmbeddedCheckoutAvailable,
   trialDays,
   type Cadence,
 } from "@/lib/stripe/config";
@@ -35,7 +44,11 @@ type AdminClient = NonNullable<ReturnType<typeof tryCreateAdminClient>>;
 export type CheckoutMode = "immediate" | "trial";
 
 export type StripeCheckoutResult =
-  | { ok: true; url: string; sessionId: string }
+  /** Embedded — render `clientSecret` in our own dialog via Stripe.js. */
+  | { ok: true; kind: "embedded"; clientSecret: string; sessionId: string }
+  /** Hosted — send the browser to `url`. The fallback when no publishable
+   *  key is configured, and still what the Billing Portal uses. */
+  | { ok: true; kind: "hosted"; url: string; sessionId: string }
   | { ok: false; error: string };
 
 /**
@@ -77,15 +90,47 @@ export async function createStripeCheckoutSession(
       cadence: args.cadence,
     };
 
+    // Embedded renders inside our own dialog; hosted redirects to Stripe. The
+    // two are mutually exclusive in the API — embedded mode takes `return_url`
+    // and REJECTS `cancel_url` (there is no page to cancel back from; closing
+    // the dialog is the cancel). Hence the spread rather than a merged object.
+    const embedded = isEmbeddedCheckoutAvailable();
+
     const session = await stripe.checkout.sessions.create({
       mode: "subscription",
       customer: customerId,
       line_items: subscriptionLineItems(args.plan, args.cadence, activeSeats),
-      success_url: checkoutSuccessUrl(),
-      cancel_url: checkoutCancelUrl(),
-      // Hebrew RTL product — Checkout has a Hebrew locale, so the payment page
-      // should not be the one English screen in the flow.
-      locale: "he",
+      ...(embedded
+        ? {
+            // `elements` rather than `embedded_page`, for ONE reason: language.
+            // Checkout — hosted or embedded — has no Hebrew locale at all (`he`
+            // is rejected by the API). Elements does support `he`, so rendering
+            // the form ourselves is the only route to a Hebrew payment screen.
+            //
+            // Everything else about the session is unchanged: Stripe still owns
+            // the prices, the trial, the totals and the metadata, and the
+            // webhook still sees the same subscription. Only the UI moves.
+            //
+            // Note the enum values were renamed on API version 2026-07-29.dahlia
+            // (`embedded` → `embedded_page`) and Stripe types them with an
+            // `OtherString` escape hatch, so a wrong value type-checks fine and
+            // fails only when the session is created.
+            ui_mode: "elements" as const,
+            // Used when a payment method takes the customer off-site to
+            // authenticate (3-D Secure, bank apps). `{CHECKOUT_SESSION_ID}` is
+            // substituted by Stripe, so the existing reconciliation on
+            // /dashboard works untouched.
+            return_url: checkoutSuccessUrl(),
+          }
+        : {
+            success_url: checkoutSuccessUrl(),
+            cancel_url: checkoutCancelUrl(),
+          }),
+      // Stripe Checkout has no Hebrew locale — `he` is rejected outright and
+      // the whole session fails to create. "auto" follows the customer's own
+      // browser language, which is the closest we can get for an Israeli
+      // customer without pinning everyone to English.
+      locale: "auto",
       allow_promotion_codes: true,
       metadata,
       subscription_data: {
@@ -96,8 +141,19 @@ export async function createStripeCheckoutSession(
       },
     });
 
+    if (embedded) {
+      return session.client_secret
+        ? {
+            ok: true,
+            kind: "embedded",
+            clientSecret: session.client_secret,
+            sessionId: session.id,
+          }
+        : { ok: false, error: "לא התקבל טופס תשלום מ-Stripe" };
+    }
+
     return session.url
-      ? { ok: true, url: session.url, sessionId: session.id }
+      ? { ok: true, kind: "hosted", url: session.url, sessionId: session.id }
       : { ok: false, error: "לא התקבלה כתובת תשלום מ-Stripe" };
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -122,7 +178,8 @@ export async function createBillingPortalSession(
     const session = await getStripe().billingPortal.sessions.create({
       customer: customerId,
       return_url: billingPortalReturnUrl(),
-      locale: "he",
+      // Same as Checkout: no Hebrew locale exists, so follow the browser.
+      locale: "auto",
     });
     return { url: session.url };
   } catch (err) {

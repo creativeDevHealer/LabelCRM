@@ -15,11 +15,14 @@ import {
 } from "@/app/dashboard/settings/hosted-fields-actions";
 import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
+import { StripeCheckoutDialog } from "@/components/dashboard/StripeCheckoutDialog";
 import {
   createStripeCheckoutAction,
+  reconcileStripeCheckoutAction,
   stripeIsActiveAction,
 } from "@/app/dashboard/settings/stripe-billing-actions";
 import { LockIcon } from "@/components/icons";
+import { Spinner } from "@/components/ui/Spinner";
 
 /**
  * The hard paywall, rendered as a PAGE rather than an overlay.
@@ -59,6 +62,10 @@ export function BillingPaywall({
   > | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  /** Client secret of an open Embedded Checkout session, or null. */
+  const [stripeSecret, setStripeSecret] = React.useState<string | null>(null);
+  /** True while a just-completed checkout is being written to the team. */
+  const [reconciling, setReconciling] = React.useState(false);
 
   // Had a grant, no longer live: budget spent or window closed.
   const graceSpent = grace != null && !grace.active;
@@ -92,8 +99,14 @@ export function BillingPaywall({
         mode: canStartTrial ? "trial" : "immediate",
       });
       setBusy(false);
-      if (res.ok) window.location.assign(res.url);
-      else setError(res.error);
+      if (!res.ok) {
+        setError(res.error);
+        return;
+      }
+      // Embedded when a publishable key is configured — the payment form opens
+      // in a dialog over the wall. Hosted is the fallback and still redirects.
+      if (res.kind === "embedded") setStripeSecret(res.clientSecret);
+      else window.location.assign(res.url);
       return;
     }
 
@@ -115,6 +128,42 @@ export function BillingPaywall({
       setBusy(false);
     }
   };
+
+  /**
+   * Reconcile a Stripe checkout that completed while this wall was up.
+   *
+   * The customer has paid and landed back on `/dashboard`, but the layout
+   * decides access from the subscription row — which only exists once the
+   * webhook arrives. Until then it renders this wall again, over a
+   * subscription they just paid for.
+   *
+   * `BillingGuard` cannot cover this: it returns null without access, so on
+   * the paywall path it never mounts. The webhook is still the authority and
+   * writes the same row; `persistSubscription` writes current truth rather
+   * than a delta, so doing it twice is safe.
+   */
+  React.useEffect(() => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("stripe") !== "success") return;
+    const sessionId = url.searchParams.get("session");
+    if (!sessionId) return;
+
+    setReconciling(true);
+    void (async () => {
+      const res = await reconcileStripeCheckoutAction(sessionId);
+      if (res.error) {
+        setError(res.error);
+        setReconciling(false);
+        return;
+      }
+      // A full navigation, not router.refresh(): access is decided in the
+      // dashboard LAYOUT, above this component, and only a fresh request
+      // re-runs it. The params are dropped so a reload cannot re-reconcile.
+      url.searchParams.delete("stripe");
+      url.searchParams.delete("session");
+      window.location.replace(url.toString());
+    })();
+  }, []);
 
   // The Hosted Fields modal verified + provisioned server-side. Reconcile, then
   // full-navigate so the server re-evaluates access and renders the real shell;
@@ -139,6 +188,30 @@ export function BillingPaywall({
     : canStartTrial
       ? "גישה מלאה לכל הכלים המתקדמים שלנו, והפכו את העסק שלך למכונת מכירות משומנת שעובדת בשבילך."
       : "המנוי שלך אינו פעיל. בחרו מסלול כדי להמשיך להשתמש במערכת.";
+
+  // The wall must never be shown to someone whose payment is mid-write: this
+  // is the one moment it is actively wrong, and it is also the moment a
+  // customer is most likely to pay a second time.
+  if (reconciling) {
+    return (
+      <div
+        dir="rtl"
+        className="grid min-h-dvh place-items-center bg-[#F3F3F9] px-4"
+      >
+        <div className="flex flex-col items-center gap-4 text-center">
+          <Spinner />
+          <div>
+            <p className="text-[16px] font-semibold text-[var(--color-fg)]">
+              מאמתים את התשלום…
+            </p>
+            <p className="mt-1 text-[13.5px] text-[var(--color-fg-muted)]">
+              רק רגע, אנחנו מפעילים את המנוי שלך.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div dir="rtl" className="min-h-dvh bg-[#F3F3F9]">
@@ -206,6 +279,14 @@ export function BillingPaywall({
           </form>
         </footer>
       </div>
+
+      <StripeCheckoutDialog
+        clientSecret={stripeSecret}
+        // Closing is a cancel, nothing more: the session stays open at Stripe
+        // and no subscription exists yet, so the wall simply stays up. Payment
+        // completion navigates via the session's return_url instead.
+        onClose={() => setStripeSecret(null)}
+      />
 
       {checkout && (
         <HostedFieldsCheckoutModal

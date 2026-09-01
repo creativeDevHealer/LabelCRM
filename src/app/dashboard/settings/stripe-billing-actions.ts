@@ -31,6 +31,7 @@ import {
   createStripeCheckoutSession,
   retrieveCheckoutSubscription,
   type CheckoutMode,
+  type StripeCheckoutResult,
 } from "@/lib/stripe/checkout";
 import {
   persistSubscription,
@@ -39,9 +40,13 @@ import {
 } from "@/lib/stripe/subscription";
 import { teamActiveSeats } from "@/lib/entitlements/seats";
 
-export type StripeCheckoutActionResult =
-  | { ok: true; url: string; sessionId: string }
-  | { ok: false; error: string };
+/**
+ * Re-exported rather than redeclared. It was a hand-copied duplicate of
+ * `StripeCheckoutResult`, which is how the embedded variant could be added to
+ * one and silently dropped from the other — the action's return type would
+ * have narrowed the client back to `url` and lost the client secret.
+ */
+export type StripeCheckoutActionResult = StripeCheckoutResult;
 
 /** Whether the UI should route checkout through Stripe. Read by the paywall
  *  and the billing tab so the cutover is a server-side decision rather than a
