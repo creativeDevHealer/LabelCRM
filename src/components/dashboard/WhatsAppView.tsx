@@ -34,6 +34,19 @@
  *   §24  "+ הוספה לאנשי קשר" for a number with no contact yet.
  *   §25  the two panes stack on a phone — see LAYOUT below.
  *
+ * Dev Corrections (WhatsApp UI/UX) then turned the list itself into a CRM
+ * working view — the point being to know who someone is BEFORE opening the
+ * conversation:
+ *
+ *   §1  every row carries the contact's CRM status as a compact chip, in the
+ *       team's own Hebrew status names and each status's own colour.
+ *   §2  a filter control beside the search box: in-contacts / not-in-contacts,
+ *       and any number of CRM statuses at once. Composes with הכל/פרטי/קבוצות.
+ *   §3  a "לא שמור" marker on conversations with nobody behind them in the CRM.
+ *   §4  warmth — soft status colours, a clearly marked selected row, the
+ *       WhatsApp paper ground behind the thread, and unread rows that actually
+ *       look unread.
+ *
  * LAYOUT. This was a fixed 300px list beside a thread, which on a phone left
  * the thread about 60px wide. It is now one pane at a time under `lg`: the list
  * until a conversation is picked, then the thread with a back button. On `lg`
@@ -56,6 +69,13 @@ import {
 // there. `import type` is fully erased, so this pulls no server code into the
 // client bundle.
 import type { WhatsAppChat, WhatsAppMessage } from "@/lib/db/whatsapp";
+import type { ContactStatusDef } from "@/lib/db/contact-statuses";
+import {
+  buildStatusColorMap,
+  resolveStatusColors,
+  softStatusColors,
+  type SoftStatusColors,
+} from "@/lib/contact-status-colors";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { wahaStatusAction } from "@/app/dashboard/integrations/waha-actions";
 import { EmojiPicker } from "@/components/dashboard/EmojiPicker";
@@ -79,6 +99,29 @@ const FILTERS: { id: ChatFilter; label: string }[] = [
   { id: "private", label: "פרטי" },
   { id: "groups", label: "קבוצות" },
 ];
+
+/** Dev Corrections §2 — "באנשי קשר / לא באנשי קשר", on top of the three above. */
+type ContactFilter = "all" | "saved" | "unsaved";
+
+const CONTACT_FILTERS: { id: ContactFilter; label: string }[] = [
+  { id: "all", label: "הכל" },
+  { id: "saved", label: "באנשי קשר" },
+  { id: "unsaved", label: "לא באנשי קשר" },
+];
+
+/**
+ * Dev Corrections §4 — the paper behind the thread.
+ *
+ * "A very subtle WhatsApp-style background in the message area." Not the real
+ * doodle wallpaper (it is WhatsApp's artwork, not ours): a warm paper tone
+ * carrying a sparse tile of faint marks, at an opacity where you register
+ * texture rather than a pattern. The classic green outbound bubble and the
+ * white inbound one both already read against a warm ground — which is why
+ * WhatsApp uses one — where the CRM's cool grey left them looking washed out.
+ */
+const THREAD_PAPER = "#F2ECE4";
+const THREAD_PAPER_TILE =
+  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='44' height='44' viewBox='0 0 44 44'%3E%3Cg fill='none' stroke='%23000000' stroke-opacity='0.035' stroke-width='1.1' stroke-linecap='round'%3E%3Cpath d='M7 9h5M9.5 6.5v5'/%3E%3Cpath d='M32 34h5M34.5 31.5v5'/%3E%3Ccircle cx='34' cy='11' r='2.4'/%3E%3Ccircle cx='10' cy='33' r='2.4'/%3E%3C/g%3E%3C/svg%3E\")";
 
 function fmtTime(iso: string): string {
   const d = new Date(iso);
@@ -122,7 +165,14 @@ function chatTitle(chat: WhatsAppChat): string {
   );
 }
 
-export function WhatsAppView() {
+export function WhatsAppView({
+  statuses = [],
+}: {
+  /** Dev Corrections §1/§2 — the team's configured CRM statuses, in their
+   *  configured order, resolved server-side by the page. Names are whatever
+   *  the team typed (Hebrew), so nothing here may hardcode a status. */
+  statuses?: ContactStatusDef[];
+}) {
   const [connected, setConnected] = React.useState<boolean | null>(null);
   const [chats, setChats] = React.useState<WhatsAppChat[] | null>(null);
   const [activeId, setActiveId] = React.useState<string | null>(null);
@@ -140,6 +190,11 @@ export function WhatsAppView() {
   const [filter, setFilter] = React.useState<ChatFilter>("all");
   const [favoritesOnly, setFavoritesOnly] = React.useState(false);
   const [search, setSearch] = React.useState("");
+  /** Dev Corrections §2 — the extra filters, and whether their panel is open. */
+  const [contactFilter, setContactFilter] =
+    React.useState<ContactFilter>("all");
+  const [statusFilter, setStatusFilter] = React.useState<string[]>([]);
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
   /** §16 */
   const [emojiOpen, setEmojiOpen] = React.useState(false);
   /** §20/§22 — the CRM drawer, and which section it should land on. */
@@ -156,6 +211,60 @@ export function WhatsAppView() {
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const { toast, showToast, dismissToast } = useToast();
+
+  /* --------------------------- CRM status chips -------------------------- */
+
+  /**
+   * Dev Corrections §1 — one colour per status, resolved exactly the way the
+   * contacts grid and kanban resolve it (lib/contact-status-colors), then
+   * washed towards white for a chip that repeats down a hundred rows.
+   */
+  const softColorsOf = React.useMemo(() => {
+    const map = buildStatusColorMap(statuses);
+    const cache = new Map<string, SoftStatusColors>();
+    return (status: string): SoftStatusColors => {
+      const hit = cache.get(status);
+      if (hit) return hit;
+      const colors = softStatusColors(resolveStatusColors(map, status));
+      cache.set(status, colors);
+      return colors;
+    };
+  }, [statuses]);
+
+  /**
+   * §2 — what the status filter offers.
+   *
+   * The configured list first, in configured order, because that is the set
+   * the user thinks in. Then any status actually sitting on a conversation
+   * that is NOT in that list: statuses can be deleted from the configuration
+   * while contacts keep the name they were given, and a filter that cannot
+   * select a status you can see in the list is a broken filter.
+   */
+  const statusOptions = React.useMemo(() => {
+    const names = statuses.map((s) => s.name);
+    const seen = new Set(names);
+    for (const c of chats ?? []) {
+      const name = c.contact?.status?.trim();
+      if (name && !seen.has(name)) {
+        seen.add(name);
+        names.push(name);
+      }
+    }
+    return names;
+  }, [statuses, chats]);
+
+  const activeExtraFilters =
+    (contactFilter === "all" ? 0 : 1) + (statusFilter.length ? 1 : 0);
+
+  const toggleStatusFilter = (name: string) =>
+    setStatusFilter((prev) =>
+      prev.includes(name) ? prev.filter((s) => s !== name) : [...prev, name],
+    );
+
+  const clearExtraFilters = () => {
+    setContactFilter("all");
+    setStatusFilter([]);
+  };
 
   /* ---------------------------- data loading ---------------------------- */
 
@@ -423,6 +532,17 @@ export function WhatsAppView() {
     if (filter === "private" && c.isGroup) return false;
     if (filter === "groups" && !c.isGroup) return false;
     if (favoritesOnly && !c.isFavorite) return false;
+    // §2 — the extra filters AND with the three above rather than replacing
+    // them, so "groups I haven't saved" and "private leads" both work. A group
+    // never matches a contact, so it is correctly absent from "באנשי קשר".
+    if (contactFilter === "saved" && !c.contact) return false;
+    if (contactFilter === "unsaved" && c.contact) return false;
+    if (
+      statusFilter.length > 0 &&
+      !(c.contact && statusFilter.includes(c.contact.status))
+    ) {
+      return false;
+    }
     const q = search.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -484,42 +604,48 @@ export function WhatsAppView() {
                 </button>
               </div>
 
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="חיפוש בשיחות…"
-                aria-label="חיפוש בשיחות"
-                className="h-9 w-full rounded-xl border border-[var(--color-border-soft)] px-3 text-[13px] outline-none transition-colors focus:border-[var(--color-primary)]"
-              />
-
-              {/* §14 + §18 — the two filters, on one row. Favourites is a
-                  toggle rather than a fourth segment because it composes with
-                  the other three: "starred groups" is a real thing to want. */}
+              {/* Dev Corrections §2 — the filter control the client asked for
+                  sits beside the search box, where the eye already is when
+                  narrowing a list. Favourites keeps its own switch: it is one
+                  bit, and hiding a one-bit toggle inside a panel makes it
+                  slower to reach than it is today. */}
               <div className="flex items-center gap-1.5">
-                <div className="flex flex-1 rounded-xl bg-[var(--color-bg-soft)] p-0.5">
-                  {FILTERS.map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setFilter(f.id)}
-                      aria-pressed={filter === f.id}
-                      className={`flex-1 rounded-[10px] px-2 py-1.5 text-[12.5px] font-medium transition-colors ${
-                        filter === f.id
-                          ? "bg-white text-[var(--color-fg)] shadow-[0_1px_3px_rgba(15,17,21,0.10)]"
-                          : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
-                      }`}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
-                </div>
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="חיפוש בשיחות…"
+                  aria-label="חיפוש בשיחות"
+                  className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--color-border-soft)] px-3 text-[13px] outline-none transition-colors focus:border-[var(--color-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  aria-expanded={filtersOpen}
+                  aria-label="סינון שיחות"
+                  title="סינון לפי אנשי קשר וסטטוס"
+                  className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors ${
+                    filtersOpen || activeExtraFilters > 0
+                      ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                      : "bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)] hover:text-[var(--color-fg-muted)]"
+                  }`}
+                >
+                  <FunnelGlyph />
+                  {/* The count is what makes a collapsed panel honest: a list
+                      quietly hiding half its rows behind a closed panel is the
+                      classic way a filter control loses trust. */}
+                  {activeExtraFilters > 0 && (
+                    <span className="absolute -top-1 end-[-2px] grid h-4 min-w-[16px] place-items-center rounded-full bg-[var(--color-primary)] px-1 text-[10px] font-bold text-white">
+                      {activeExtraFilters}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setFavoritesOnly((v) => !v)}
                   aria-pressed={favoritesOnly}
                   aria-label="הצגת מועדפים בלבד"
                   title="מועדפים בלבד"
-                  className={`grid h-8 w-8 shrink-0 place-items-center rounded-xl transition-colors ${
+                  className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors ${
                     favoritesOnly
                       ? "bg-[#FEF3C7] text-[#D97706]"
                       : "bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)] hover:text-[var(--color-fg-muted)]"
@@ -528,6 +654,41 @@ export function WhatsAppView() {
                   <StarGlyph filled={favoritesOnly} />
                 </button>
               </div>
+
+              {/* §14 — unchanged, and still the primary axis. */}
+              <div className="flex rounded-xl bg-[var(--color-bg-soft)] p-0.5">
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setFilter(f.id)}
+                    aria-pressed={filter === f.id}
+                    className={`flex-1 rounded-[10px] px-2 py-1.5 text-[12.5px] font-medium transition-colors ${
+                      filter === f.id
+                        ? "bg-white text-[var(--color-fg)] shadow-[0_1px_3px_rgba(15,17,21,0.10)]"
+                        : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Expands in place rather than floating: the list column is
+                  narrow, its ancestor clips overflow, and a panel that pushes
+                  the rows down cannot be half off-screen on a phone. */}
+              {filtersOpen && (
+                <ExtraFiltersPanel
+                  contactFilter={contactFilter}
+                  statusFilter={statusFilter}
+                  statusOptions={statusOptions}
+                  softColorsOf={softColorsOf}
+                  activeCount={activeExtraFilters}
+                  onContactFilter={setContactFilter}
+                  onToggleStatus={toggleStatusFilter}
+                  onClear={clearExtraFilters}
+                />
+              )}
             </header>
 
             <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto">
@@ -547,38 +708,76 @@ export function WhatsAppView() {
                 <ul>
                   {visibleChats.map((c) => {
                     const isActive = c.id === activeId;
+                    const unread = c.unreadCount > 0;
                     return (
                       <li
                         key={c.id}
-                        className={`relative border-b border-[var(--color-border-soft)] ${
-                          isActive ? "bg-[var(--color-primary-bg)]/60" : ""
+                        className={`relative border-b border-[var(--color-border-soft)] transition-colors ${
+                          isActive ? "bg-[var(--color-primary-bg)]" : ""
                         }`}
                       >
+                        {/* §4 — the selected row was a 60%-opacity tint that
+                            all but vanished beside the hover state. A solid
+                            tint plus a rail on the list's own edge says which
+                            conversation the thread belongs to at a glance. */}
+                        {isActive && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-y-0 start-0 w-[3px] rounded-e-full bg-[var(--color-primary)]"
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => setActiveId(c.id)}
-                          className="flex w-full items-start gap-3 py-3 pe-10 ps-4 text-right transition-colors hover:bg-[var(--color-bg-soft)]"
+                          className={`flex w-full items-center gap-2.5 py-2.5 pe-9 ps-3.5 text-right transition-colors ${
+                            isActive ? "" : "hover:bg-[var(--color-bg-soft)]"
+                          }`}
                         >
+                          <ChatAvatar chat={c} />
                           <span className="min-w-0 flex-1">
+                            {/* No group glyph beside the name: the avatar is
+                                already carrying it, and twice on one line
+                                reads as two different facts. */}
                             <span className="flex items-center gap-1.5">
-                              {c.isGroup && <GroupGlyph />}
-                              <span className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
+                              <span
+                                className={`min-w-0 flex-1 truncate text-[13.5px] text-[var(--color-fg)] ${
+                                  unread ? "font-bold" : "font-semibold"
+                                }`}
+                              >
                                 {chatTitle(c)}
                               </span>
-                            </span>
-                            <span className="mt-0.5 block truncate text-[12px] text-[var(--color-fg-muted)]">
-                              {c.lastMessageText || "—"}
-                            </span>
-                          </span>
-                          <span className="flex shrink-0 flex-col items-end gap-1">
-                            <span className="text-[11px] text-[var(--color-fg-subtle)]">
-                              {c.lastMessageAt ? fmtTime(c.lastMessageAt) : ""}
-                            </span>
-                            {c.unreadCount > 0 && (
-                              <span className="grid h-5 min-w-[20px] place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[11px] font-bold text-white">
-                                {c.unreadCount}
+                              <span className="shrink-0 text-[11px] text-[var(--color-fg-subtle)]">
+                                {c.lastMessageAt ? fmtTime(c.lastMessageAt) : ""}
                               </span>
-                            )}
+                            </span>
+                            <span className="mt-1 flex items-center gap-1.5">
+                              <span
+                                className={`min-w-0 flex-1 truncate text-[12px] ${
+                                  unread
+                                    ? "font-medium text-[var(--color-fg)]"
+                                    : "text-[var(--color-fg-muted)]"
+                                }`}
+                              >
+                                {c.lastMessageText || "—"}
+                              </span>
+                              {/* §1/§3 — the CRM half of the row, on the line
+                                  that already exists so the row does not grow.
+                                  A group has no single counterparty: it is
+                                  neither saved nor unsaved, and gets neither. */}
+                              {c.contact ? (
+                                <StatusChip
+                                  status={c.contact.status}
+                                  colors={softColorsOf(c.contact.status)}
+                                />
+                              ) : (
+                                !c.isGroup && <UnsavedChip />
+                              )}
+                              {c.unreadCount > 0 && (
+                                <span className="grid h-[18px] min-w-[18px] shrink-0 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[11px] font-bold text-white">
+                                  {c.unreadCount}
+                                </span>
+                              )}
+                            </span>
                           </span>
                         </button>
 
@@ -592,7 +791,7 @@ export function WhatsAppView() {
                           aria-label={
                             c.isFavorite ? "הסרה מהמועדפים" : "הוספה למועדפים"
                           }
-                          className={`absolute end-2 top-3 grid h-7 w-7 place-items-center rounded-full transition-colors ${
+                          className={`absolute end-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full transition-colors ${
                             c.isFavorite
                               ? "text-[#D97706]"
                               : "text-[var(--color-border)] hover:text-[var(--color-fg-subtle)]"
@@ -648,7 +847,13 @@ export function WhatsAppView() {
                   onAddContact={() => void addToContacts()}
                 />
 
-                <div className="scrollbar-modern flex-1 space-y-2 overflow-y-auto bg-[var(--color-bg-soft)] p-4">
+                <div
+                  className="scrollbar-modern flex-1 space-y-2 overflow-y-auto p-4"
+                  style={{
+                    backgroundColor: THREAD_PAPER,
+                    backgroundImage: THREAD_PAPER_TILE,
+                  }}
+                >
                   {thread.map((m) => (
                     <MessageBubble
                       key={m.id}
@@ -1279,6 +1484,202 @@ function useVoiceRecorder({
   return { recording, seconds, start, stop, cancel, supported };
 }
 
+/* =========================================================================
+ * Conversation-list CRM furniture — Dev Corrections §1, §2, §3, §4
+ * ======================================================================= */
+
+/**
+ * §1 — the contact's CRM status, on the row.
+ *
+ * The whole point of the ask is reading a status WITHOUT opening the
+ * conversation, so this is a labelled chip and not a coloured dot: a dot needs
+ * a legend, and the statuses are team-defined free text no legend could be
+ * written for in advance. The name is rendered exactly as the team stored it,
+ * which is what keeps it Hebrew.
+ *
+ * `max-w` rather than a character count: a team that names a status
+ * "ממתין לאישור הצעת מחיר" should get a chip that truncates, not a row that
+ * reflows around it. The full name stays reachable through the title.
+ */
+function StatusChip({
+  status,
+  colors,
+}: {
+  status: string;
+  colors: SoftStatusColors;
+}) {
+  const name = status.trim();
+  if (!name) return null;
+  return (
+    <span
+      title={name}
+      className="max-w-[104px] shrink-0 truncate rounded-full border px-2 py-[1px] text-[10.5px] font-semibold leading-[15px]"
+      style={{
+        backgroundColor: colors.bg,
+        color: colors.fg,
+        borderColor: colors.border,
+      }}
+    >
+      {name}
+    </span>
+  );
+}
+
+/**
+ * §3 — nobody in the CRM answers to this number yet.
+ *
+ * Deliberately NOT another filled chip. A dashed outline reads as an empty
+ * slot waiting to be filled, which is exactly the state, and it keeps the
+ * filled chips meaning one thing only: a real status. Also keeps the list from
+ * turning into a wall of colour, since on a fresh inbox most rows are unsaved.
+ */
+function UnsavedChip() {
+  return (
+    <span
+      title="איש הקשר אינו שמור במערכת"
+      className="shrink-0 rounded-full border border-dashed border-[var(--color-border)] px-2 py-[1px] text-[10.5px] font-medium leading-[15px] text-[var(--color-fg-subtle)]"
+    >
+      לא שמור
+    </span>
+  );
+}
+
+/**
+ * §4 — an avatar, for warmth and for scanning.
+ *
+ * Kept monochrome on purpose: the row already carries one colour that MEANS
+ * something (the status chip), and a second hue per row would drown it. Soft
+ * brand tint plus the initial gives the list a human left edge without adding
+ * a thing to decode.
+ */
+function ChatAvatar({ chat }: { chat: WhatsAppChat }) {
+  const initial = React.useMemo(() => {
+    const title = chatTitle(chat).trim();
+    // Skip a leading "+" or digit-only title — the initial of a phone number is
+    // noise. Those fall through to the generic person glyph instead.
+    const first = title[0];
+    return first && /[\p{L}]/u.test(first) ? first.toUpperCase() : null;
+  }, [chat]);
+
+  return (
+    <span
+      aria-hidden="true"
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[13px] font-bold text-[var(--color-primary-strong)]"
+    >
+      {chat.isGroup ? <GroupGlyph /> : (initial ?? <PersonGlyph />)}
+    </span>
+  );
+}
+
+/**
+ * §2 — the extra filters.
+ *
+ * Two axes the client named: whether the person is in the CRM at all, and
+ * which CRM status they are at. Contact is single-choice (the three states are
+ * exhaustive and exclusive); status is multi-select, because "everything still
+ * in play" is two or three statuses at once and that is the query people
+ * actually run.
+ *
+ * The status chips are painted in their own colours here too, so the panel
+ * doubles as the legend the list itself has no room for.
+ */
+function ExtraFiltersPanel({
+  contactFilter,
+  statusFilter,
+  statusOptions,
+  softColorsOf,
+  activeCount,
+  onContactFilter,
+  onToggleStatus,
+  onClear,
+}: {
+  contactFilter: ContactFilter;
+  statusFilter: string[];
+  statusOptions: string[];
+  softColorsOf: (status: string) => SoftStatusColors;
+  activeCount: number;
+  onContactFilter: (value: ContactFilter) => void;
+  onToggleStatus: (name: string) => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/70 p-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[11.5px] font-bold text-[var(--color-fg-muted)]">
+          אנשי קשר
+        </p>
+        {activeCount > 0 && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="text-[11.5px] font-semibold text-[var(--color-primary-strong)] transition-opacity hover:opacity-70"
+          >
+            ניקוי
+          </button>
+        )}
+      </div>
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {CONTACT_FILTERS.map((f) => (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => onContactFilter(f.id)}
+            aria-pressed={contactFilter === f.id}
+            className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+              contactFilter === f.id
+                ? "border-[var(--color-primary)] bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                : "border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
+            }`}
+          >
+            {f.label}
+          </button>
+        ))}
+      </div>
+
+      <p className="mt-3 text-[11.5px] font-bold text-[var(--color-fg-muted)]">
+        סטטוס
+      </p>
+      {statusOptions.length === 0 ? (
+        <p className="mt-1.5 text-[11.5px] text-[var(--color-fg-subtle)]">
+          לא הוגדרו סטטוסים במערכת.
+        </p>
+      ) : (
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {statusOptions.map((name) => {
+            const on = statusFilter.includes(name);
+            const colors = softColorsOf(name);
+            return (
+              <button
+                key={name}
+                type="button"
+                onClick={() => onToggleStatus(name)}
+                aria-pressed={on}
+                className="rounded-full border px-2.5 py-1 text-[11.5px] font-semibold transition-colors"
+                style={
+                  on
+                    ? {
+                        backgroundColor: colors.bg,
+                        color: colors.fg,
+                        borderColor: colors.accent,
+                        boxShadow: `inset 0 0 0 1px ${colors.accent}`,
+                      }
+                    : {
+                        backgroundColor: "#fff",
+                        color: "var(--color-fg-muted)",
+                        borderColor: colors.border,
+                      }
+                }
+              >
+                {name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ============================== Glyphs ============================== */
 
 function StarGlyph({ filled }: { filled: boolean }) {
@@ -1294,6 +1695,24 @@ function StarGlyph({ filled }: { filled: boolean }) {
       aria-hidden="true"
     >
       <path d="m12 3 2.9 5.9 6.5.95-4.7 4.58 1.1 6.47L12 17.9 6.2 20.9l1.1-6.47-4.7-4.58 6.5-.95L12 3z" />
+    </svg>
+  );
+}
+
+function FunnelGlyph() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.5 5.5h17l-6.5 7.6v5.6l-4 2.3v-7.9L3.5 5.5z" />
     </svg>
   );
 }

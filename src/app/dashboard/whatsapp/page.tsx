@@ -1,4 +1,5 @@
 import { WhatsAppView } from "@/components/dashboard/WhatsAppView";
+import { listContactStatuses } from "@/lib/db/contact-statuses";
 import { hasFeature } from "@/lib/entitlements/server";
 import { FeatureUpgradeState } from "@/components/dashboard/FeatureUpgradeState";
 
@@ -38,5 +39,11 @@ export default async function WhatsAppPage() {
       />
     );
   }
-  return <WhatsAppView />;
+  // Dev Corrections §1/§2 — the conversation list paints a CRM status chip on
+  // every row and filters by status, so it needs the team's configured status
+  // list (names AND colours). Fetched here rather than from the client so the
+  // first paint already has them: chips that appear a beat after the rows do
+  // read as the list jumping.
+  const statuses = await listContactStatuses();
+  return <WhatsAppView statuses={statuses} />;
 }

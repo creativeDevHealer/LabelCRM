@@ -82,6 +82,11 @@ import {
 import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
 import type { ContactStatusDef } from "@/app/dashboard/contacts/status-actions";
 import {
+  buildStatusColorMap,
+  resolveStatusColors,
+  type StatusColors,
+} from "@/lib/contact-status-colors";
+import {
   listContactGroupsAction,
   addContactsToGroupAction,
 } from "@/app/dashboard/contacts/group-actions";
@@ -153,54 +158,11 @@ import {
 // the data layer (@/lib/db/contacts) — single source of truth shared with
 // the server actions and Supabase row mapping.
 
-const STATUS_CONFIG: Record<
-  ContactStatus,
-  { bg: string; fg: string; dot: string }
-> = {
-  חדש: { bg: "#D4FF45", fg: "#3F6212", dot: "#D4FF45" },
-  בטיפול: { bg: "#AEE1FF", fg: "#1B6FA8", dot: "#AEE1FF" },
-  אבוד: { bg: "#ECA5FF", fg: "#8E24AA", dot: "#ECA5FF" },
-  פעיל: { bg: "#8B9BFF", fg: "#3730A3", dot: "#8B9BFF" },
-  "ללא הצלחה": { bg: "#FFB4B7", fg: "#B91C1C", dot: "#FFB4B7" },
-  "חוסר רלוונטיות": { bg: "#D9D9D9", fg: "#525252", dot: "#D9D9D9" },
-};
-
 // Dev Corrections §6 — statuses are configurable per team (see
-// ContactStatusConfigDialog). STATUS_CONFIG above keeps the pill colors for
-// the original hardcoded names; configured statuses outside that map cycle a
-// small palette by their position in the configured order, and an explicit
-// hex color on the status definition wins over both.
-type StatusColors = { bg: string; fg: string; dot: string };
-
-const STATUS_PALETTE: { bg: string; fg: string }[] = [
-  { bg: "#D4FF45", fg: "#3F6212" },
-  { bg: "#AEE1FF", fg: "#1B6FA8" },
-  { bg: "#ECA5FF", fg: "#8E24AA" },
-  { bg: "#8B9BFF", fg: "#3730A3" },
-  { bg: "#FFB4B7", fg: "#B91C1C" },
-  { bg: "#FDE68A", fg: "#92400E" },
-  { bg: "#A7F3D0", fg: "#065F46" },
-  { bg: "#D9D9D9", fg: "#525252" },
-];
-
-const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-
-function buildStatusColorMap(
-  defs: ContactStatusDef[],
-): Record<string, StatusColors> {
-  const map: Record<string, StatusColors> = {};
-  defs.forEach((d, i) => {
-    if (d.color && HEX_COLOR_RE.test(d.color)) {
-      map[d.name] = { bg: d.color, fg: "#1F2937", dot: d.color };
-    } else if (STATUS_CONFIG[d.name as ContactStatus]) {
-      map[d.name] = STATUS_CONFIG[d.name as ContactStatus];
-    } else {
-      const p = STATUS_PALETTE[i % STATUS_PALETTE.length];
-      map[d.name] = { bg: p.bg, fg: p.fg, dot: p.bg };
-    }
-  });
-  return map;
-}
+// ContactStatusConfigDialog). The colour-resolution order (explicit hex →
+// legacy palette → rotating palette → neutral) lives in
+// lib/contact-status-colors, shared with the WhatsApp inbox so a status is not
+// lime here and grey there.
 
 // Quick-filter tabs + Create Contact type chips share CONTACT_TYPES.
 const TABS = ["הכל", ...CONTACT_TYPES.map((o) => o.label)] as const;
@@ -449,10 +411,7 @@ export function ContactsView({
     [statusDefs],
   );
   const colorsOfStatus = React.useCallback(
-    (s: string): StatusColors =>
-      statusColorMap[s] ??
-      STATUS_CONFIG[s as ContactStatus] ??
-      KANBAN_FALLBACK_STATUS_COLORS,
+    (s: string): StatusColors => resolveStatusColors(statusColorMap, s),
     [statusColorMap],
   );
   const statusMenuOptions = React.useMemo(
@@ -2811,14 +2770,6 @@ export function ContactsView({
     </div>
   );
 }
-
-// Statuses outside the configured list (legacy data) get a neutral column so
-// no card silently disappears from the board.
-const KANBAN_FALLBACK_STATUS_COLORS = {
-  bg: "#E4E4E7",
-  fg: "#3F3F46",
-  dot: "#E4E4E7",
-};
 
 /** Kanban board — one column per configured contact status; the same
  *  filtered rows the table renders, grouped by status. Dragging a card
