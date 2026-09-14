@@ -287,3 +287,20 @@ export function mergeCatalogWithState(
     };
   });
 }
+
+/** Landing-page webhooks (Lee §8) never write a user_integrations row — each
+ *  webhook is its own lead_webhooks row — so the card's state is derived from
+ *  those rows instead. Any live webhook = connected; one still waiting for its
+ *  test lead or mapping approval = waiting; none (or all paused) =
+ *  disconnected. */
+export function leadWebhooksState(
+  statuses: readonly string[],
+): IntegrationState {
+  if (statuses.includes("active")) return "connected";
+  if (
+    statuses.some((s) => s === "awaiting_sample" || s === "awaiting_mapping")
+  ) {
+    return "waiting";
+  }
+  return "disconnected";
+}

@@ -259,7 +259,15 @@ function ConfigPane({
   if (integration.setup?.type === "custom") {
     // Lee §8 — landing-page lead webhooks get a full management panel.
     if (integration.id === "lead-webhooks") {
-      return <LeadWebhooksPanel />;
+      return (
+        <LeadWebhooksPanel
+          onStateChange={(state) => {
+            if (state !== integration.state) {
+              onConnectionChange({ ...integration, state });
+            }
+          }}
+        />
+      );
     }
     // WhatsApp via WAHA — connect + QR happen right here, no credentials.
     if (integration.id === "whatsapp-waha") {

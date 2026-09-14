@@ -24,6 +24,10 @@ import {
   saveContactsViewPreferences,
   type CustomFieldDef,
 } from "@/lib/contacts-view-prefs";
+import {
+  leadWebhooksState,
+  type IntegrationState,
+} from "@/lib/db/integrations-catalog";
 
 /* ===========================================================================
  * LeadWebhooksPanel — Lee brief §8. Rendered inside the
@@ -37,7 +41,12 @@ import {
  *      and every subsequent lead becomes a contact.
  * ========================================================================= */
 
-export function LeadWebhooksPanel() {
+export function LeadWebhooksPanel({
+  onStateChange,
+}: {
+  /** Fires with the card state derived from the current webhook list. */
+  onStateChange?: (state: IntegrationState) => void;
+}) {
   const [webhooks, setWebhooks] = React.useState<LeadWebhook[] | null>(null);
   const [siteUrl, setSiteUrl] = React.useState("");
   const [name, setName] = React.useState("");
@@ -57,6 +66,16 @@ export function LeadWebhooksPanel() {
   React.useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Keep the integrations-grid card in step with the list — creating,
+  // approving, pausing or deleting a webhook updates its pill without a
+  // page reload.
+  const derivedState = webhooks
+    ? leadWebhooksState(webhooks.map((w) => w.status))
+    : null;
+  React.useEffect(() => {
+    if (derivedState) onStateChange?.(derivedState);
+  }, [derivedState, onStateChange]);
 
   const replaceOne = (next: LeadWebhook) =>
     setWebhooks((prev) =>

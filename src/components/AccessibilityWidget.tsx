@@ -1,4 +1,5 @@
 import Script from "next/script";
+import { AccessibilityWidgetEscapeGuard } from "./AccessibilityWidgetEscapeGuard";
 import { AccessibilityWidgetPosition } from "./AccessibilityWidgetPosition";
 
 /**
@@ -29,6 +30,9 @@ export function AccessibilityWidget() {
 
   return (
     <>
+      {/* Ahead of <Script> so its guard is in place before the vendor
+          registers its keydown listener. */}
+      <AccessibilityWidgetEscapeGuard />
       <Script
         id="negishot-widget"
         src={`https://negishot.co.il/cdn/widget.php?code=${encodeURIComponent(code)}`}
