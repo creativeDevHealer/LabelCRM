@@ -15,13 +15,20 @@ import type { Contact } from "@/lib/db/contact-types";
  */
 
 const listContacts = vi.fn();
+const updateContact = vi.fn();
+const listContactStatuses = vi.fn();
 
 vi.mock("@/lib/db/contacts", () => ({
   listContacts: () => listContacts(),
   createContact: vi.fn(),
   // Dev Corrections §43 — contacts_update joined the tool registry, so the
   // module mock has to carry it or the named import resolves to undefined.
-  updateContact: vi.fn(),
+  updateContact: (...args: unknown[]) => updateContact(...args),
+}));
+
+// Spec 8 §10 — contacts_update validates statuses against the team's list.
+vi.mock("@/lib/db/contact-statuses", () => ({
+  listContactStatuses: () => listContactStatuses(),
 }));
 
 // The tools module pulls in the whole CRM DAL; stub the rest so the import
@@ -96,40 +103,42 @@ describe("contacts_list tool", () => {
     expect((res.result as { total: number }).total).toBe(2);
   });
 
+  // Spec 8 §4.3 — days are Israel days, so these pin the clock to 01:30 Israel
+  // time (22:30 UTC the previous day) instead of trusting the machine's zone.
   it("counts only today's contacts for created='today'", async () => {
-    const now = new Date();
-    const earlierToday = new Date(now);
-    earlierToday.setHours(0, 30, 0, 0);
-    const yesterday = new Date(now);
-    yesterday.setDate(yesterday.getDate() - 1);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-09-14T22:30:00Z"));
+    try {
+      listContacts.mockResolvedValue([
+        contact({ createdAt: "2026-09-14T22:20:00Z" }), // 01:20 local
+        // 00:30 local — the case a UTC day boundary would wrongly exclude in
+        // Israel, and exactly when the overnight Facebook import runs.
+        contact({ createdAt: "2026-09-14T21:30:00Z" }),
+        contact({ createdAt: "2026-09-14T20:30:00Z" }), // 23:30 yesterday
+      ]);
 
-    listContacts.mockResolvedValue([
-      contact({ createdAt: now.toISOString() }),
-      // 00:30 local — the case a UTC day boundary would wrongly exclude in
-      // Israel, and exactly when the overnight Facebook import runs.
-      contact({ createdAt: earlierToday.toISOString() }),
-      contact({ createdAt: yesterday.toISOString() }),
-    ]);
-
-    const res = await call("contacts_list", { created: "today" });
-    expect((res.result as { total: number }).total).toBe(2);
+      const res = await call("contacts_list", { created: "today" });
+      expect((res.result as { total: number }).total).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("bounds created='yesterday' on both sides", async () => {
-    const today = new Date();
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    const twoDaysAgo = new Date(today);
-    twoDaysAgo.setDate(twoDaysAgo.getDate() - 2);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-09-14T22:30:00Z"));
+    try {
+      listContacts.mockResolvedValue([
+        contact({ createdAt: "2026-09-14T22:20:00Z" }), // today
+        contact({ createdAt: "2026-09-14T20:30:00Z" }), // yesterday 23:30
+        contact({ createdAt: "2026-09-13T20:30:00Z" }), // two days ago 23:30
+      ]);
 
-    listContacts.mockResolvedValue([
-      contact({ createdAt: today.toISOString() }),
-      contact({ createdAt: yesterday.toISOString() }),
-      contact({ createdAt: twoDaysAgo.toISOString() }),
-    ]);
-
-    const res = await call("contacts_list", { created: "yesterday" });
-    expect((res.result as { total: number }).total).toBe(1);
+      const res = await call("contacts_list", { created: "yesterday" });
+      expect((res.result as { total: number }).total).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("surfaces the attribution so 'how many came from Facebook' is answerable", async () => {
@@ -158,5 +167,62 @@ describe("contacts_search with no query", () => {
     const res = await call("contacts_search", { query: "משה" });
     const out = res.result as { count: number };
     expect(out.count).toBe(1);
+  });
+});
+
+describe("contacts_update status (Spec 8 §10)", () => {
+  const TEAM_STATUSES = [
+    { id: "1", name: "ליד חדש", systemType: "start", color: "", position: 0 },
+    { id: "2", name: "In Progress", systemType: "in_progress", color: "", position: 1 },
+  ];
+
+  beforeEach(() => {
+    updateContact.mockReset();
+    listContactStatuses.mockReset();
+    listContactStatuses.mockResolvedValue(TEAM_STATUSES);
+    updateContact.mockImplementation(
+      async (id: string, patch: Record<string, unknown>) => ({
+        data: contact({ id, status: String(patch.status ?? "") }),
+      }),
+    );
+  });
+
+  it("has no fixed enum — the team's statuses are dynamic", () => {
+    const tool = CRM_TOOLS.find(
+      (t) => t.type === "function" && t.function.name === "contacts_update",
+    );
+    const props =
+      tool && tool.type === "function"
+        ? (tool.function.parameters as {
+            properties: Record<string, { enum?: unknown }>;
+          }).properties
+        : {};
+    expect(props.status).toBeDefined();
+    expect(props.status.enum).toBeUndefined();
+  });
+
+  it("stores a matching status in the team's spelling", async () => {
+    await call("contacts_update", {
+      contactId: "c1",
+      status: " in progress ",
+      userConfirmed: true,
+    });
+    expect(updateContact).toHaveBeenCalledWith(
+      "c1",
+      expect.objectContaining({ status: "In Progress" }),
+    );
+  });
+
+  it("refuses an unknown status and lists the valid ones", async () => {
+    const res = await call("contacts_update", {
+      contactId: "c1",
+      status: "פעיל",
+      userConfirmed: true,
+    });
+    expect(updateContact).not.toHaveBeenCalled();
+    expect(res.mutated).toBe(false);
+    expect(
+      (res.result as { validStatuses: string[] }).validStatuses,
+    ).toEqual(["ליד חדש", "In Progress"]);
   });
 });

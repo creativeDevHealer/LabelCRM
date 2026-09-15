@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
+import { LeadSourceConnectDialog } from "@/components/dashboard/LeadSourceConnectDialog";
 import { createPortal } from "react-dom";
 import {
   LinkedProjectsCell,
@@ -27,13 +27,11 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  CheckIcon,
   LayersIcon,
   MailIcon,
   SearchIcon,
   SpinnerIcon,
 } from "@/components/icons";
-import { Dropdown } from "@/components/ui/Dropdown";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { BulkActionBar } from "@/components/ui/BulkActionBar";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
@@ -47,7 +45,6 @@ import type {
   ContactUtm,
 } from "@/lib/db/contact-types";
 import {
-  CONTACT_STATUSES,
   CONTACT_TYPES,
   CONTACT_CORE_COLUMNS,
   CONTACT_EXTENDED_COLUMNS,
@@ -70,15 +67,39 @@ import {
   withContactImportAliases,
 } from "@/lib/db/contact-types";
 import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
+import type { ProjectLink } from "@/lib/db/pipelines";
 import type { Task } from "@/lib/db/task-types";
 import { buildMentionOptions } from "@/lib/task-mentions";
 import {
   createContactAction,
   importContactsAction,
+  listContactsAction,
+  listContactStatusRowsAction,
   updateContactAction,
   deleteContactsAction,
   setContactsStatusAction,
 } from "@/app/dashboard/contacts/actions";
+import {
+  lazyContacts,
+  lazyProjectItems,
+  lazyTasks,
+} from "@/lib/crm-lazy-lists";
+import { useLazyList, useStaleOnMount } from "@/lib/lazy-list";
+import {
+  HE_COLLATOR,
+  KANBAN_WINDOW_STEP,
+  sortByPrecomputed,
+  useIncrementalRows,
+  windowGroups,
+} from "@/lib/incremental-rows";
+import {
+  buildContactRelationCounts,
+  type ContactRelationCounts,
+} from "@/lib/contact-relation-counts";
+import {
+  MoreCardsButton,
+  MoreRowsRow,
+} from "@/components/dashboard/WindowedListMore";
 import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
 import type { ContactStatusDef } from "@/app/dashboard/contacts/status-actions";
 import {
@@ -86,6 +107,11 @@ import {
   resolveStatusColors,
   type StatusColors,
 } from "@/lib/contact-status-colors";
+import { newLeadStatusOrFallback } from "@/lib/contact-status-resolve";
+import {
+  primeContactStatuses,
+  useContactStatuses,
+} from "@/lib/use-contact-statuses";
 import {
   listContactGroupsAction,
   addContactsToGroupAction,
@@ -105,16 +131,17 @@ import {
   type OpenTool as SharedOpenTool,
   ToolbarPopover,
   PanelHeader,
-  PanelItem,
-  FilterGlyph,
   SortGlyph,
   HideColumnsGlyph,
   UploadGlyph,
+  AdvancedFiltersButton,
+  AdvancedFiltersSlot,
+  useAdvancedFilters,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
-import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { Th, Td, useDefaultColumnWidth } from "@/components/dashboard/DataTableCells";
 import {
   addConditionToGroup,
   addGroupToGroup,
@@ -134,7 +161,7 @@ import {
 } from "@/lib/dashboard-utils";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { useCanEdit, usePermissions } from "@/lib/permissions/PermissionsProvider";
-import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
+import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   validateAttachmentFile,
@@ -144,6 +171,18 @@ import {
   useDrawerResize,
 } from "@/lib/use-drawer-resize";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
+import {
+  categoryBucket,
+  compareGroupKeys,
+  customFieldGroupKind,
+  dateBucket,
+  groupOptionsFromColumns,
+  groupRows,
+  resolveGroupKey,
+  type GroupableColumn,
+  type GroupBucket,
+  type GroupColumnKind,
+} from "@/lib/grouping";
 import {
   fetchContactsViewPreferences,
   mergeCustomFieldDefs,
@@ -194,7 +233,6 @@ const VIEW_STORAGE_KEY = "labelcrm-contact-view";
 const SEGMENTS_STORAGE_KEY = "labelcrm-contact-segments";
 const COLWIDTHS_STORAGE_KEY = "labelcrm-contact-colwidths";
 const WRAP_STORAGE_KEY = "labelcrm-contact-wrap";
-const TOOLBAR_STORAGE_KEY = "labelcrm-contact-toolbar-collapsed";
 const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-contact-segments-collapsed";
 
 // Per-column default widths (px) for the resizable grid; others fall back.
@@ -213,10 +251,33 @@ const FALLBACK_COL_WIDTH = 170;
 const MIN_COL_WIDTH = 64;
 const MAX_COL_WIDTH = 640;
 
-// Columns offered for grouping (subset that makes sense to group by).
-// Only logical groupings: status + date fields (created/birthday). Date custom
-// fields are added dynamically in the picker.
-const GROUPABLE = ["status", "createdAt", "birthday"] as const;
+// Spec 8 §7 + §23 — "סדר לפי עמודה" options come from the Contacts table's own
+// columns (built-ins in table order, then the user's custom fields), classified
+// by the shared rule in lib/grouping. Groupable: contact type, status, city and
+// the marketing-attribution fields (values many leads share by design), plus
+// every date column. Never: name, company, phone, email, address / bank
+// details, the unique lead id / landing URL, or the multi-project list.
+const CONTACT_GROUP_KIND: Partial<Record<string, GroupColumnKind>> = {
+  type: "category",
+  status: "category",
+  createdAt: "date",
+  birthday: "date",
+  city: "category",
+  utm_platform: "category",
+  utm_source: "category",
+  utm_medium: "category",
+  utm_adset: "category",
+  utm_ad: "category",
+  utm_creative: "category",
+  utm_formName: "category",
+};
+
+/** Raw value behind a contact date column (grouping buckets the day). */
+function contactDateValue(c: Contact, key: string): unknown {
+  if (key === "createdAt") return c.createdAt;
+  if (key === "birthday") return c.birthday;
+  return c.customFields?.[key];
+}
 
 type SavedSegment = {
   name: string;
@@ -349,13 +410,21 @@ const EMPTY_ROWS_STEP = 20;
 // Distance (px) from the bottom at which we append the next batch.
 const SCROLL_THRESHOLD = 280;
 
+/** A column's value as text. Module-level so memoised filters can rely on it. */
+function contactCellText(c: Contact, key: string): string {
+  return contactColumnValue(c, key, fmtIsoDate);
+}
+
+const NO_PROJECT_LINKS: ProjectLink[] = [];
+const NO_COUNTS: Record<string, number> = {};
+
 export function ContactsView({
   initialContacts = [],
   initialStatuses = [],
   pipelines = [],
-  opportunities = [],
-  tasks = [],
-  meetingCounts = {},
+  projectLinks = NO_PROJECT_LINKS,
+  openTaskCounts = NO_COUNTS,
+  meetingCounts = NO_COUNTS,
   userId = "",
 }: {
   initialContacts?: Contact[];
@@ -364,10 +433,12 @@ export function ContactsView({
   initialStatuses?: ContactStatusDef[];
   /** Pipelines available for filter dropdowns / entity-link fields. */
   pipelines?: Pipeline[];
-  /** Real PipelineItem rows surfaced as @-mention candidates. */
-  opportunities?: PipelineItem[];
-  /** Real Task rows surfaced as @-mention candidates. */
-  tasks?: Task[];
+  /** Spec 8 §21 — every project's id / board / title / linked contact: the
+   *  "פרויקטים מקושרים" column, its picker and the cards' project count.
+   *  Full project rows and the team's tasks load lazily, for drawers. */
+  projectLinks?: ProjectLink[];
+  /** Spec 8 §21 — open tasks per contact id, counted on the server. */
+  openTaskCounts?: Record<string, number>;
   /** Lee §6 — meetings per contact id, for the kanban card relation chips. */
   meetingCounts?: Record<string, number>;
   userId?: string;
@@ -399,13 +470,21 @@ export function ContactsView({
       cancelled = true;
     };
   }, []);
+  // Spec 8 §10 — the team's own statuses, never a hard-coded list. A team
+  // with none configured (new teams are seeded, so this is rare) is offered
+  // the statuses its contacts already carry rather than invented names.
   const statusNames = React.useMemo<string[]>(
     () =>
       statusDefs.length
         ? statusDefs.map((s) => s.name)
-        : [...CONTACT_STATUSES],
-    [statusDefs],
+        : [...new Set(initialContacts.map((c) => c.status).filter(Boolean))],
+    [statusDefs, initialContacts],
   );
+  // Share the live list with the contact drawer / draft row (they read it
+  // through useContactStatuses), including edits made in the status dialog.
+  React.useEffect(() => {
+    primeContactStatuses(statusDefs);
+  }, [statusDefs]);
   const statusColorMap = React.useMemo(
     () => buildStatusColorMap(statusDefs),
     [statusDefs],
@@ -420,26 +499,10 @@ export function ContactsView({
   );
 
 
-  // Lee §6 — per-contact relation counts for the kanban card chips: open
-  // tasks (anything not הושלם/בוטל), linked projects (pipeline items), and
-  // meetings (counted server-side, passed in as a prop).
-  const relationCounts = React.useMemo(() => {
-    const map: Record<string, ContactRelationCounts> = {};
-    const at = (id: string) =>
-      (map[id] ??= { tasks: 0, projects: 0, meetings: 0 });
-    for (const t of tasks) {
-      if (!t.linkedContactId) continue;
-      if (t.status === "הושלם" || t.status === "בוטל") continue;
-      at(t.linkedContactId).tasks += 1;
-    }
-    for (const o of opportunities) {
-      if (o.contactId) at(o.contactId).projects += 1;
-    }
-    for (const [id, count] of Object.entries(meetingCounts)) {
-      if (count > 0) at(id).meetings = count;
-    }
-    return map;
-  }, [tasks, opportunities, meetingCounts]);
+  // Spec 8 §21 — this screen's drawers take the team's tasks + projects from
+  // the shared browser cache (lib/crm-lazy-lists), loaded the first time a
+  // drawer opens and refetched once per visit.
+  useStaleOnMount(lazyTasks, lazyProjectItems);
   const [activeTab, setActiveTab] = React.useState<Tab>("הכל");
   const [query, setQuery] = React.useState("");
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
@@ -449,11 +512,25 @@ export function ContactsView({
   /**
    * Projects held locally so the table reflects a link the moment it is made.
    *
-   * `opportunities` is a server prop; without a local copy the picker's change
+   * `projectLinks` is a server prop; without a local copy the picker's change
    * would not show until the next revalidation.
    */
-  const [projects, setProjects] = React.useState<PipelineItem[]>(opportunities);
-  React.useEffect(() => setProjects(opportunities), [opportunities]);
+  const [projects, setProjects] = React.useState<ProjectLink[]>(projectLinks);
+  React.useEffect(() => setProjects(projectLinks), [projectLinks]);
+
+  // Lee §6 — per-contact relation counts for the kanban card chips. Spec 8
+  // §21 — open tasks and meetings are counted on the server; projects come
+  // from the local links above, so linking one in the table updates its card.
+  const relationCounts = React.useMemo(
+    () => buildContactRelationCounts(openTaskCounts, projects, meetingCounts),
+    [openTaskCounts, projects, meetingCounts],
+  );
+
+  // The whole contact book is already on this screen — share it, so a
+  // picker inside a drawer (a linked project's drawer, say) never refetches.
+  React.useEffect(() => {
+    lazyContacts.prime(contacts);
+  }, [contacts]);
 
   /**
    * The options every "פרויקטים מקושרים" cell picks from.
@@ -487,12 +564,20 @@ export function ContactsView({
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
   const [view, setView] = React.useState<ViewMode>("table");
   const [wrapText, setWrapText] = React.useState(false);
-  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
+  const advancedFilters = useAdvancedFilters();
   const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
+  // Spec 8 §12 — an unresized column is at least as wide as its header.
+  const defaultWidth = useDefaultColumnWidth();
   const widthOf = (key: string) =>
-    colWidths[key] ?? DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH;
+    colWidths[key] ??
+    defaultWidth(
+      labelOf(key),
+      DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH,
+      MAX_COL_WIDTH,
+    );
 
-  // Restore persisted widths / wrap / toolbar state after mount.
+  // Restore persisted widths / wrap state after mount.
   React.useEffect(() => {
     try {
       const w = localStorage.getItem(COLWIDTHS_STORAGE_KEY);
@@ -500,7 +585,6 @@ export function ContactsView({
       const v = localStorage.getItem(VIEW_STORAGE_KEY);
       if (v === "table" || v === "kanban") setView(v);
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
-      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
         localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
       );
@@ -525,17 +609,6 @@ export function ContactsView({
       /* ignore */
     }
   };
-
-  const toggleToolbar = () =>
-    setToolbarCollapsed((on) => {
-      const next = !on;
-      try {
-        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
 
   const toggleSegments = () =>
     setSegmentsCollapsed((on) => {
@@ -749,7 +822,9 @@ export function ContactsView({
 
       const previous = projects;
       setProjects((prev) =>
-        prev.map((p) => (p.id === projectId ? { ...p, ...patch } : p)),
+        prev.map((p) =>
+          p.id === projectId ? { ...p, contactId: nextContactId } : p,
+        ),
       );
       const res = await updatePipelineItemAction(projectId, patch);
       if (res.error) {
@@ -757,6 +832,13 @@ export function ContactsView({
         showToast(res.error);
         return;
       }
+      // Keep the drawers' shared copy of the full project rows in step.
+      const saved = res.data;
+      lazyProjectItems.update((list) =>
+        list.map((p) =>
+          p.id === projectId ? (saved ?? { ...p, ...patch }) : p,
+        ),
+      );
       showToast(
         nextContactId ? "הפרויקט צורף לאיש הקשר" : "הפרויקט נותק מאיש הקשר",
       );
@@ -855,6 +937,13 @@ export function ContactsView({
     [customFields],
   );
 
+  // A restored segment's filters are normalised against the custom fields
+  // known when the restore runs. Read through an effect event so the restore
+  // itself still runs once per user, not again on every custom-field change.
+  const normalizeRestoredFilters = React.useEffectEvent((raw: unknown) =>
+    normalizeFilters(raw, customFields),
+  );
+
   // Restore segments + custom columns from localStorage / Supabase after mount
   // (must not read localStorage in useState — causes hydration mismatch).
   React.useEffect(() => {
@@ -871,7 +960,7 @@ export function ContactsView({
       const activeName = stored.segments[stored.activeSegment];
       const activeSeg = activeName ? saved[activeName] : undefined;
       if (activeSeg) {
-        setFilters(normalizeFilters(activeSeg.filters, customFields));
+        setFilters(normalizeRestoredFilters(activeSeg.filters));
         setHiddenCols(new Set(activeSeg.hiddenCols ?? []));
         setGroupKey(activeSeg.groupKey ?? null);
         setSortKey(activeSeg.sortKey ?? null);
@@ -960,7 +1049,9 @@ export function ContactsView({
       type: input.type,
       email: input.email,
       phone: input.phone,
-      status: input.status ?? "חדש",
+      // Same default the server applies (Spec 8 §10), so the row doesn't
+      // jump columns when the saved contact comes back.
+      status: input.status ?? newLeadStatusOrFallback(statusDefs),
       linkedProcesses: input.linkedProcesses ?? "-",
       hasWhatsapp: input.hasWhatsapp ?? false,
       birthday: input.birthday ?? null,
@@ -1518,15 +1609,26 @@ export function ContactsView({
     );
   }, [segments, activeSegment, savedSegments, buildSegmentSnapshot]);
 
-  const handleScroll = React.useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distanceFromBottom =
-      el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < SCROLL_THRESHOLD) {
-      setEmptyRows((n) => n + EMPTY_ROWS_STEP);
-    }
-  }, []);
+  /**
+   * Spec 8 §21 — re-read the rows carrying either name after a status rename
+   * the dialog says didn't reach every contact, so the table matches the
+   * database without reloading the contact book. A contact the read doesn't
+   * return (its status moved elsewhere meanwhile) is left as it is.
+   */
+  const resyncStatusRows = async (names: string[]) => {
+    const rows = await listContactStatusRowsAction(names);
+    const actual = new Map(rows.map((r) => [r.id, r.status]));
+    const affected = new Set(names);
+    const fix = (c: Contact): Contact => {
+      if (!affected.has(c.status)) return c;
+      const status = actual.get(c.id);
+      return status !== undefined && status !== c.status
+        ? { ...c, status: status as ContactStatus }
+        : c;
+    };
+    setContacts((prev) => prev.map(fix));
+    setOpenContact((cur) => (cur ? fix(cur) : cur));
+  };
 
   const setContactStatus = (id: string, status: ContactStatus) => {
     const before = contacts.find((c) => c.id === id)?.status;
@@ -1563,33 +1665,122 @@ export function ContactsView({
   // Resolve a value for a column key, including custom fields and the new
   // built-in date columns. Returns a stringified form suitable for textual
   // comparison (matches the operator semantics: contains / starts with / etc).
-  const valueOf = (c: Contact, key: string): string =>
-    contactColumnValue(c, key, fmtIsoDate);
+  const valueOf = contactCellText;
 
-  const matchesAllFilters = (c: Contact): boolean =>
-    evaluateFilterTree(filters, c, (item, col) => valueOf(item, col), "");
+  const matchesAllFilters = React.useCallback(
+    (c: Contact): boolean =>
+      evaluateFilterTree(filters, c, (item, col) => valueOf(item, col), ""),
+    [filters, valueOf],
+  );
 
-  const filtered = contacts
-    .filter((c) => {
+  // Spec 8 §7 + §23 — grouping options derived from this table's columns
+  // (see CONTACT_GROUP_KIND); a saved key whose column is gone → ungrouped.
+  const groupColumns: GroupableColumn[] = [
+    ...DEFAULT_COLUMN_ORDER.map((key) => ({
+      key,
+      label: CONTACT_TABLE_COLUMN_LABELS[key] ?? key,
+      kind: CONTACT_GROUP_KIND[key] ?? ("none" as const),
+    })),
+    ...customFields.map((cf) => ({
+      key: cf.id,
+      label: cf.label,
+      kind: customFieldGroupKind(cf.type),
+    })),
+  ];
+  const groupOptions = groupOptionsFromColumns(groupColumns);
+  const activeGroupKey = resolveGroupKey(groupKey, groupOptions);
+  const groupKind =
+    groupColumns.find((c) => c.key === activeGroupKey)?.kind ?? "none";
+  const groupOrder = React.useMemo(
+    () =>
+      activeGroupKey === "status"
+        ? statusNames
+        : activeGroupKey === "type"
+          ? CONTACT_TYPES.map((o) => o.label)
+          : undefined,
+    [activeGroupKey, statusNames],
+  );
+  const groupBucketOf = React.useCallback(
+    (c: Contact): GroupBucket =>
+      groupKind === "date"
+        ? dateBucket(contactDateValue(c, activeGroupKey ?? ""), fmtIsoDate)
+        : categoryBucket(valueOf(c, activeGroupKey ?? "")),
+    [groupKind, activeGroupKey, valueOf],
+  );
+
+  // Spec 8 §21 — search, filter, group and sort once per change of their
+  // inputs instead of on every render (a toast, an open menu, a drag). On a
+  // large book the search box stays responsive: the list follows the typed
+  // text a beat behind (useDeferredValue), and each row's sort / group key is
+  // read once rather than on every comparison.
+  const searchQuery = React.useDeferredValue(query);
+  const filtered = React.useMemo(() => {
+    const rows = contacts.filter((c) => {
       if (activeTab !== "הכל" && c.type !== TAB_TYPE[activeTab]) return false;
-      if (!contactMatchesTextSearch(c, query, customFields, fmtIsoDate))
+      if (!contactMatchesTextSearch(c, searchQuery, customFields, fmtIsoDate))
         return false;
       return matchesAllFilters(c);
-    })
-    .sort((a, b) => {
-      if (groupKey) {
-        const g = valueOf(a, groupKey).localeCompare(
-          valueOf(b, groupKey),
-          "he",
-        );
-        if (g !== 0) return g;
-      }
-      if (sortKey) {
-        const cmp = valueOf(a, sortKey).localeCompare(valueOf(b, sortKey), "he");
-        return sortDir === "asc" ? cmp : -cmp;
-      }
-      return 0;
     });
+    const dir = sortDir === "asc" ? 1 : -1;
+    return sortByPrecomputed(
+      rows,
+      (c) => ({
+        group: activeGroupKey ? groupBucketOf(c).key : "",
+        sort: sortKey ? valueOf(c, sortKey) : "",
+      }),
+      activeGroupKey
+        ? (a, b) => compareGroupKeys(a, b, groupKind, groupOrder)
+        : null,
+      sortKey ? (a, b) => dir * HE_COLLATOR.compare(a, b) : null,
+    );
+  }, [
+    contacts,
+    activeTab,
+    searchQuery,
+    customFields,
+    matchesAllFilters,
+    activeGroupKey,
+    groupBucketOf,
+    groupKind,
+    groupOrder,
+    sortKey,
+    sortDir,
+    valueOf,
+  ]);
+
+  // Groups over the full filtered list (their header counts are the real
+  // ones); the table mounts them a window at a time.
+  const tableGroups = React.useMemo(
+    () =>
+      activeGroupKey
+        ? groupRows(filtered, groupBucketOf, groupKind, groupOrder)
+        : [{ key: "", label: "", rows: filtered }],
+    [filtered, activeGroupKey, groupBucketOf, groupKind, groupOrder],
+  );
+  const { limit: rowLimit, showMore: showMoreRows } = useIncrementalRows(
+    [
+      activeTab,
+      searchQuery,
+      sortKey ?? "",
+      sortDir,
+      activeGroupKey ?? "",
+      JSON.stringify(filters),
+    ].join("|"),
+  );
+  const rowsTruncated = filtered.length > rowLimit;
+
+  // Near the bottom: mount the next window of rows; once every row is on
+  // screen, append spreadsheet-style empty rows as before.
+  const handleScroll = React.useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom =
+      el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < SCROLL_THRESHOLD) {
+      if (rowsTruncated) showMoreRows();
+      else setEmptyRows((n) => n + EMPTY_ROWS_STEP);
+    }
+  }, [rowsTruncated, showMoreRows]);
 
   const allSelected =
     filtered.length > 0 && filtered.every((c) => selected.has(c.id));
@@ -1671,7 +1862,7 @@ export function ContactsView({
           {/* Table / kanban toggle pill — lives in the tabs row (Lee §4) so
               switching views never requires expanding the toolbar. Same
               control PipelinesView/TasksView render. */}
-          <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
+          <div data-tour="contacts-view-toggle" className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
             <button
               type="button"
               onClick={() => switchView("kanban")}
@@ -1721,6 +1912,7 @@ export function ContactsView({
             <button
               type="button"
               onClick={() => setGroupsOpen(true)}
+              data-tour="contacts-groups"
               title="יצירה וניהול של קבוצות אנשי קשר לתפוצות"
               className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
@@ -1735,6 +1927,7 @@ export function ContactsView({
             <button
               type="button"
               onClick={() => setLeadSourceOpen(true)}
+              data-tour="contacts-lead-source"
               title="חיבור מקור לידים חדש"
               className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
@@ -1742,32 +1935,6 @@ export function ContactsView({
               <span>חיבור מקור לידים</span>
             </button>
           )}
-          <button
-            type="button"
-            onClick={toggleToolbar}
-            aria-expanded={!toolbarCollapsed}
-            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="17"
-              height="17"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className={[
-                "transition-transform",
-                toolbarCollapsed ? "" : "rotate-180",
-              ].join(" ")}
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
           <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px]">
             <SearchIcon
               size={16}
@@ -1785,14 +1952,9 @@ export function ContactsView({
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — collapses entirely via the toggle next to the search. */}
-      <div
-        className={
-          toolbarCollapsed
-            ? "hidden"
-            : "flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8"
-        }
-      >
+      {/* Toolbar — always visible (Spec 8 §6); only the filter builder sits
+          behind the "סינונים מתקדמים" toggle. */}
+      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
         <div className="flex flex-wrap items-center gap-5 gap-y-2">
           {/* Selection mode is a grid affordance — hidden in kanban like
               Tasks/Pipelines so the toolbars read identically. */}
@@ -1820,14 +1982,10 @@ export function ContactsView({
           </button>
           )}
           <div className="flex flex-wrap items-center gap-5 gap-y-2">
-          {/* Filter */}
-          <ToolbarPopover
-            id="filter"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<FilterGlyph />}
-            label="סינון נתונים"
-            width={280}
+          {/* Filter — Spec 8 §6: expands inline under the toolbar. */}
+          <AdvancedFiltersButton
+            state={advancedFilters}
+            count={countConditions(filters)}
           >
             <FilterChainPanel<string>
               tree={filters}
@@ -1862,7 +2020,7 @@ export function ContactsView({
               onRemoveNode={handleRemoveNode}
               onClear={() => setFilters(emptyTree<string>())}
             />
-          </ToolbarPopover>
+          </AdvancedFiltersButton>
 
           {/* Sort — stays available in kanban too (cards sort within their
               column), matching Pipelines/Tasks. */}
@@ -1898,19 +2056,14 @@ export function ContactsView({
             openTool={openTool}
             setOpenTool={setOpenTool}
             icon={<LayersIcon size={16} />}
-            label="קיבוץ שורות"
+            label="סדר לפי עמודה"
             width={220}
             scrollable
-            active={!!groupKey}
+            active={!!activeGroupKey}
           >
             <GroupPanel
-              options={[
-                ...GROUPABLE.map((key) => ({ key, label: labelOf(key) })),
-                ...customFields
-                  .filter((cf) => cf.type === "date")
-                  .map((cf) => ({ key: cf.id, label: cf.label })),
-              ]}
-              value={groupKey}
+              options={groupOptions}
+              value={activeGroupKey}
               onChange={setGroupKey}
               onClose={() => setOpenTool(null)}
             />
@@ -2088,6 +2241,9 @@ export function ContactsView({
         </div>
       </div>
 
+      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
+      <AdvancedFiltersSlot state={advancedFilters} />
+
       {/* Active filters bar — only when there are filter conditions. */}
       <ActiveFiltersBar<string>
         tree={filters}
@@ -2202,22 +2358,22 @@ export function ContactsView({
               // Build either a flat list of <tr>s or a grouped list with a
               // header row at each transition. Inline IIFE keeps everything
               // local instead of leaking another piece of state.
+              //
+              // Spec 8 §21 — only the first `rowLimit` rows are mounted; the
+              // next window mounts as the user scrolls near the end (or
+              // presses "הצג עוד"). Group headers keep their full counts.
               const colSpan =
                 visibleColumns.length + 1 + (selectionMode ? 1 : 0);
               const out: React.ReactNode[] = [];
               let runningIdx = 0;
-              if (groupKey) {
-                const groups = new Map<string, Contact[]>();
-                for (const c of filtered) {
-                  const k = valueOf(c, groupKey) || "—";
-                  const arr = groups.get(k) ?? [];
-                  arr.push(c);
-                  groups.set(k, arr);
-                }
-                for (const [name, items] of groups) {
+              for (const { group, rows } of windowGroups(
+                tableGroups,
+                rowLimit,
+              )) {
+                if (activeGroupKey) {
                   out.push(
                     <tr
-                      key={`g-${name}`}
+                      key={`g-${group.key}`}
                       className="bg-[var(--color-bg-soft)] text-[13px]"
                     >
                       <td
@@ -2225,38 +2381,16 @@ export function ContactsView({
                         className="border border-[var(--color-border)] px-4 py-2 text-right"
                       >
                         <span className="font-bold text-[var(--color-fg)]">
-                          {labelOf(groupKey)}: {name}
+                          {labelOf(activeGroupKey)}: {group.label}
                         </span>
                         <span className="mx-2 text-[var(--color-fg-muted)]">
-                          ({items.length})
+                          ({group.rows.length})
                         </span>
                       </td>
                     </tr>,
                   );
-                  for (const c of items) {
-                    out.push(
-                      renderContactRow(
-                        c,
-                        runningIdx++,
-                        selected.has(c.id),
-                        selectionMode,
-                        visibleColumns,
-                        customFields,
-                        toggleOne,
-                        setOpenContact,
-                        setContactStatus,
-                        cellEdit,
-                        query,
-                        statusMenuOptions,
-                        colorsOfStatus,
-                        projectOptions,
-                        toggleProjectLink,
-                      ),
-                    );
-                  }
                 }
-              } else {
-                for (const c of filtered) {
+                for (const c of rows) {
                   out.push(
                     renderContactRow(
                       c,
@@ -2269,7 +2403,7 @@ export function ContactsView({
                       setOpenContact,
                       setContactStatus,
                       cellEdit,
-                      query,
+                      searchQuery,
                       statusMenuOptions,
                       colorsOfStatus,
                       projectOptions,
@@ -2277,6 +2411,17 @@ export function ContactsView({
                     ),
                   );
                 }
+              }
+              if (rowsTruncated) {
+                out.push(
+                  <MoreRowsRow
+                    key="more-rows"
+                    colSpan={colSpan}
+                    shown={rowLimit}
+                    total={filtered.length}
+                    onMore={showMoreRows}
+                  />,
+                );
               }
               return out;
             })()}
@@ -2329,8 +2474,9 @@ export function ContactsView({
               </tr>
             )}
 
-            {/* Empty spreadsheet rows */}
-            {Array.from({ length: emptyRowCount }).map((_, i) => (
+            {/* Empty spreadsheet rows — once every real row is mounted. */}
+            {!rowsTruncated &&
+              Array.from({ length: emptyRowCount }).map((_, i) => (
               <tr
                 key={`empty-${i}`}
                 className="text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
@@ -2538,9 +2684,12 @@ export function ContactsView({
                     customFields.map((f) => ({ id: f.id })),
                   );
                   if (!res.error && res.created > 0) {
-                    // Bulk insert bypasses the optimistic local state — reload so
-                    // the grid reflects the freshly imported rows.
-                    setTimeout(() => window.location.reload(), 900);
+                    // Bulk insert bypasses the optimistic local state. Spec 8
+                    // §21 — pull the fresh list in place rather than reloading
+                    // the whole page (the dialog stays on its summary).
+                    void listContactsAction().then((fresh) => {
+                      if (fresh.length > 0) setContacts(fresh);
+                    });
                   }
                   return res;
                 }
@@ -2644,7 +2793,7 @@ export function ContactsView({
           initialStatuses={statusDefs}
           onClose={() => setStatusConfigOpen(false)}
           onChanged={setStatusDefs}
-          onRenamed={(oldName, newName) => {
+          onRenamed={(oldName, newName, cascadeIncomplete) => {
             setContacts((prev) =>
               prev.map((c) =>
                 c.status === oldName
@@ -2657,6 +2806,9 @@ export function ContactsView({
                 ? { ...cur, status: newName as ContactStatus }
                 : cur,
             );
+            // Spec 8 §21 — the rename only partly carried over (the dialog
+            // shows the warning): correct the rows from the database.
+            if (cascadeIncomplete) void resyncStatusRows([oldName, newName]);
           }}
         />
       )}
@@ -2677,11 +2829,21 @@ export function ContactsView({
         <LeadSourceConnectDialog onClose={() => setLeadSourceOpen(false)} />
       )}
 
-      {/* Contact groups / segments manager. */}
+      {/* Contact groups / segments manager. The team's contacts are already
+          in memory: they feed the rules' live "מתאימים כעת" count and the
+          member picker, which then skips its own fetch (Spec 8 §9). */}
       {groupsOpen && (
         <ContactGroupsDialog
           initialGroups={groups}
           statusOptions={statusNames}
+          contacts={contacts.map((c) => ({
+            id: c.id,
+            name: c.fullName,
+            phone: c.phone ?? "",
+            email: c.email ?? "",
+            type: c.type,
+            status: c.status,
+          }))}
           onClose={() => setGroupsOpen(false)}
           onChanged={setGroups}
         />
@@ -2895,6 +3057,11 @@ function ContactsKanbanColumn({
   // column shrinks to a slim bar with a vertical label. Drops still land
   // (the droppable ref is the outer shell).
   const [collapsed, setCollapsed] = React.useState(false);
+  // Spec 8 §21 — a big column mounts its cards a step at a time.
+  const { limit: cardLimit, showMore: showMoreCards } = useIncrementalRows(
+    status,
+    KANBAN_WINDOW_STEP,
+  );
   return (
     <div
       ref={setNodeRef}
@@ -2969,7 +3136,7 @@ function ContactsKanbanColumn({
       </div>
 
       <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 pb-1">
-        {contacts.map((c) => (
+        {contacts.slice(0, cardLimit).map((c) => (
           <ContactsKanbanCard
             key={c.id}
             contact={c}
@@ -2978,6 +3145,12 @@ function ContactsKanbanColumn({
             onOpen={() => onOpen(c)}
           />
         ))}
+        {contacts.length > cardLimit && (
+          <MoreCardsButton
+            hidden={contacts.length - cardLimit}
+            onMore={showMoreCards}
+          />
+        )}
         {contacts.length === 0 && !canEdit && (
           <div className="grid flex-1 place-items-center rounded-xl border border-dashed border-[var(--color-border)] py-6 text-[12px] text-[var(--color-fg-subtle)]">
             אין אנשי קשר
@@ -3164,13 +3337,6 @@ function ContactsKanbanCardBody({
   );
 }
 
-/** Lee §6 — per-contact counts shown as chips on the kanban card. */
-type ContactRelationCounts = {
-  tasks: number;
-  projects: number;
-  meetings: number;
-};
-
 /* Tiny 12px chip glyphs for the kanban card relation indicators. */
 function CardTasksGlyph() {
   return (
@@ -3270,96 +3436,26 @@ function GroupsGlyph() {
   );
 }
 
-/** Lee §9 — "מאיפה מגיעים הלידים שלך?" chooser. Two tiles that deep-link
- *  into the integrations page (?open= preselects the integration there).
- *  Same dialog chrome as InviteMemberDialog. */
-function LeadSourceConnectDialog({ onClose }: { onClose: () => void }) {
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  const options = [
-    {
-      href: "/dashboard/integrations?open=facebook-lead-forms",
-      title: "טופסי לידים של פייסבוק",
-      desc: "קליטת לידים אוטומטית מקמפיינים בפייסבוק",
-    },
-    {
-      href: "/dashboard/integrations?open=lead-webhooks",
-      title: "דפי נחיתה (Webhook חכם)",
-      desc: "חיבור כל דף נחיתה בעזרת Webhook עם זיהוי שדות AI",
-    },
-  ];
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
-    >
-      <div
-        dir="rtl"
-        onClick={(e) => e.stopPropagation()}
-        className="dialog-anim-card flex w-full max-w-[480px] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-6 py-4">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="סגור"
-            className="grid h-9 w-9 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
-          <h2 className="text-[17px] font-bold text-[var(--color-fg)]">
-            מאיפה מגיעים הלידים שלך?
-          </h2>
-        </div>
-
-        <div className="flex flex-col gap-3 px-6 py-5">
-          {options.map((opt) => (
-            <Link
-              key={opt.href}
-              href={opt.href}
-              className="block rounded-2xl p-4 text-right ring-1 ring-[var(--color-border-soft)] transition-shadow hover:ring-[var(--color-primary)]"
-            >
-              <div className="text-[14px] font-bold text-[var(--color-fg)]">
-                {opt.title}
-              </div>
-              <p className="mt-1 text-[12px] text-[var(--color-fg-muted)]">
-                {opt.desc}
-              </p>
-            </Link>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // Hoisted to module scope: defining these inside NewContactDialog made them
 // fresh component identities on every keystroke, so React remounted each
 // <input> and focus was lost after one character.
 const NC_INPUT_CLS =
   "h-11 w-full rounded-xl bg-[var(--color-bg-soft)] px-4 text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-1 focus:ring-[var(--color-primary)]";
+
+/** Spec 8 §8 — example values for the create-contact marketing fields. The
+ *  Adset and Ad inputs both used to say "שם הקמפיין", and Medium repeated
+ *  Source's example. */
+const UTM_PLACEHOLDERS: Record<keyof ContactUtm, string> = {
+  platform: "לדוגמא: facebook , google",
+  source: "לדוגמא: אינסטגרם ממומן",
+  medium: "לדוגמא: cpc , email",
+  adset: "שם קבוצת המודעות",
+  ad: "שם המודעה",
+  creative: "שם הקריאייטיב",
+  formName: "טופס יצירת קשר בתחתית העמוד",
+  leadId: "FB-123156465",
+  landingUrl: "example.com/thebex-lp-1",
+};
 
 function Field({
   label,
@@ -3555,7 +3651,8 @@ function NewContactDialog({
       phone: phone.trim(),
       email: email.trim(),
       type: TYPE_OPTIONS[typeIdx].value,
-      status: initial?.status ?? "חדש",
+      // Undefined for a new contact → the team's new-lead status (Spec 8 §10).
+      status: initial?.status,
       linkedProcesses: initial?.linkedProcesses ?? "-",
       hasWhatsapp: initial?.hasWhatsapp ?? false,
       birthday,
@@ -3651,12 +3748,12 @@ function NewContactDialog({
               {/* Company is OPTIONAL per the spec (a contact may be
                   a freelancer with no employer). The asterisk is
                   removed and the field no longer blocks `valid`. */}
-              <Field label="שם העסק/החברה/ארגון">
+              <Field label="שם העסק">
                 <input
                   className={inputCls}
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
-                  placeholder="שם החברה (אופציונלי)"
+                  placeholder="שם העסק (אופציונלי)"
                 />
               </Field>
               <Field label="טלפון" required error={touched.phone ? errors.phone : ""}>
@@ -3772,99 +3869,24 @@ function NewContactDialog({
           </CollapsibleSection>
 
           {/* UTM — like every section, stays MOUNTED when collapsed so
-              collapsing does not clear values (per dev punch-list). */}
-          <CollapsibleSection title="מידע שיווקי ומקורות הגעה (UTM)">
-            <div className="grid grid-cols-3 gap-3">
-              <Field label="Platform (פלטפורמה)">
-                <input
-                  className={inputCls}
-                  value={utm.platform}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, platform: e.target.value }))
-                  }
-                  placeholder="לדוגמא: facebook , google"
-                />
-              </Field>
-              <Field label="Source (מקור)">
-                <input
-                  className={inputCls}
-                  value={utm.source}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, source: e.target.value }))
-                  }
-                  placeholder="לדוגמא: אינסטגרם ממומן"
-                />
-              </Field>
-              <Field label="Medium (מדיום)">
-                <input
-                  className={inputCls}
-                  value={utm.medium}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, medium: e.target.value }))
-                  }
-                  placeholder="לדוגמא: אינסטגרם ממומן"
-                />
-              </Field>
-              <Field label="Adset">
-                <input
-                  className={inputCls}
-                  value={utm.adset}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, adset: e.target.value }))
-                  }
-                  placeholder="שם הקמפיין"
-                />
-              </Field>
-              <Field label="Ad (קריאייטיב/פרסומת)">
-                <input
-                  className={inputCls}
-                  value={utm.ad}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, ad: e.target.value }))
-                  }
-                  placeholder="שם הקמפיין"
-                />
-              </Field>
-              <Field label="Creative">
-                <input
-                  className={inputCls}
-                  value={utm.creative}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, creative: e.target.value }))
-                  }
-                  placeholder="שם הקריאייטיב"
-                />
-              </Field>
-              <Field label="שם הטופס">
-                <input
-                  className={inputCls}
-                  value={utm.formName}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, formName: e.target.value }))
-                  }
-                  placeholder="טופס יצירת קשר בתחתית העמוד"
-                />
-              </Field>
-              <Field label="Lead ID">
-                <input
-                  className={inputCls}
-                  value={utm.leadId}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, leadId: e.target.value }))
-                  }
-                  placeholder="FB-123156465"
-                />
-              </Field>
-              <Field label="כתובת דף נחיתה / URL">
-                <input
-                  className={inputCls}
-                  value={utm.landingUrl}
-                  onChange={(e) =>
-                    setUtm((u) => ({ ...u, landingUrl: e.target.value }))
-                  }
-                  placeholder="example.com/thebex-lp-1"
-                />
-              </Field>
+              collapsing does not clear values (per dev punch-list).
+              Spec 8 §8 — labels come from CONTACT_UTM_COLUMNS (Hebrew only),
+              so this form, the table headers and the drawer cannot drift. */}
+          <CollapsibleSection title="מידע שיווקי ומקורות הגעה">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {CONTACT_UTM_COLUMNS.map((c) => (
+                <Field key={c.key} label={c.label}>
+                  <input
+                    className={inputCls}
+                    value={utm[c.field]}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setUtm((u) => ({ ...u, [c.field]: v }));
+                    }}
+                    placeholder={UTM_PLACEHOLDERS[c.field]}
+                  />
+                </Field>
+              ))}
             </div>
           </CollapsibleSection>
 
@@ -4408,15 +4430,19 @@ function CustomFieldInput({
   );
 }
 
+const NO_CONTACTS: Contact[] = [];
+const NO_ITEMS: PipelineItem[] = [];
+const NO_TASKS: Task[] = [];
+
 /** Exported so other views (PipelinesView, DocumentsView, TasksView)
  *  can mount the same full contact drawer as an overlay on top of their
  *  own page, instead of navigating to the contacts route. */
 export function ContactDrawer({
   contact,
-  allContacts = [],
+  allContacts = NO_CONTACTS,
   pipelines = [],
-  opportunities = [],
-  tasks = [],
+  opportunities,
+  tasks,
   customFields = [],
   onClose,
   onDelete,
@@ -4427,6 +4453,7 @@ export function ContactDrawer({
   onErrorToast,
   childrenRefreshKey,
   onMentionContactClick,
+  initialSection,
 }: {
   contact: Contact;
   allContacts?: Contact[];
@@ -4443,8 +4470,64 @@ export function ContactDrawer({
   onErrorToast: (message: string) => void;
   childrenRefreshKey: number;
   onMentionContactClick?: (id: string) => boolean | void;
+  /** Spec 8 §14 — a ContactDrawerPanel `data-section-key` ("tasks",
+   *  "documents", …) to open on: expanded and scrolled into view once the
+   *  panel has rendered it. WhatsApp's "N משימות" badge lands on "tasks". */
+  initialSection?: string;
 }) {
   const canEdit = useCanEdit("contacts");
+
+  // Spec 8 §21 — the team's projects + tasks (for the @-mentions and the
+  // panel's sections) come from the shared browser cache when the host
+  // doesn't hand them in — and no host does any more. Loaded when a drawer
+  // first opens, then reused by every later drawer.
+  const lazyItemList = useLazyList(
+    lazyProjectItems,
+    opportunities === undefined,
+  );
+  const lazyTaskList = useLazyList(lazyTasks, tasks === undefined);
+  const drawerOpportunities = opportunities ?? lazyItemList ?? NO_ITEMS;
+  const drawerTasks = tasks ?? lazyTaskList ?? NO_TASKS;
+  const mentionOptions = React.useMemo(
+    () =>
+      buildMentionOptions({
+        contacts: allContacts,
+        opportunities: drawerOpportunities,
+        tasks: drawerTasks,
+      }),
+    [allContacts, drawerOpportunities, drawerTasks],
+  );
+
+  // Spec 8 §14 — open on a given section. The panel shows a skeleton until
+  // the contact's children load, so the section may not exist yet: watch the
+  // drawer until it appears, expand it if collapsed, bring it into view. Once
+  // per contact.
+  const panelRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const root = panelRef.current;
+    if (!initialSection || !root) return;
+    const land = () => {
+      const section = root.querySelector<HTMLElement>(
+        `[data-section-key="${initialSection}"]`,
+      );
+      if (!section) return false;
+      section
+        .querySelector<HTMLElement>('[role="button"][aria-expanded="false"]')
+        ?.click();
+      section.scrollIntoView({ behavior: "smooth", block: "start" });
+      return true;
+    };
+    if (land()) return;
+    const observer = new MutationObserver(() => {
+      if (land()) observer.disconnect();
+    });
+    observer.observe(root, { childList: true, subtree: true });
+    const giveUp = window.setTimeout(() => observer.disconnect(), 8000);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(giveUp);
+    };
+  }, [initialSection, contact.id]);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [editing, setEditing] = React.useState(false);
   // Strip everything but digits/leading '+' so tel:/wa.me get clean values.
@@ -4482,10 +4565,12 @@ export function ContactDrawer({
       className="dialog-anim-backdrop fixed inset-0 z-[80] bg-black/40 backdrop-blur-sm"
     >
       <div
+        ref={panelRef}
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
         style={{ width: drawerWidth }}
-        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+        // Spec 8 §22 — safe-area padding on the edges the drawer touches.
+        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
       >
         <DrawerResizeHandle onPointerDown={startResize} />
         {/* Header */}
@@ -4640,7 +4725,7 @@ export function ContactDrawer({
               ].join(" ")}
             >
               <WhatsappGlyph />
-              <span>WhatsApp</span>
+              <span>וואטסאפ</span>
             </a>
             <a
               href={cleanPhone ? `tel:${cleanPhone}` : "#"}
@@ -4683,11 +4768,7 @@ export function ContactDrawer({
             customFields={customFields}
             onSave={onSave}
             onEdit={() => setEditing(true)}
-            mentionOptions={buildMentionOptions({
-              contacts: allContacts,
-              opportunities,
-              tasks,
-            })}
+            mentionOptions={mentionOptions}
             undoRef={undoRef}
             onSuccessToast={onSuccessToast}
             onErrorToast={onErrorToast}
@@ -4695,8 +4776,8 @@ export function ContactDrawer({
             onMentionContactClick={onMentionContactClick}
             allContacts={allContacts}
             pipelines={pipelines}
-            tasks={tasks}
-            opportunities={opportunities}
+            tasks={drawerTasks}
+            opportunities={drawerOpportunities}
           />
 
         </div>
@@ -4811,6 +4892,12 @@ function DraftContactRow({
     // asked to add a contact, so making them click once more is friction.
     visibleColumns[0]?.key ?? null,
   );
+  // Spec 8 §10 — the team's statuses, not the six original names.
+  const teamStatuses = useContactStatuses();
+  const statusOptions = React.useMemo(
+    () => (teamStatuses ?? []).map((s) => ({ value: s.name, label: s.name })),
+    [teamStatuses],
+  );
 
   // Same rule the importer applies: a row is a contact once it carries
   // anything that could identify a person.
@@ -4908,7 +4995,7 @@ function DraftContactRow({
                   col.key === "type"
                     ? CONTACT_TYPE_OPTIONS
                     : col.key === "status"
-                      ? CONTACT_STATUSES.map((s) => ({ value: s, label: s }))
+                      ? statusOptions
                       : undefined
                 }
                 dir={ltr ? "ltr" : undefined}
@@ -5240,7 +5327,7 @@ function BodyCell({
                     href={`https://wa.me/${c.phone.replace(/[^0-9]/g, "")}`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    aria-label="פתח WhatsApp"
+                    aria-label="פתח וואטסאפ"
                     className="grid h-5 w-5 place-items-center rounded-[8px] bg-[#E8F9F1]"
                   >
                     <WhatsappGlyph />

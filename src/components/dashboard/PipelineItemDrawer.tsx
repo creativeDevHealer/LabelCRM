@@ -59,7 +59,9 @@ import {
 } from "@/lib/allowed-attachments";
 import { TaskFormDialog } from "@/components/dashboard/TasksView";
 import { ContactDrawer } from "@/components/dashboard/ContactsView";
-import { listContactsAction } from "@/app/dashboard/contacts/actions";
+import { useContactCustomFields } from "@/lib/use-contact-custom-fields";
+import { fmtDate as sharedFmtDate } from "@/lib/dashboard-utils";
+import { lazyContacts } from "@/lib/crm-lazy-lists";
 import { createTaskAction } from "@/app/dashboard/tasks/actions";
 import {
   updateContactAction,
@@ -87,16 +89,10 @@ type Props = {
   mentionOptions?: MentionOption[];
 };
 
+/** Spec 8 §23 — the shared day rule (a timestamp shows its Israel day, not
+ *  the UTC date its ISO string starts with), same as the tables. */
 function fmtDate(iso: string | null): string {
-  if (!iso) return "—";
-  const [datePart] = iso.split("T");
-  const d = new Date(datePart);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("he-IL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  return sharedFmtDate(iso);
 }
 
 function fmtDateWithTime(value: string | null): string {
@@ -214,8 +210,9 @@ export function PipelineItemDrawer({
       return;
     }
     // Not in the list this page was rendered with — it can be stale, or the
-    // contact may have arrived since. Re-fetch before giving up.
-    const fresh = (await listContactsAction()).find(
+    // contact may have arrived since. Re-fetch before giving up (Spec 8 §21:
+    // through the shared cache, so every picker gets the fresher list too).
+    const fresh = (await lazyContacts.refresh()).find(
       (c) => c.id === item.contactId,
     );
     if (fresh) {
@@ -228,6 +225,9 @@ export function PipelineItemDrawer({
     // that shows nothing.
     onToast("לא ניתן להציג את איש הקשר — ייתכן שנמחק או שאין לך הרשאה אליו");
   };
+  // Spec 8 §14 — the same custom fields the contacts page shows, loaded only
+  // once a linked contact is actually opened.
+  const contactCustomFields = useContactCustomFields(openLinkedContact !== null);
   const handleContactSave = (patch: Partial<ContactInput>) => {
     if (!openLinkedContact) return;
     const id = openLinkedContact.id;
@@ -440,7 +440,8 @@ export function PipelineItemDrawer({
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
         style={{ width: drawerWidth }}
-        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+        // Spec 8 §22 — safe-area padding on the edges the drawer touches.
+        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
       >
         <DrawerResizeHandle onPointerDown={startResize} />
         {/* Header */}
@@ -1146,6 +1147,7 @@ export function PipelineItemDrawer({
         <ContactDrawer
           contact={openLinkedContact}
           allContacts={linkableContacts}
+          customFields={contactCustomFields}
           onClose={() => setOpenLinkedContact(null)}
           onDelete={handleContactDelete}
           onSave={handleContactSave}
@@ -1724,7 +1726,7 @@ function ContactQuickActions({
         href={waHref ?? "#"}
         target="_blank"
         rel="noopener noreferrer"
-        aria-label="WhatsApp"
+        aria-label="וואטסאפ"
         aria-disabled={!waHref}
         onClick={(e) => {
           if (!waHref) e.preventDefault();

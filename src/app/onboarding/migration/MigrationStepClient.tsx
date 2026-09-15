@@ -16,7 +16,10 @@ import {
   takeOnboardingError,
   writePendingOnboarding,
 } from "@/lib/onboarding/draft";
-import type { OnboardingPayload } from "./actions";
+import {
+  previewMigrationStatusesAction,
+  type OnboardingPayload,
+} from "./actions";
 import {
   autoMapColumns,
   parseSpreadsheetFile,
@@ -52,9 +55,16 @@ export function MigrationStepClient({ userId }: { userId: string }) {
   const [parsing, setParsing] = React.useState(false);
   const [parsedContacts, setParsedContacts] = React.useState<ContactInput[]>([]);
   const [showSkipModal, setShowSkipModal] = React.useState(false);
+  // Spec 8 §10 — rows whose status the team doesn't have are imported into
+  // the new-lead status. Said up front, like the contacts Excel import.
+  const [statusNotice, setStatusNotice] = React.useState<string | null>(null);
+  // Keeps a slow preview for an earlier file from landing after a newer one.
+  const fileRun = React.useRef(0);
 
   const handleFile = async (file: File) => {
+    const run = ++fileRun.current;
     setError(null);
+    setStatusNotice(null);
     setParsing(true);
     try {
       const table = await parseSpreadsheetFile(file);
@@ -71,6 +81,17 @@ export function MigrationStepClient({ userId }: { userId: string }) {
         .filter((c): c is NonNullable<typeof c> => c !== null);
       setParsedContacts(contacts);
       setHasFile(true);
+      const statuses = contacts
+        .map((c) => c.status?.trim() ?? "")
+        .filter(Boolean);
+      if (statuses.length > 0) {
+        void previewMigrationStatusesAction(statuses)
+          .then((res) => {
+            if (fileRun.current === run) setStatusNotice(res.notice ?? null);
+          })
+          // Only a preview — the import still settles every status itself.
+          .catch(() => {});
+      }
     } catch {
       setError("קריאת הקובץ נכשלה. נסה קובץ CSV או Excel תקין.");
       setHasFile(false);
@@ -147,7 +168,8 @@ export function MigrationStepClient({ userId }: { userId: string }) {
   };
 
   return (
-    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
+    // Spec 8 §22 — block padding floored by the iOS safe-area insets.
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
       {/* Form panel — RTL start (right) */}
       <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
@@ -182,6 +204,14 @@ export function MigrationStepClient({ userId }: { userId: string }) {
                 {parsedContacts.length > 0
                   ? `זוהו ${parsedContacts.length} אנשי קשר לייבוא`
                   : "לא זוהו אנשי קשר בקובץ — אפשר להמשיך בכל זאת"}
+              </p>
+            )}
+            {hasFile && !parsing && statusNotice && (
+              <p
+                role="status"
+                className="rounded-xl bg-[#FFF7E6] px-4 py-2.5 text-[13px] font-medium text-[#92400E]"
+              >
+                {statusNotice}
               </p>
             )}
 

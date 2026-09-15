@@ -13,6 +13,7 @@ import {
 import type {
   DashboardActivePipelineItem,
   DashboardAiInsight,
+  DashboardInsightMetrics,
   DashboardKpi,
   DashboardRange,
   DashboardSnapshot,
@@ -21,8 +22,16 @@ import type {
   LeadSourceSlice,
   MonthlyRevenuePoint,
 } from "@/lib/db/dashboard";
+import type {
+  DashboardSetup,
+  DashboardTeamMember,
+} from "@/lib/db/dashboard-setup";
+import { LEAD_SOURCE_OTHER } from "@/lib/dashboard/aggregate";
 import {
   generateDashboardInsightsAction,
+  getDashboardEventAction,
+  getDashboardTaskAction,
+  listDashboardTeamRolesAction,
   refreshDashboardAction,
   saveDashboardLayoutAction,
 } from "@/app/dashboard/dashboard-actions";
@@ -33,6 +42,9 @@ import type { DashboardLayout } from "@/lib/db/dashboard-layout";
 import { TaskDrawer, TaskFormDialog } from "@/components/dashboard/TasksView";
 import { EventQuickView } from "@/components/dashboard/CalendarView";
 import { NewEventDialog } from "@/components/dashboard/NewEventDialog";
+// Spec 8 §5.2 / §5.3 — the same dialogs the contacts + users screens open.
+import { LeadSourceConnectDialog } from "@/components/dashboard/LeadSourceConnectDialog";
+import { NewUserDialog } from "@/components/dashboard/NewUserDialog";
 import {
   createTaskAction,
   deleteTasksAction,
@@ -42,13 +54,15 @@ import {
 import { listContactsAction } from "@/app/dashboard/contacts/actions";
 import {
   deleteCalendarEventAction,
-  listCalendarEventsAction,
   listCalendarsAction,
   updateCalendarEventAction,
 } from "@/app/dashboard/calendar/actions";
+import { createMemberAction } from "@/app/dashboard/users/actions";
+import { usePermissions } from "@/lib/permissions/PermissionsProvider";
 import type { Task, TaskInput } from "@/lib/db/task-types";
 import type { Calendar, CalendarEvent } from "@/lib/db/calendar-types";
 import type { Contact as CrmContact } from "@/lib/db/contact-types";
+import type { TeamRole } from "@/lib/db/team-types";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 
 /* ===========================================================================
@@ -66,7 +80,8 @@ type WidgetKey =
   | "urgent_tasks"
   | "upcoming_meetings"
   | "active_pipeline"
-  | "ai_insights";
+  | "ai_insights"
+  | "team_members";
 
 type WidgetMeta = {
   key: WidgetKey;
@@ -119,6 +134,14 @@ const WIDGET_CATALOG: WidgetMeta[] = [
     description: "המלצות חכמות מהמערכת",
     span: "half",
   },
+  {
+    // Spec 8 §5.3. Being in DEFAULT_WIDGET_ORDER is what appends it to
+    // layouts saved before it existed (see resolveLayout).
+    key: "team_members",
+    label: "אנשי צוות",
+    description: "חברי הצוות והוספת איש צוות",
+    span: "half",
+  },
 ];
 
 const DEFAULT_WIDGET_ORDER: WidgetKey[] = [
@@ -129,7 +152,31 @@ const DEFAULT_WIDGET_ORDER: WidgetKey[] = [
   "upcoming_meetings",
   "active_pipeline",
   "ai_insights",
+  "team_members",
 ];
+
+/** Spec 8 §5.4 — every widget's title opens the screen it summarises
+ *  (the KPI cards link individually). `label` is the screen reader cue. */
+const WIDGET_LINKS: Record<WidgetKey, { href: string; label: string }> = {
+  kpis: { href: "/dashboard/pipeline", label: "מעבר לפרויקטים" },
+  lead_sources: { href: "/dashboard/contacts", label: "מעבר לאנשי קשר" },
+  monthly_revenue: { href: "/dashboard/pipeline", label: "מעבר לפרויקטים" },
+  urgent_tasks: { href: "/dashboard/tasks", label: "מעבר למשימות" },
+  upcoming_meetings: {
+    href: "/dashboard/calendar",
+    label: "מעבר ליומן פגישות",
+  },
+  active_pipeline: { href: "/dashboard/pipeline", label: "מעבר לפרויקטים" },
+  ai_insights: { href: "/dashboard/assistant", label: "מעבר לעוזר האישי" },
+  team_members: { href: "/dashboard/users", label: "מעבר לניהול משתמשים" },
+};
+
+/** Roster rows the team widget shows — matches getDashboardSetup(). */
+const TEAM_MEMBERS_SHOWN = 6;
+
+/** Spec 8 §5.1 — Google OAuth start; `from` brings the user back here. */
+const CALENDAR_CONNECT_HREF =
+  "/api/integrations/google-calendar/connect?from=/dashboard";
 
 const STORAGE_KEY_ORDER = "labelcrm-dashboard-widget-order";
 const STORAGE_KEY_HIDDEN = "labelcrm-dashboard-widget-hidden";
@@ -166,12 +213,20 @@ export function DashboardView({
   greetingName,
   snapshot: initialSnapshot,
   initialLayout = null,
+  setup,
+  currentUserName = "אני",
 }: {
   greetingName: string;
+  /** Full name (the greeting uses the first name only) — handed to the task
+   *  drawer as `currentUser`, as the Tasks screen does. */
+  currentUserName?: string;
   snapshot: DashboardSnapshot;
   /** The saved layout, read on the server so the first paint is already
    *  correct. Null when this user has never saved one. */
   initialLayout?: DashboardLayout | null;
+  /** Spec 8 §5 — range-independent data: which "connect" prompts to show
+   *  and the team roster. Read once with the page. */
+  setup: DashboardSetup;
 }) {
   const [snapshot, setSnapshot] = React.useState(initialSnapshot);
   const [snapshotLoading, setSnapshotLoading] = React.useState(false);
@@ -201,8 +256,25 @@ export function DashboardView({
   const [linkableContacts, setLinkableContacts] = React.useState<CrmContact[]>(
     [],
   );
-  const [allTasks, setAllTasks] = React.useState<Task[]>([]);
+  /** Spec 8 §21 regression fix — the team's tasks, for the drawer's
+   *  @-mentions and entity-link picker. Loaded lazily; see loadMentionTasks. */
+  const [mentionTasks, setMentionTasks] = React.useState<Task[]>([]);
   const undoRef = React.useRef<(() => void) | null>(null);
+
+  // Spec 8 §5.3 — the roster is kept locally so a member added from here
+  // shows up without a reload.
+  const [teamMembers, setTeamMembers] = React.useState<DashboardTeamMember[]>(
+    setup.teamMembers,
+  );
+  const [teamMemberTotal, setTeamMemberTotal] = React.useState(
+    setup.teamMemberTotal,
+  );
+  const [leadSourceDialogOpen, setLeadSourceDialogOpen] = React.useState(false);
+  const [addMemberOpen, setAddMemberOpen] = React.useState(false);
+  const [roles, setRoles] = React.useState<TeamRole[] | null>(null);
+  // Same gate as the users screen's "משתמש חדש": the owner manages the
+  // roster. RLS enforces it; this only decides whether to offer the button.
+  const { isOwner } = usePermissions();
 
   // Spec 15 — "+ משימה חדשה" opens the shared TaskFormDialog in place.
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
@@ -302,6 +374,8 @@ export function DashboardView({
       }
       setNewTaskOpen(false);
       showToast("המשימה נוצרה בהצלחה");
+      // The cached mention list predates this task — refetch on next open.
+      mentionTasksRequested.current = false;
       try {
         const fresh = await refreshDashboardAction(range);
         setSnapshot(fresh);
@@ -320,42 +394,143 @@ export function DashboardView({
     }
   }, [range]);
 
-  // Resolve the full Task by id and open the editable drawer in place.
+  // Spec 8 §21 — the drawer opens from ONE task (plus the contact it links
+  // to), fetched by id. It used to wait for every task and every contact in
+  // the team first.
+  //
+  // The full contact list only feeds the drawer's @-mention picker, so it is
+  // loaded once per visit, in the background, after the drawer is on screen.
+  const mentionContactsRequested = React.useRef(false);
+  const loadMentionContacts = React.useCallback(() => {
+    if (mentionContactsRequested.current) return;
+    mentionContactsRequested.current = true;
+    listContactsAction()
+      .then((all) => {
+        if (all.length > 0) setLinkableContacts(all);
+      })
+      .catch(() => {
+        mentionContactsRequested.current = false;
+      });
+  }, []);
+
+  // The same goes for the task list. The Tasks screen's drawer offers every
+  // task as an @-mention (and as a link target); when the drawer stopped
+  // waiting for the full task list, the dashboard's copy silently lost them.
+  // Loaded the same way — after the drawer is on screen, once, then cached —
+  // and handed to the drawer exactly as TasksView hands it (`allTasks`).
+  // A task created here resets the cache so the next drawer sees it.
+  const mentionTasksRequested = React.useRef(false);
+  const loadMentionTasks = React.useCallback(() => {
+    if (mentionTasksRequested.current) return;
+    mentionTasksRequested.current = true;
+    listTasksAction()
+      .then(setMentionTasks)
+      .catch(() => {
+        mentionTasksRequested.current = false;
+      });
+  }, []);
+
   const openTaskDrawer = React.useCallback(
     (t: DashboardUrgentTask) => {
       void (async () => {
-        const [tasks, contacts] = await Promise.all([
-          listTasksAction(),
-          linkableContacts.length
-            ? Promise.resolve(linkableContacts)
-            : listContactsAction(),
-        ]);
-        setAllTasks(tasks);
-        if (!linkableContacts.length) setLinkableContacts(contacts);
-        const full = tasks.find((x) => x.id === t.id);
-        if (full) setDrawerTask(full);
-        else showToast({ message: "המשימה לא נמצאה", variant: "error" });
+        const res = await getDashboardTaskAction(t.id);
+        if (!res) {
+          showToast({ message: "המשימה לא נמצאה", variant: "error" });
+          return;
+        }
+        const linked = res.linkedContact;
+        if (linked) {
+          setLinkableContacts((prev) =>
+            prev.some((c) => c.id === linked.id) ? prev : [linked, ...prev],
+          );
+        }
+        setDrawerTask(res.task);
+        loadMentionContacts();
+        loadMentionTasks();
       })();
     },
-    [linkableContacts, showToast],
+    [loadMentionContacts, loadMentionTasks, showToast],
   );
 
   // Resolve the full CalendarEvent by id and open its drawer in place.
   const openMeetingDrawer = React.useCallback(
     (m: DashboardUpcomingMeeting) => {
       void (async () => {
-        const [events, cals] = await Promise.all([
-          listCalendarEventsAction(),
-          calendars.length ? Promise.resolve(calendars) : listCalendarsAction(),
-        ]);
-        if (!calendars.length) setCalendars(cals);
-        const full = events.find((x) => x.id === m.id);
+        const full = await getDashboardEventAction(m.id);
         if (full) setDrawerEvent(full);
         else showToast({ message: "הפגישה לא נמצאה", variant: "error" });
       })();
     },
-    [calendars, showToast],
+    [showToast],
   );
+
+  // The calendar list is only needed by the edit dialog's picker, so it is
+  // fetched when editing starts rather than on every meeting click.
+  const editEvent = React.useCallback(
+    (event: CalendarEvent) => {
+      setDrawerEvent(null);
+      void (async () => {
+        if (calendars.length === 0) {
+          try {
+            setCalendars(await listCalendarsAction());
+          } catch {
+            /* the dialog still opens; its calendar picker starts empty */
+          }
+        }
+        setEditingEvent(event);
+      })();
+    },
+    [calendars.length],
+  );
+
+  // Spec 8 §5.3 — the users screen's add-member dialog, in place. Roles are
+  // fetched when it opens (never on page load); the save is the users
+  // screen's own action, so the invitation and the seat-billing sync run
+  // exactly as they do there.
+  const openAddMember = React.useCallback(() => {
+    setAddMemberOpen(true);
+    if (roles === null) {
+      listDashboardTeamRolesAction()
+        .then(setRoles)
+        .catch(() => setRoles([]));
+    }
+  }, [roles]);
+
+  const saveNewMember = async (input: {
+    fullName: string;
+    email: string;
+    phone: string;
+    avatarUrl: string;
+    roleId: string | null;
+    roleName: string;
+  }) => {
+    const res = await createMemberAction(input);
+    if (res.error || !res.data) return { error: res.error ?? "יצירה נכשלה" };
+    const m = res.data;
+    setTeamMembers((prev) =>
+      [
+        {
+          id: m.id,
+          fullName: m.fullName,
+          email: m.email,
+          avatarUrl: m.avatarUrl,
+          roleName: m.roleName,
+          active: m.status === "active",
+        },
+        ...prev,
+      ].slice(0, TEAM_MEMBERS_SHOWN),
+    );
+    setTeamMemberTotal((n) => n + 1);
+    setAddMemberOpen(false);
+    if (res.inviteError) {
+      showToast({
+        message: `איש הצוות נוסף, אך שליחת ההזמנה נכשלה: ${res.inviteError}`,
+        variant: "error",
+      });
+    } else {
+      showToast("איש הצוות נוסף בהצלחה");
+    }
+  };
 
   const saveDrawerTask = async (patch: TaskInput) => {
     if (!drawerTask) return;
@@ -365,6 +540,12 @@ export function DashboardView({
       return;
     }
     setDrawerTask((prev) => (prev ? { ...prev, ...patch } : prev));
+    // Keep the cached mention list's copy in step (a renamed task should be
+    // mentioned by its new title).
+    const id = drawerTask.id;
+    setMentionTasks((prev) =>
+      prev.map((t) => (t.id === id ? { ...t, ...patch } : t)),
+    );
     void refreshSnapshot();
   };
 
@@ -375,6 +556,8 @@ export function DashboardView({
       showToast({ message: res.error, variant: "error" });
       return;
     }
+    const id = drawerTask.id;
+    setMentionTasks((prev) => prev.filter((t) => t.id !== id));
     setDrawerTask(null);
     showToast("המשימה נמחקה");
     void refreshSnapshot();
@@ -445,6 +628,13 @@ export function DashboardView({
                   onOpenTask={openTaskDrawer}
                   onOpenMeeting={openMeetingDrawer}
                   onNewTask={() => setNewTaskOpen(true)}
+                  calendarConnected={setup.calendarConnected}
+                  leadSourceConnected={setup.leadSourceConnected}
+                  teamMembers={teamMembers}
+                  teamMemberTotal={teamMemberTotal}
+                  canAddMember={isOwner}
+                  onConnectLeadSource={() => setLeadSourceDialogOpen(true)}
+                  onAddMember={openAddMember}
                 />
               </div>
             );
@@ -473,7 +663,11 @@ export function DashboardView({
         <TaskDrawer
           contact={drawerTask}
           linkableContacts={linkableContacts}
-          allTasks={allTasks}
+          allTasks={mentionTasks}
+          // Spec 8 §21 parity with the Tasks screen: the drawer loads the
+          // team's projects itself (shared cache) when `opportunities` isn't
+          // passed, so project @-mentions work here too.
+          currentUser={currentUserName}
           undoRef={undoRef}
           onSuccessToast={(m) => showToast(m)}
           onErrorToast={(m) => showToast({ message: m, variant: "error" })}
@@ -491,10 +685,7 @@ export function DashboardView({
           presentation="modal"
           onClose={() => setDrawerEvent(null)}
           onDelete={() => void deleteDrawerEvent()}
-          onEdit={() => {
-            setEditingEvent(drawerEvent);
-            setDrawerEvent(null);
-          }}
+          onEdit={() => editEvent(drawerEvent)}
         />
       )}
 
@@ -548,6 +739,23 @@ export function DashboardView({
         />
       )}
 
+      {/* Spec 8 §5.2 — the contacts screen's lead-source chooser. */}
+      {leadSourceDialogOpen && (
+        <LeadSourceConnectDialog
+          onClose={() => setLeadSourceDialogOpen(false)}
+        />
+      )}
+
+      {/* Spec 8 §5.3 — the users screen's add-member dialog. */}
+      {addMemberOpen && (
+        <NewUserDialog
+          initial={null}
+          roles={roles ?? []}
+          onClose={() => setAddMemberOpen(false)}
+          onSave={saveNewMember}
+        />
+      )}
+
       {/* Project-wide toast — success / error feedback for spec 15. */}
       <Toaster>
         {toast && <Toast {...toast} onDismiss={dismissToast} />}
@@ -566,18 +774,38 @@ function WidgetRenderer({
   onOpenTask,
   onOpenMeeting,
   onNewTask,
+  calendarConnected,
+  leadSourceConnected,
+  teamMembers,
+  teamMemberTotal,
+  canAddMember,
+  onConnectLeadSource,
+  onAddMember,
 }: {
   widget: WidgetKey;
   snapshot: DashboardSnapshot;
   onOpenTask: (task: DashboardUrgentTask) => void;
   onOpenMeeting: (meeting: DashboardUpcomingMeeting) => void;
   onNewTask: () => void;
+  calendarConnected: boolean;
+  leadSourceConnected: boolean;
+  teamMembers: DashboardTeamMember[];
+  teamMemberTotal: number;
+  canAddMember: boolean;
+  onConnectLeadSource: () => void;
+  onAddMember: () => void;
 }) {
   switch (widget) {
     case "kpis":
       return <KpisWidget kpis={snapshot.kpis} />;
     case "lead_sources":
-      return <LeadSourcesWidget slices={snapshot.leadSources} />;
+      return (
+        <LeadSourcesWidget
+          slices={snapshot.leadSources}
+          connected={leadSourceConnected}
+          onConnect={onConnectLeadSource}
+        />
+      );
     case "monthly_revenue":
       return <MonthlyRevenueWidget points={snapshot.monthlyRevenue} />;
     case "urgent_tasks":
@@ -593,6 +821,7 @@ function WidgetRenderer({
         <UpcomingMeetingsWidget
           meetings={snapshot.upcomingMeetings}
           onOpenMeeting={onOpenMeeting}
+          calendarConnected={calendarConnected}
         />
       );
     case "active_pipeline":
@@ -601,7 +830,17 @@ function WidgetRenderer({
       return (
         <AiInsightsWidget
           insights={snapshot.aiInsights}
+          metrics={snapshot.insightMetrics}
           range={snapshot.range}
+        />
+      );
+    case "team_members":
+      return (
+        <TeamMembersWidget
+          members={teamMembers}
+          total={teamMemberTotal}
+          canAdd={canAddMember}
+          onAdd={onAddMember}
         />
       );
     default:
@@ -631,7 +870,13 @@ function KpiCard({ kpi }: { kpi: DashboardKpi }) {
         ? "bg-[#FFE4EC] text-[#C81E4E]"
         : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]";
   return (
-    <article className="relative overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
+    // Spec 8 §5.4 — each KPI opens the projects screen it's computed from.
+    <Link
+      href={WIDGET_LINKS.kpis.href}
+      className="group block h-full rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-offset-2"
+    >
+    <article className="relative h-full overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-[0_1px_2px_rgba(15,17,21,0.04)] transition-[box-shadow,border-color] group-hover:border-[var(--color-border)] group-hover:shadow-[0_6px_18px_rgba(15,17,21,0.08)]">
+      <span className="sr-only">{WIDGET_LINKS.kpis.label}</span>
       <div className="flex items-center justify-between gap-2">
         <span
           className={[
@@ -657,6 +902,7 @@ function KpiCard({ kpi }: { kpi: DashboardKpi }) {
         </p>
       </div>
     </article>
+    </Link>
   );
 }
 
@@ -697,13 +943,46 @@ const LEAD_SOURCE_COLORS = [
   "#7DD3FC",
   "#F59E0B",
 ];
+/** The "אחר" overflow slice is neutral grey so it never reads as a channel. */
+const LEAD_SOURCE_OTHER_COLOR = "#CBD5E1";
 
-function LeadSourcesWidget({ slices }: { slices: LeadSourceSlice[] }) {
+function sliceColor(s: LeadSourceSlice, i: number): string {
+  return s.source === LEAD_SOURCE_OTHER
+    ? LEAD_SOURCE_OTHER_COLOR
+    : LEAD_SOURCE_COLORS[i % LEAD_SOURCE_COLORS.length];
+}
+
+function LeadSourcesWidget({
+  slices,
+  connected,
+  onConnect,
+}: {
+  slices: LeadSourceSlice[];
+  /** Spec 8 §5.2 — team-wide: any lead webhook, or any member's Facebook
+   *  lead forms. */
+  connected: boolean;
+  onConnect: () => void;
+}) {
   const total = slices.reduce((sum, s) => sum + s.count, 0);
   return (
-    <WidgetShell title="מקורות הגעה" subtitle="התפלגות לידים לפי מקור">
+    <WidgetShell
+      title="מקורות הגעה"
+      subtitle="התפלגות לידים לפי מקור"
+      linkTo="lead_sources"
+      icon={
+        connected ? undefined : (
+          <SetupAction onClick={onConnect}>חיבור מקור לידים</SetupAction>
+        )
+      }
+    >
       {total === 0 ? (
-        <EmptyState message="אין עדיין לידים — כשתיכנסו עסקאות נתחיל לצייר תרשים." />
+        <EmptyState
+          message={
+            connected
+              ? "אין לידים חדשים בטווח הנבחר."
+              : "אין עדיין לידים — חברו מקור לידים והם ייכנסו לכאן אוטומטית."
+          }
+        />
       ) : (
         <div className="flex flex-col items-center gap-5">
           <Donut slices={slices} total={total} />
@@ -713,7 +992,7 @@ function LeadSourcesWidget({ slices }: { slices: LeadSourceSlice[] }) {
                 <span
                   aria-hidden="true"
                   className="h-2.5 w-2.5 rounded-full"
-                  style={{ backgroundColor: LEAD_SOURCE_COLORS[i % LEAD_SOURCE_COLORS.length] }}
+                  style={{ backgroundColor: sliceColor(s, i) }}
                 />
                 <span className="text-[var(--color-fg-muted)]">{s.source}</span>
                 <span className="font-semibold text-[var(--color-fg)]">
@@ -741,7 +1020,7 @@ function Donut({
   const segments: string[] = [];
   slices.forEach((s, i) => {
     const pct = (s.count / total) * 100;
-    const color = LEAD_SOURCE_COLORS[i % LEAD_SOURCE_COLORS.length];
+    const color = sliceColor(s, i);
     segments.push(`${color} ${cursor}% ${cursor + pct}%`);
     cursor += pct;
   });
@@ -774,97 +1053,123 @@ function Donut({
 
 function MonthlyRevenueWidget({ points }: { points: MonthlyRevenuePoint[] }) {
   return (
-    <WidgetShell title="הכנסות מול יעד" subtitle="מגמה חצי-שנתית">
+    <WidgetShell
+      title="הכנסות מול יעד"
+      subtitle="מגמה חצי-שנתית"
+      linkTo="monthly_revenue"
+    >
       <RevenueChart points={points} />
     </WidgetShell>
   );
 }
 
-function RevenueChart({ points }: { points: MonthlyRevenuePoint[] }) {
-  const width = 480;
-  const height = 220;
-  const padTop = 20;
-  const padBottom = 28;
-  const padX = 12;
+/** Axis numbers stay short on a phone: 1500 → "1.5K", 8000 → "8K". */
+function formatAxisValue(v: number): string {
+  if (v < 1000) return String(Math.round(v));
+  const k = v / 1000;
+  return `${Number.isInteger(k) ? k : k.toFixed(1)}K`;
+}
 
+/**
+ * Spec 8 mobile — the chart used to be one 480-wide SVG scaled to the card,
+ * so its 10–11px labels shrank to ~6px on a phone. Now only the shapes
+ * scale (`preserveAspectRatio="none"` + non-scaling strokes); the axis
+ * labels are HTML at a fixed, readable size, positioned by percentage.
+ * Time runs left → right (oldest first), so the chart box is LTR.
+ */
+function RevenueChart({ points }: { points: MonthlyRevenuePoint[] }) {
+  const gradId = `revGrad-${React.useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const max = Math.max(1, ...points.map((p) => p.revenue));
   const niceMax = Math.ceil(max / 2000) * 2000 || 8000;
+  const n = points.length;
 
-  const xFor = (i: number) =>
-    padX + (i * (width - 2 * padX)) / Math.max(1, points.length - 1);
-  const yFor = (v: number) =>
-    height - padBottom - (v / niceMax) * (height - padTop - padBottom);
+  const xPct = (i: number) => (n <= 1 ? 50 : (i / (n - 1)) * 100);
+  const yPct = (v: number) => 100 - (v / niceMax) * 100;
 
   const linePath = points
-    .map((p, i) => `${i === 0 ? "M" : "L"}${xFor(i)} ${yFor(p.revenue)}`)
+    .map((p, i) => `${i === 0 ? "M" : "L"}${xPct(i)} ${yPct(p.revenue)}`)
     .join(" ");
-  const areaPath = `${linePath} L${xFor(points.length - 1)} ${height - padBottom} L${xFor(0)} ${height - padBottom} Z`;
+  const areaPath = `${linePath} L${xPct(n - 1)} 100 L${xPct(0)} 100 Z`;
 
   const yTicks = [0, niceMax * 0.25, niceMax * 0.5, niceMax * 0.75, niceMax];
+  // Twelve month labels don't fit a phone-width card; show every other one
+  // there and all of them from `sm` up.
+  const thinOut = n > 8;
 
   return (
-    <div className="w-full">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="h-[220px] w-full"
-        role="img"
-        aria-label="הכנסות חצי-שנתית"
-      >
-        <defs>
-          <linearGradient id="revGrad" x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" stopColor="#8B9BFF" stopOpacity="0.35" />
-            <stop offset="100%" stopColor="#8B9BFF" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {/* Grid lines */}
+    <div
+      dir="ltr"
+      role="img"
+      aria-label="הכנסות חצי-שנתית"
+      className="relative h-[220px] w-full"
+    >
+      {/* Y-axis labels — visual left, since these are numbers */}
+      <div aria-hidden="true" className="absolute bottom-7 left-0 top-3 w-10">
         {yTicks.map((t, i) => (
-          <line
+          <span
             key={i}
-            x1={padX}
-            x2={width - padX}
-            y1={yFor(t)}
-            y2={yFor(t)}
-            stroke="#E4E7EC"
-            strokeWidth={1}
-            strokeDasharray={i === 0 ? "0" : "3 4"}
-          />
-        ))}
-        {/* Y-axis labels — visual left (LTR) since these are numbers */}
-        {yTicks.map((t, i) => (
-          <text
-            key={`yt-${i}`}
-            x={4}
-            y={yFor(t) + 4}
-            fontSize={10}
-            fill="#8E9AAF"
+            className="absolute left-0 -translate-y-1/2 text-[11px] tabular-nums leading-none text-[#8E9AAF]"
+            style={{ top: `${yPct(t)}%` }}
           >
-            {Math.round(t)}
-          </text>
+            {formatAxisValue(t)}
+          </span>
         ))}
-        {/* Area + line */}
-        <path d={areaPath} fill="url(#revGrad)" />
-        <path
-          d={linePath}
-          fill="none"
-          stroke="#8B9BFF"
-          strokeWidth={2.5}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        {/* X-axis labels */}
+      </div>
+      <div className="absolute bottom-7 left-11 right-2 top-3">
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="h-full w-full overflow-visible"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id={gradId} x1="0" x2="0" y1="0" y2="1">
+              <stop offset="0%" stopColor="#8B9BFF" stopOpacity="0.35" />
+              <stop offset="100%" stopColor="#8B9BFF" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {/* Grid lines */}
+          {yTicks.map((t, i) => (
+            <line
+              key={i}
+              x1={0}
+              x2={100}
+              y1={yPct(t)}
+              y2={yPct(t)}
+              stroke="#E4E7EC"
+              strokeWidth={1}
+              strokeDasharray={i === 0 ? undefined : "3 4"}
+              vectorEffect="non-scaling-stroke"
+            />
+          ))}
+          {/* Area + line */}
+          <path d={areaPath} fill={`url(#${gradId})`} />
+          <path
+            d={linePath}
+            fill="none"
+            stroke="#8B9BFF"
+            strokeWidth={2.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+      </div>
+      {/* X-axis labels */}
+      <div aria-hidden="true" className="absolute bottom-0 left-11 right-2 h-6">
         {points.map((p, i) => (
-          <text
+          <span
             key={p.month}
-            x={xFor(i)}
-            y={height - 8}
-            textAnchor="middle"
-            fontSize={11}
-            fill="#8E9AAF"
+            className={[
+              "absolute top-1.5 -translate-x-1/2 whitespace-nowrap text-[11px] leading-none text-[#8E9AAF] sm:text-[12px]",
+              thinOut && i % 2 === 1 && i !== n - 1 ? "hidden sm:block" : "",
+            ].join(" ")}
+            style={{ left: `${xPct(i)}%` }}
           >
             {p.label}
-          </text>
+          </span>
         ))}
-      </svg>
+      </div>
     </div>
   );
 }
@@ -888,6 +1193,7 @@ function UrgentTasksWidget({
     <WidgetShell
       title="משימות דחופות"
       subtitle="לטיפול היום"
+      linkTo="urgent_tasks"
       icon={
         <button
           type="button"
@@ -944,13 +1250,27 @@ function UrgentTasksWidget({
 function UpcomingMeetingsWidget({
   meetings,
   onOpenMeeting,
+  calendarConnected,
 }: {
   meetings: DashboardUpcomingMeeting[];
   /** Spec 14.2 — row click opens an in-place review modal (no nav). */
   onOpenMeeting: (meeting: DashboardUpcomingMeeting) => void;
+  /** Spec 8 §5.1 — the current user's Google Calendar. */
+  calendarConnected: boolean;
 }) {
   return (
-    <WidgetShell title="פגישות קרובות" subtitle="השבוע הקרוב">
+    <WidgetShell
+      title="פגישות קרובות"
+      subtitle="השבוע הקרוב"
+      linkTo="upcoming_meetings"
+      icon={
+        // Gone once connected: the OAuth callback runs the first sync and
+        // returns here, so the list below then holds the Google events.
+        calendarConnected ? undefined : (
+          <SetupAction href={CALENDAR_CONNECT_HREF}>חיבור יומן</SetupAction>
+        )
+      }
+    >
       {meetings.length === 0 ? (
         <EmptyState message="אין פגישות בשבוע הקרוב." />
       ) : (
@@ -997,7 +1317,11 @@ function ActivePipelineWidget({
   items: DashboardActivePipelineItem[];
 }) {
   return (
-    <WidgetShell title="עסקאות פעילות" subtitle="פרויקטים פתוחים לפי שווי">
+    <WidgetShell
+      title="עסקאות פעילות"
+      subtitle="פרויקטים פתוחים לפי שווי"
+      linkTo="active_pipeline"
+    >
       {items.length === 0 ? (
         <EmptyState message="אין עסקאות פעילות כרגע." />
       ) : (
@@ -1041,11 +1365,52 @@ function ActivePipelineWidget({
  * Widget — AI Insights
  * ========================================================================= */
 
+/* Spec 8 §21 — AI insights are cached per browser session, keyed by the
+ * exact metrics they were generated from. Navigating back to the dashboard
+ * no longer costs an LLM call when nothing changed; any change in the
+ * numbers (or the range) is a different key. The refresh button bypasses it. */
+const AI_INSIGHTS_CACHE_PREFIX = "labelcrm-ai-insights:v1:";
+const AI_INSIGHTS_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function hashString(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+function readCachedInsights(key: string): DashboardAiInsight[] | null {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (!raw) return null;
+    const v = JSON.parse(raw) as { at?: number; insights?: unknown };
+    if (typeof v?.at !== "number" || Date.now() - v.at > AI_INSIGHTS_CACHE_TTL_MS) {
+      return null;
+    }
+    return Array.isArray(v.insights) && v.insights.length > 0
+      ? (v.insights as DashboardAiInsight[])
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedInsights(key: string, insights: DashboardAiInsight[]) {
+  try {
+    sessionStorage.setItem(key, JSON.stringify({ at: Date.now(), insights }));
+  } catch {
+    /* quota or private-mode */
+  }
+}
+
 function AiInsightsWidget({
   insights: initialInsights,
+  metrics,
   range,
 }: {
   insights: DashboardAiInsight[];
+  /** Spec 8 §21 — the snapshot's own metrics, posted back to the action so
+   *  it doesn't re-run every dashboard query before the LLM call. */
+  metrics: DashboardInsightMetrics | null;
   range: DashboardRange;
 }) {
   const [insights, setInsights] =
@@ -1058,21 +1423,44 @@ function AiInsightsWidget({
   const isAi = insights.some((i) => i.source === "ai");
 
   const rangeKey = `${range.start}_${range.end}`;
-  const generate = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const fresh = await generateDashboardInsightsAction(range);
-      if (fresh.length > 0) setInsights(fresh);
-    } finally {
-      setLoading(false);
-    }
-    // range is captured via rangeKey below
+  const cacheKey = metrics
+    ? `${AI_INSIGHTS_CACHE_PREFIX}${hashString(JSON.stringify(metrics))}`
+    : null;
+  const generate = React.useCallback(
+    async (force = false) => {
+      if (!force && cacheKey) {
+        const cached = readCachedInsights(cacheKey);
+        if (cached) {
+          setInsights(cached);
+          return;
+        }
+      }
+      setLoading(true);
+      try {
+        const fresh = await generateDashboardInsightsAction(
+          range,
+          metrics ?? undefined,
+        );
+        if (fresh.length > 0) {
+          setInsights(fresh);
+          if (cacheKey && fresh.some((i) => i.source === "ai")) {
+            writeCachedInsights(cacheKey, fresh);
+          }
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    // range + metrics are captured via rangeKey / cacheKey
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rangeKey]);
+    [rangeKey, cacheKey],
+  );
 
-  // Upgrade to AI insights on mount and on range change. Reset to the
-  // server-provided heuristic set first so a stale AI list from the
-  // previous range doesn't linger while the new one loads.
+  // Upgrade to AI insights on mount and on range change — not on every
+  // snapshot refresh (a task edit re-pulls the snapshot, and that must not
+  // cost an LLM call). Reset to the server-provided heuristic set first so a
+  // stale AI list from the previous range doesn't linger while the new one
+  // loads.
   React.useEffect(() => {
     setInsights(initialInsights);
     void generate();
@@ -1083,11 +1471,12 @@ function AiInsightsWidget({
     <WidgetShell
       title="תובנות Label AI"
       subtitle={isAi ? "נותח על ידי Label.AI" : "המלצות חכמות מהמערכת"}
+      linkTo="ai_insights"
       icon={
         <span className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => void generate()}
+            onClick={() => void generate(true)}
             disabled={loading}
             aria-label="רענון תובנות"
             title="רענון תובנות"
@@ -1188,19 +1577,39 @@ function WidgetShell({
   title,
   subtitle,
   icon,
+  linkTo,
   children,
 }: {
   title: string;
   subtitle?: string;
+  /** Header actions (visual left). Kept apart from the title link so a tap
+   *  on a button never navigates. */
   icon?: React.ReactNode;
+  /** Spec 8 §5.4 — the title becomes a link to this widget's screen. */
+  linkTo?: WidgetKey;
   children: React.ReactNode;
 }) {
+  const link = linkTo ? WIDGET_LINKS[linkTo] : null;
   return (
     <section className="flex h-full flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
       <header className="mb-4 flex items-start justify-between gap-3 text-right">
         <div className="min-w-0">
           <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
-            {title}
+            {link ? (
+              <Link
+                href={link.href}
+                title={link.label}
+                // Negative margin + padding: a ~36px tap target without
+                // shifting the title off the card's text edge.
+                className="group -mx-1.5 -my-1.5 inline-flex min-h-9 max-w-full items-center gap-1 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-primary-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+              >
+                <span className="truncate">{title}</span>
+                <ChevronStartGlyph />
+                <span className="sr-only">{link.label}</span>
+              </Link>
+            ) : (
+              title
+            )}
           </h3>
           {subtitle && (
             <p className="mt-0.5 text-[12px] text-[var(--color-fg-muted)]">
@@ -1212,6 +1621,141 @@ function WidgetShell({
       </header>
       <div className="flex-1">{children}</div>
     </section>
+  );
+}
+
+/**
+ * Spec 8 §5.1 / §5.2 — a "connect X" prompt in a widget header. The caller
+ * stops rendering it once the thing is connected. `href` renders a plain
+ * anchor: the Google OAuth start is an API route, not a page to prefetch.
+ */
+function SetupAction({
+  href,
+  onClick,
+  children,
+}: {
+  href?: string;
+  onClick?: () => void;
+  children: React.ReactNode;
+}) {
+  const cls =
+    "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-[var(--color-primary)] bg-white px-3 text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary-bg)]";
+  if (href) {
+    return (
+      <a href={href} className={cls}>
+        <LinkGlyph />
+        <span>{children}</span>
+      </a>
+    );
+  }
+  return (
+    <button type="button" onClick={onClick} className={cls}>
+      <LinkGlyph />
+      <span>{children}</span>
+    </button>
+  );
+}
+
+/* ===========================================================================
+ * Widget — Team members (Spec 8 §5.3)
+ * ========================================================================= */
+
+function TeamMembersWidget({
+  members,
+  total,
+  canAdd,
+  onAdd,
+}: {
+  members: DashboardTeamMember[];
+  total: number;
+  /** Whoever may add members on the users screen (the team owner). */
+  canAdd: boolean;
+  onAdd: () => void;
+}) {
+  const more = total - members.length;
+  return (
+    <WidgetShell
+      title="אנשי צוות"
+      subtitle={
+        total === 0
+          ? "הצוות שלך במערכת"
+          : total === 1
+            ? "איש צוות אחד"
+            : `${total} אנשי צוות`
+      }
+      linkTo="team_members"
+      icon={
+        // Always offered to the owner — also when the team already has
+        // members; adding the next one is the point of the widget.
+        canAdd ? (
+          <button
+            type="button"
+            onClick={onAdd}
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-[var(--color-primary)] px-3 text-[12px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)]"
+          >
+            <PlusGlyph />
+            <span>הוספת איש צוות</span>
+          </button>
+        ) : undefined
+      }
+    >
+      {members.length === 0 ? (
+        <EmptyState message="עדיין לא נוספו אנשי צוות." />
+      ) : (
+        <ul className="divide-y divide-[var(--color-border-soft)]">
+          {members.map((m) => {
+            const name = m.fullName || m.email || "—";
+            return (
+              <li key={m.id} className="flex items-center gap-3 py-2.5">
+                <MemberAvatar name={name} url={m.avatarUrl} />
+                <div className="min-w-0 flex-1 text-right">
+                  <p className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">
+                    {name}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11.5px] text-[var(--color-fg-muted)]">
+                    {m.roleName || "ללא תפקיד"}
+                    {!m.active && " · לא פעיל"}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {more > 0 && (
+        <p className="mt-2 text-[12px] text-[var(--color-fg-muted)]">
+          ועוד {more} אנשי צוות
+        </p>
+      )}
+    </WidgetShell>
+  );
+}
+
+function MemberAvatar({ name, url }: { name: string; url: string }) {
+  if (url) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={url}
+        alt=""
+        className="h-9 w-9 shrink-0 rounded-full object-cover"
+      />
+    );
+  }
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0] ?? "")
+      .join("") || "?";
+  return (
+    <span
+      aria-hidden="true"
+      className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-[var(--color-primary-bg)] text-[12px] font-bold text-[var(--color-primary-strong)]"
+    >
+      {initials}
+    </span>
   );
 }
 
@@ -1401,7 +1945,10 @@ function DateRangePicker({
       {open && (
         <div
           dir="rtl"
-          className="dialog-anim-card absolute left-0 top-full z-40 mt-2 w-[min(320px,calc(100vw-2rem))] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          // Anchored to the trigger's RIGHT edge. The trigger is the
+          // right-most control, and on a phone the controls wrap to the
+          // right under the greeting — `left-0` ran the popover off-screen.
+          className="dialog-anim-card absolute right-0 top-full z-40 mt-2 w-[min(320px,calc(100vw-2rem))] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
         >
           <div className="p-3">
             <p className="mb-2 text-[11.5px] font-semibold text-[var(--color-fg-muted)]">
@@ -1559,6 +2106,17 @@ function CustomizeDrawer({
   const orderedMetas = orderedKeys
     .map((k) => catalogByKey.get(k))
     .filter((m): m is WidgetMeta => !!m);
+
+  // Spec 8 mobile — HTML5 drag-and-drop never fires on touch screens, so
+  // each row also gets up / down buttons that swap it with its neighbour.
+  const moveBy = (key: WidgetKey, delta: -1 | 1) => {
+    const idx = orderedKeys.indexOf(key);
+    const target = idx + delta;
+    if (idx === -1 || target < 0 || target >= orderedKeys.length) return;
+    const next = [...orderedKeys];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    onChangeOrder(next);
+  };
   const q = query.trim();
   const filtered = q
     ? orderedMetas.filter(
@@ -1578,7 +2136,8 @@ function CustomizeDrawer({
         aria-modal="true"
         aria-label="התאמת דשבורד"
         dir="rtl"
-        className="dialog-anim-card fixed inset-y-0 left-0 z-[80] flex w-full max-w-[420px] flex-col bg-white shadow-[12px_0_32px_rgba(15,17,21,0.08)]"
+        // Spec 8 §22 — safe-area padding on the edges the drawer touches.
+        className="dialog-anim-card fixed inset-y-0 left-0 z-[80] flex w-full max-w-[420px] flex-col bg-white pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] shadow-[12px_0_32px_rgba(15,17,21,0.08)]"
       >
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border-soft)] px-5 py-4">
           <button
@@ -1623,6 +2182,7 @@ function CustomizeDrawer({
             const isHidden = hidden.has(meta.key);
             const isDragging = dragKey === meta.key;
             const isDragOver = dragOverKey === meta.key && dragKey && dragKey !== meta.key;
+            const pos = orderedKeys.indexOf(meta.key);
             return (
               <li
                 key={meta.key}
@@ -1692,6 +2252,28 @@ function CustomizeDrawer({
                   <p className="mt-0.5 truncate text-[11.5px] text-[var(--color-fg-muted)]">
                     {meta.description}
                   </p>
+                </div>
+                <div className="flex shrink-0 items-center">
+                  <button
+                    type="button"
+                    onClick={() => moveBy(meta.key, -1)}
+                    disabled={pos <= 0}
+                    aria-label={`הזזת ${meta.label} למעלה`}
+                    title="הזז למעלה"
+                    className="grid h-9 w-8 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)] disabled:pointer-events-none disabled:opacity-30"
+                  >
+                    <ChevronUpGlyph />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => moveBy(meta.key, 1)}
+                    disabled={pos === -1 || pos >= orderedKeys.length - 1}
+                    aria-label={`הזזת ${meta.label} למטה`}
+                    title="הזז למטה"
+                    className="grid h-9 w-8 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)] disabled:pointer-events-none disabled:opacity-30"
+                  >
+                    <ChevronDownGlyph />
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -1846,6 +2428,47 @@ function InfoGlyph() {
       <circle cx="12" cy="12" r="10" />
       <line x1="12" y1="16" x2="12" y2="12" />
       <line x1="12" y1="8" x2="12.01" y2="8" />
+    </svg>
+  );
+}
+/** "Go" chevron for RTL — points left, i.e. forward in reading order. */
+function ChevronStartGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0 text-[var(--color-fg-subtle)] transition-transform group-hover:-translate-x-0.5 group-hover:text-current"
+    >
+      <path d="m15 18-6-6 6-6" />
+    </svg>
+  );
+}
+function ChevronUpGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m18 15-6-6-6 6" />
+    </svg>
+  );
+}
+function ChevronDownGlyph() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+function LinkGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
     </svg>
   );
 }

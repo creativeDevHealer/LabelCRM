@@ -14,6 +14,7 @@ import {
   deleteContactGroup,
   getContactGroupMemberships,
   listContactGroups,
+  listPickerContacts,
   removeContactsFromGroup,
   resolveGroupContacts,
   setGroupMembers,
@@ -23,7 +24,7 @@ import type {
   ContactGroup,
   ContactGroupFilter,
   ContactGroupKind,
-  GroupBroadcastContact,
+  PickerContact,
 } from "@/lib/db/contact-groups-types";
 import {
   listContactStatuses,
@@ -49,6 +50,14 @@ export async function getContactGroupMembershipsAction(): Promise<
   const gate = await billingReadGateError();
   if (gate) return {};
   return getContactGroupMemberships();
+}
+
+/** Spec 8 §9.3 — light contact list for the group member picker when the
+ *  host screen hasn't already loaded one. */
+export async function listGroupPickerContactsAction(): Promise<PickerContact[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
+  return listPickerContacts();
 }
 
 export async function createContactGroupAction(input: {
@@ -123,18 +132,12 @@ export async function setGroupMembersAction(
   return res;
 }
 
-/** Resolve a whole group to its broadcast recipients (used by the broadcast
- *  wizard to pre-select a segment in one action). */
+/** Resolve a whole group to its current members (light shape) — the group
+ *  manager's member list, and the broadcast step's group lookup. */
 export async function resolveGroupContactsAction(
   groupId: string,
-): Promise<GroupBroadcastContact[]> {
+): Promise<PickerContact[]> {
   const gate = await billingReadGateError();
   if (gate) return [];
-  const contacts = await resolveGroupContacts(groupId);
-  return contacts.map((c) => ({
-    id: c.id,
-    name: c.fullName,
-    phone: c.phone ?? "",
-    email: c.email ?? "",
-  }));
+  return resolveGroupContacts(groupId);
 }

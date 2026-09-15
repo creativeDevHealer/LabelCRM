@@ -270,7 +270,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
             פרטי העסק בסיסיים
           </h3>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="שם העסק/החברה" error={visibleError("companyName")}>
+            <Field label="שם העסק" error={visibleError("companyName")}>
               <IconInput
                 value={settings.companyName}
                 onChange={(v) => updateField("companyName", v)}

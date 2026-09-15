@@ -8,6 +8,7 @@ import {
   deleteCalendarEvent,
   listCalendars,
   listCalendarEvents,
+  listCalendarEventsLinkedTo,
   updateCalendar,
   updateCalendarEvent,
   type Calendar,
@@ -168,6 +169,21 @@ export async function listCalendarsAction(): Promise<Calendar[]> {
 
 /** Server-action wrapper around `listCalendarEvents`. Used by the
  *  contact drawer's "Attach existing meeting" picker. */
+/** Spec 8 §21 — the contact drawer's meetings section: only the events
+ *  linked to that contact, not the team's whole calendar. */
+export async function listContactLinkedEventsAction(
+  entity: string,
+): Promise<CalendarEvent[]> {
+  if (typeof entity !== "string" || !entity.trim()) return [];
+  const gate = await billingReadGateError();
+  if (gate) return [];
+  try {
+    return await listCalendarEventsLinkedTo(entity);
+  } catch {
+    return [];
+  }
+}
+
 export async function listCalendarEventsAction(): Promise<CalendarEvent[]> {
   const gate = await billingReadGateError();
   if (gate) return [];

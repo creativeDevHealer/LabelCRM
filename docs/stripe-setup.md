@@ -95,6 +95,47 @@ PAYMENT_PROVIDER=tranzila
 Forces the provider regardless of which keys are present. Also useful for a
 staged cutover: Stripe on staging, Tranzila still on production.
 
+### 7. Apple Pay and Google Pay (Spec 8 §3.1)
+
+The payment dialog opens compact: Apple Pay and/or Google Pay where the
+device supports them, plus a "תשלום בכרטיס אשראי" button that expands the
+card form. Link, PayPal, Amazon Pay and Klarna are switched off in code
+(`StripeCheckoutDialog.tsx`). A device with no wallet goes straight to the
+card form, which is by design, not a missing button.
+
+A wallet button appears only when **all** of these hold:
+
+- **The domain is registered.** Stripe Dashboard → Settings → [Payment method
+  domains](https://dashboard.stripe.com/settings/payment_method_domains). Every
+  host that shows the dialog needs its own entry: `uselabel.io`,
+  `www.uselabel.io`, and any staging host. Vercel preview URLs change per
+  deployment, so test wallets on a stable alias (e.g. a `staging.` subdomain)
+  rather than registering each preview. Registering in live mode also
+  registers the domain in sandboxes; locally, use an HTTPS tunnel (ngrok).
+- **Apple Pay / Google Pay are enabled** under Settings → Payment methods.
+- **The page is HTTPS** and the browser/device offers the wallet: Safari (or
+  another browser on iOS 16+) with a card in Apple Wallet for Apple Pay, or
+  Chrome with a card saved to the Google account for Google Pay.
+
+**The domain-association file is not needed for Stripe.** Current Stripe docs
+(checked 2026-09-15) make registration on the Payment method domains page
+the whole step, and Stripe runs Apple's merchant validation itself. Older
+Stripe guides asked you to host a file at
+`/.well-known/apple-developer-merchantid-domain-association`. Ignore that.
+
+That path already exists here: `next.config.ts` rewrites it to
+`/api/apple-pay-domain-association`, which serves
+`APPLE_PAY_DOMAIN_ASSOCIATION`. It was built for **PayPlus's** Apple Pay
+bridge and must stay while PayPlus subscribers remain. A domain can serve only
+one file at that path, so **do not paste a Stripe file into that env var**. It
+would break PayPlus's Apple Pay and gain nothing for Stripe. Once PayPlus is
+retired, the env var and the route can go.
+
+Testing: Apple Pay with test keys needs a real card in Wallet (Stripe's test
+cards cannot be added to Wallet). Stripe's
+[wallet test page](https://docs.stripe.com/testing/wallets) explains why a
+button is not showing on a given device.
+
 ## How the subscription is shaped (§1.6, §12)
 
 §1.6 requires the Stripe subscription to reflect the plan, the number of active

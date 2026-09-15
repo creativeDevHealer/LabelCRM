@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import type { CalendarEvent } from "@/lib/db/calendar-types";
 import type { Task, TaskInput } from "@/lib/db/task-types";
 import type { Contact as CrmContact } from "@/lib/db/contact-types";
@@ -28,6 +27,12 @@ import {
 } from "@/app/dashboard/calendar/actions";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { ASSISTANT_PREFILL_EVENT } from "@/components/dashboard/assistant/AssistantChat";
+import {
+  placeMeeting,
+  placeTask,
+  restoreMeeting,
+  snapshotFields,
+} from "@/lib/assistant-sidebar";
 
 /**
  * Left rail on the assistant page. Two stacked cards:
@@ -40,24 +45,49 @@ import { ASSISTANT_PREFILL_EVENT } from "@/components/dashboard/assistant/Assist
  * via small subtle "מעבר ליומן" / "לכל המשימות" affordances.
  */
 type ShowToast = ReturnType<typeof useToast>["showToast"];
+type SetList<T> = React.Dispatch<React.SetStateAction<T[]>>;
 
 export function AssistantSidebar({
-  events,
-  tasks,
+  events: serverEvents,
+  tasks: serverTasks,
 }: {
   events: CalendarEvent[];
   tasks: Task[];
 }) {
   const today = new Date();
   const { toast, showToast, dismissToast } = useToast();
+
+  // Spec 8 §21 — the rail owns its rows. They arrive as server props for the
+  // first paint, and every edit made here updates them in place; this used to
+  // `router.refresh()` after each one, re-rendering the whole assistant page
+  // on the server (chat history included) to redraw two short lists. A fresh
+  // server render (navigation, revalidation) still wins: new props replace
+  // the local copy.
+  const [events, setEvents] = React.useState(serverEvents);
+  const [tasks, setTasks] = React.useState(serverTasks);
+  const [synced, setSynced] = React.useState({
+    events: serverEvents,
+    tasks: serverTasks,
+  });
+  if (synced.events !== serverEvents || synced.tasks !== serverTasks) {
+    setSynced({ events: serverEvents, tasks: serverTasks });
+    setEvents(serverEvents);
+    setTasks(serverTasks);
+  }
+
   // Each card takes 1/2 of the sidebar's height. `min-h-0` on the
   // container + `flex-1 min-h-0` on the cards lets them shrink past
   // their content's natural height — the internal scroll on each
   // card handles overflow instead of the column scrolling as a whole.
   return (
     <aside className="flex w-full min-h-0 shrink-0 flex-col gap-4 sm:grid sm:grid-cols-2 xl:flex xl:h-full xl:w-[320px] xl:flex-col">
-      <MeetingsCard events={events} today={today} showToast={showToast} />
-      <TasksCard tasks={tasks} showToast={showToast} />
+      <MeetingsCard
+        events={events}
+        setEvents={setEvents}
+        today={today}
+        showToast={showToast}
+      />
+      <TasksCard tasks={tasks} setTasks={setTasks} showToast={showToast} />
       <Toaster>
         {toast && <Toast {...toast} onDismiss={dismissToast} />}
       </Toaster>
@@ -71,18 +101,18 @@ export function AssistantSidebar({
 
 function MeetingsCard({
   events,
+  setEvents,
   today,
   showToast,
 }: {
   events: CalendarEvent[];
+  setEvents: SetList<CalendarEvent>;
   today: Date;
   showToast: ShowToast;
 }) {
-  const router = useRouter();
   // Clicking a row opens the calendar's event detail drawer IN PLACE.
   const [openEvent, setOpenEvent] = React.useState<CalendarEvent | null>(null);
   const [editing, setEditing] = React.useState<CalendarEvent | null>(null);
-  const [deleting, setDeleting] = React.useState(false);
   // Calendars power the editor's calendar picker; loaded lazily so the AI
   // page doesn't pay for it unless a meeting is opened.
   const [calendars, setCalendars] = React.useState<Calendar[]>([]);
@@ -94,17 +124,20 @@ function MeetingsCard({
   }, [openEvent, calendars.length]);
 
   const deleteEvent = async () => {
-    if (!openEvent || deleting) return;
-    setDeleting(true);
-    const res = await deleteCalendarEventAction(openEvent.id);
-    setDeleting(false);
+    const target = openEvent;
+    if (!target) return;
+    // Spec 8 §21 — optimistic: the modal closes and the row leaves at once
+    // (the server also deletes the Google copy, which is the slow part). A
+    // refusal puts the row back and says why.
+    setOpenEvent(null);
+    setEvents((prev) => prev.filter((e) => e.id !== target.id));
+    const res = await deleteCalendarEventAction(target.id);
     if (res.error) {
+      setEvents((prev) => restoreMeeting(prev, target));
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    setOpenEvent(null);
     showToast("הפגישה נמחקה");
-    router.refresh();
   };
   return (
     <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
@@ -198,9 +231,14 @@ function MeetingsCard({
             if (res.error || !res.data) {
               return { error: res.error ?? "עדכון הפגישה נכשל" };
             }
+            // Spec 8 §21 — splice the saved event into the list (it may now
+            // start at another time, or not be today at all) instead of
+            // re-rendering the page on the server. The dialog waits for the
+            // save because it has to be able to show a refusal.
+            const saved = res.data;
+            setEvents((prev) => placeMeeting(prev, saved, today));
             setEditing(null);
             showToast("הפגישה עודכנה");
-            router.refresh();
           }}
         />
       )}
@@ -282,12 +320,13 @@ function MeetingRow({
 
 function TasksCard({
   tasks,
+  setTasks,
   showToast,
 }: {
   tasks: Task[];
+  setTasks: SetList<Task>;
   showToast: ShowToast;
 }) {
-  const router = useRouter();
   // Spec 15 — create in place: the button opens the shared TaskFormDialog
   // instead of deep-linking to the tasks page.
   const [newTaskOpen, setNewTaskOpen] = React.useState(false);
@@ -306,27 +345,41 @@ function TasksCard({
   }, [openTask, linkableContacts.length]);
 
   const saveTask = async (patch: TaskInput) => {
-    if (!openTask) return;
-    const res = await updateTaskAction(openTask.id, patch);
+    const target = openTask;
+    if (!target) return;
+    // Spec 8 §21 — optimistic: the drawer and the list take the edit at once
+    // (a task closed, or moved past today, leaves the urgent list just as a
+    // reload would show). A refusal restores exactly the fields this edit
+    // changed — not a whole-row snapshot that could undo a later edit.
+    const undo = snapshotFields(target, patch);
+    setOpenTask((prev) =>
+      prev && prev.id === target.id ? { ...prev, ...patch } : prev,
+    );
+    setTasks((prev) => placeTask(prev, target, patch));
+    const res = await updateTaskAction(target.id, patch);
     if (res.error) {
+      setOpenTask((prev) =>
+        prev && prev.id === target.id ? { ...prev, ...undo } : prev,
+      );
+      setTasks((prev) => placeTask(prev, target, undo));
       showToast({ message: res.error, variant: "error" });
-      return;
     }
-    // Keep the open drawer in sync + refresh the server-loaded list.
-    setOpenTask((prev) => (prev ? { ...prev, ...patch } : prev));
-    router.refresh();
   };
 
   const deleteTask = async () => {
-    if (!openTask) return;
-    const res = await deleteTasksAction([openTask.id]);
+    const target = openTask;
+    if (!target) return;
+    // Spec 8 §21 — optimistic, like the meeting delete: close and remove now,
+    // put the row back if the server refuses.
+    setOpenTask(null);
+    setTasks((prev) => prev.filter((t) => t.id !== target.id));
+    const res = await deleteTasksAction([target.id]);
     if (res.error) {
+      setTasks((prev) => placeTask(prev, target));
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    setOpenTask(null);
     showToast("המשימה נמחקה");
-    router.refresh();
   };
 
   const submitNewTask = async (input: TaskInput) => {
@@ -337,8 +390,10 @@ function TasksCard({
       return;
     }
     setNewTaskOpen(false);
-    // Sidebar data is server-loaded — refresh so an urgent task shows up.
-    router.refresh();
+    // Spec 8 §21 — the new task joins the list in place when it is urgent
+    // (open, due today or earlier); no page refresh.
+    const created = res.data;
+    if (created) setTasks((prev) => placeTask(prev, created));
   };
 
   return (
@@ -558,4 +613,3 @@ function CheckCircleGlyph() {
     </svg>
   );
 }
-

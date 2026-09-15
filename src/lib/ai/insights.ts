@@ -73,6 +73,7 @@ const SYSTEM_PROMPT = `אתה Label.AI — אנליסט מכירות חכם בת
 - העדף תובנות שמצביעות על פעולה ברורה (למשל: לשייך אחראי, לקבוע פולו-אפ, להניע עסקאות תקועות).
 - אם אין נתונים משמעותיים, החזר תובנה אחת ניטרלית בלבד.
 - אל תשתמש באימוג'י.
+- אל תזכיר שמות של קטגוריות סטטוס פנימיות (כמו "התחלה", "בתהליך", "בהמתנה", "הצלחה", "כישלון", "לא רלוונטי" או מונחים באנגלית כמו in_progress). דבר על עסקאות פתוחות, עסקאות שנסגרו בזכייה ועסקאות שנסגרו ללא זכייה.
 
 החזר JSON תקין במבנה הבא בלבד:
 {"insights":[{"title":"...","body":"...","tone":"warning|opportunity|info"}]}`;
@@ -91,14 +92,14 @@ function buildUserPrompt(m: DashboardInsightMetrics): string {
   return `נתוני התקופה (${m.range.start} עד ${m.range.end}):
 
 עסקאות:
-- עסקאות פעילות (פתוחות): ${m.openDeals}, שווי כולל ${fmt(m.activeValue)}
-- נסגרו בהצלחה בתקופה: ${m.wonCount}, נסגרו באובדן: ${m.lostCount}
+- עסקאות פתוחות: ${m.openDeals}, שווי כולל ${fmt(m.activeValue)}
+- עסקאות שנסגרו בזכייה בתקופה: ${m.wonCount}, עסקאות שנסגרו ללא זכייה: ${m.lostCount}
 - יחס המרה בתקופה: ${pct(m.conversionPct)} (תקופה קודמת: ${pct(m.prevConversionPct)})
 - הכנסות בתקופה: ${fmt(m.revenue)} (תקופה קודמת: ${fmt(m.prevRevenue)})
 - מחזור מכירה ממוצע: ${m.avgSalesCycleDays == null ? "אין נתונים" : `${m.avgSalesCycleDays} ימים`}
 
 סיכונים בצנרת:
-- עסקאות פעילות ללא תאריך פולו-אפ: ${m.noFollowupCount}, שווי ${fmt(m.noFollowupValue)}
+- עסקאות פתוחות ללא תאריך פולו-אפ: ${m.noFollowupCount}, שווי ${fmt(m.noFollowupValue)}
 - עסקאות תקועות מעל 30 ימים: ${m.stagnantCount}, שווי ${fmt(m.stagnantValue)}
 - עסקאות בשווי גבוה ללא אחראי: ${m.unassignedHighValueCount}, שווי ${fmt(m.unassignedHighValue)}
 
@@ -112,6 +113,125 @@ function buildUserPrompt(m: DashboardInsightMetrics): string {
 מגמת הכנסות חודשית: ${revenueTrend || "אין"}
 
 הפק את התובנות.`;
+}
+
+/* ===========================================================================
+ * Spec 8 §21 — metrics sent back from the client.
+ *
+ * The dashboard snapshot already carries the metrics, so the AI widget posts
+ * them to the insights action instead of the server re-running every query.
+ * That makes this a trust boundary: the payload is only ever the caller's own
+ * aggregates (the action still enforces the read gate), but it is shaped by
+ * the browser, so it is rebuilt field by field — finite numbers only, short
+ * single-line labels, bounded arrays — before it reaches the prompt.
+ * ========================================================================= */
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const METRIC_NUMBER_KEYS = [
+  "openDeals",
+  "activeValue",
+  "wonCount",
+  "lostCount",
+  "revenue",
+  "prevRevenue",
+  "overdueTasks",
+  "dueTodayTasks",
+  "completedThisWeek",
+  "noFollowupCount",
+  "noFollowupValue",
+  "stagnantCount",
+  "stagnantValue",
+  "unassignedHighValueCount",
+  "unassignedHighValue",
+  "upcomingMeetings",
+] as const;
+const METRIC_NULLABLE_KEYS = [
+  "conversionPct",
+  "prevConversionPct",
+  "avgSalesCycleDays",
+] as const;
+
+function finiteNumber(v: unknown): number | undefined {
+  if (typeof v !== "number" || !Number.isFinite(v)) return undefined;
+  return Math.max(-1e12, Math.min(1e12, v));
+}
+
+function shortLabel(v: unknown, max: number): string | undefined {
+  if (typeof v !== "string") return undefined;
+  // Collapse newlines / control characters: a label is one line of the
+  // prompt and must not be able to start a new "instruction" line.
+  const flat = Array.from(v, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code < 32 || code === 127 ? " " : ch;
+  })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+  return flat ? flat.slice(0, max) : undefined;
+}
+
+/** Rebuild client-posted metrics into a trusted shape, or null when the
+ *  payload isn't recognisably the snapshot's metrics. Exported for tests. */
+export function sanitizeInsightMetrics(
+  raw: unknown,
+): DashboardInsightMetrics | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const range = r.range as Record<string, unknown> | undefined;
+  if (
+    !range ||
+    typeof range.start !== "string" ||
+    typeof range.end !== "string" ||
+    !ISO_DATE_RE.test(range.start) ||
+    !ISO_DATE_RE.test(range.end)
+  ) {
+    return null;
+  }
+
+  const numbers = {} as Record<(typeof METRIC_NUMBER_KEYS)[number], number>;
+  for (const key of METRIC_NUMBER_KEYS) {
+    const n = finiteNumber(r[key]);
+    if (n === undefined) return null;
+    numbers[key] = n;
+  }
+  const nullables = {} as Record<
+    (typeof METRIC_NULLABLE_KEYS)[number],
+    number | null
+  >;
+  for (const key of METRIC_NULLABLE_KEYS) {
+    if (r[key] === null) {
+      nullables[key] = null;
+      continue;
+    }
+    const n = finiteNumber(r[key]);
+    if (n === undefined) return null;
+    nullables[key] = n;
+  }
+
+  const topLeadSources: DashboardInsightMetrics["topLeadSources"] = [];
+  for (const s of Array.isArray(r.topLeadSources) ? r.topLeadSources : []) {
+    if (topLeadSources.length >= 10) break;
+    const o = s as Record<string, unknown> | null;
+    const source = shortLabel(o?.source, 60);
+    const count = finiteNumber(o?.count);
+    if (source && count !== undefined) topLeadSources.push({ source, count });
+  }
+  const monthlyRevenue: DashboardInsightMetrics["monthlyRevenue"] = [];
+  for (const m of Array.isArray(r.monthlyRevenue) ? r.monthlyRevenue : []) {
+    if (monthlyRevenue.length >= 12) break;
+    const o = m as Record<string, unknown> | null;
+    const label = shortLabel(o?.label, 12);
+    const revenue = finiteNumber(o?.revenue);
+    if (label && revenue !== undefined) monthlyRevenue.push({ label, revenue });
+  }
+
+  return {
+    range: { start: range.start, end: range.end },
+    ...numbers,
+    ...nullables,
+    topLeadSources,
+    monthlyRevenue,
+  };
 }
 
 /** Validate + normalise the model's JSON into our insight shape. Exported for tests. */

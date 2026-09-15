@@ -7,6 +7,7 @@ import {
   updateDocument,
   deleteDocuments,
   listDocuments,
+  listDocumentsForContact,
   setDocumentsStatus,
   uploadDocumentPdf,
   signedPdfUrl,
@@ -36,6 +37,21 @@ export async function listDocumentsAction(): Promise<CrmDocument[]> {
   if (gate) return [];
   try {
     return await listDocuments();
+  } catch {
+    return [];
+  }
+}
+
+/** Spec 8 §21 — the contact drawer's documents section: only that contact's
+ *  documents, not the team's whole list. */
+export async function listContactDocumentsAction(
+  contactId: string,
+): Promise<CrmDocument[]> {
+  if (typeof contactId !== "string" || !contactId) return [];
+  const gate = await billingReadGateError();
+  if (gate) return [];
+  try {
+    return await listDocumentsForContact(contactId);
   } catch {
     return [];
   }

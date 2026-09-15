@@ -12,6 +12,7 @@ import {
   isOpenAiConfigured,
 } from "@/lib/ai/openai-client";
 import { buildSystemPrompt } from "@/lib/ai/system-prompt";
+import { zonedDateIso } from "@/lib/ai/time-window";
 import { CRM_TOOLS, executeToolCall } from "@/lib/ai/tools";
 import type { AssistantChatResult, ChatTurn } from "@/lib/ai/assistant-types";
 import {
@@ -65,7 +66,9 @@ export async function assistantChatAction(
     const model = getChatModel();
     const profile = await getCurrentProfile();
     const firstName = profile?.full_name?.trim().split(/\s+/)[0] ?? "";
-    const todayIso = isoDate(new Date());
+    // Spec 8 §4.3 — the Israel date. The model resolves "מחר" / "ביום ראשון"
+    // from this, and a UTC server says "yesterday" until 02:00/03:00 local.
+    const todayIso = zonedDateIso();
 
     // Build the API-shape message list from our slim turn history.
     const messages: ChatCompletionMessageParam[] = [
@@ -305,8 +308,4 @@ function turnsToApiMessages(
     }
   }
   return out;
-}
-
-function isoDate(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }

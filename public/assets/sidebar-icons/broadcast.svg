@@ -1,0 +1,17 @@
+<!--
+  Spec 8 §20 — broadcast (תפוצות) icon for the sidebar.
+
+  The sidebar used /assets/send.svg, a 16x16 button glyph: scaled into the
+  20px mask it drew a ~1.67 stroke with no fill layer, so it read as the
+  heaviest icon in the menu. This is the same paper plane redrawn in the set's
+  own terms — 20x20 viewBox, a 0.15 fill layer under the strokes, #666666
+  strokes at 1.25 with round caps/joins, spanning the same ~1.7-18.3 box as
+  contact.svg / task.svg.
+-->
+<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g opacity="0.15">
+<path d="M12.1133 18.0717a0.4167 0.4167 0 0 0 0.7808-0.02l5.4167-15.8333a0.4133 0.4133 0 0 0-0.5292-0.5292l-15.8333 5.4167a0.4167 0.4167 0 0 0-0.02 0.7808l6.6083 2.65a1.6667 1.6667 0 0 1 0.9267 0.925Z" fill="#666666"/>
+</g>
+<path d="M12.1133 18.0717a0.4167 0.4167 0 0 0 0.7808-0.02l5.4167-15.8333a0.4133 0.4133 0 0 0-0.5292-0.5292l-15.8333 5.4167a0.4167 0.4167 0 0 0-0.02 0.7808l6.6083 2.65a1.6667 1.6667 0 0 1 0.9267 0.925Z" stroke="#666666" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M18.2117 1.7892L9.095 10.905" stroke="#666666" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

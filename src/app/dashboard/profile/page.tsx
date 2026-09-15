@@ -1,8 +1,6 @@
 import { ProfileView } from "@/components/dashboard/ProfileView";
-import { billingReadAllowed } from "@/lib/billing/access";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { getNotificationPreferences } from "@/lib/db/settings";
-import { DEFAULT_NOTIFICATION_PREFS } from "@/lib/db/settings-types";
 import { createClient } from "@/lib/supabase/server";
 
 /**
@@ -22,16 +20,23 @@ async function hasPasswordIdentity(): Promise<boolean> {
   return identities.some((i) => i.provider === "email");
 }
 
-export default async function ProfilePage() {
-  const canRead = await billingReadAllowed();
-  const [profile, notifications, supabase, hasPassword] = await Promise.all([
-    getCurrentProfile(),
-    canRead ? getNotificationPreferences() : Promise.resolve(DEFAULT_NOTIFICATION_PREFS),
-    createClient(),
-    hasPasswordIdentity(),
-  ]);
+async function readAuthEmail(): Promise<string> {
+  const supabase = await createClient();
   const { data: claims } = await supabase.auth.getClaims();
-  const email = (claims?.claims?.email as string | undefined) ?? "";
+  return (claims?.claims?.email as string | undefined) ?? "";
+}
+
+export default async function ProfilePage() {
+  // Spec 8 §21 — one parallel round. The billing check used to run before the
+  // fan-out and the claims read after it; `getNotificationPreferences` gates
+  // itself and returns the defaults for a team without read access, exactly
+  // what the page used to substitute.
+  const [profile, notifications, hasPassword, email] = await Promise.all([
+    getCurrentProfile(),
+    getNotificationPreferences(),
+    hasPasswordIdentity(),
+    readAuthEmail(),
+  ]);
   return (
     <ProfileView
       initialProfile={profile}

@@ -16,6 +16,7 @@
  */
 
 import { createClient } from "@/lib/supabase/server";
+import { stateAfterReset } from "@/lib/walkthrough/welcome";
 
 export type WalkthroughState = {
   disabled: boolean;
@@ -141,6 +142,9 @@ export async function setWalkthroughsDisabledAction(
  * area." Re-enabling clears the seen-map as well as the flag, because a user
  * asking for the tutorials back is asking to see them, not to be told they
  * have already been shown.
+ *
+ * Spec 8 §2 — except the `welcome` key: the welcome popup is a first-login
+ * moment, not a tutorial, and must not come back with a replay.
  */
 export async function resetWalkthroughsAction(): Promise<{
   ok?: true;
@@ -152,9 +156,19 @@ export async function resetWalkthroughsAction(): Promise<{
     const userId = claims?.claims?.sub as string | undefined;
     if (!userId) return { error: "לא מחובר" };
 
+    const { data, error: readError } = await supabase
+      .from("profiles")
+      .select("walkthrough_state")
+      .eq("id", userId)
+      .maybeSingle<{ walkthrough_state: Record<string, string> | null }>();
+    if (readError) return { error: readError.message };
+
     const { error } = await supabase
       .from("profiles")
-      .update({ walkthroughs_disabled: false, walkthrough_state: {} })
+      .update({
+        walkthroughs_disabled: false,
+        walkthrough_state: stateAfterReset(data?.walkthrough_state),
+      })
       .eq("id", userId);
     return error ? { error: error.message } : { ok: true };
   } catch (err) {

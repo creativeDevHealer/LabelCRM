@@ -1,6 +1,11 @@
 "use client";
 
 import * as React from "react";
+import {
+  defaultColumnWidth,
+  estimateHeaderTextWidth,
+  measureHeaderTextWidth,
+} from "@/lib/dashboard-utils";
 
 /**
  * Shared `Th` / `Td` wrappers for the dashboard's spreadsheet-style data
@@ -82,5 +87,62 @@ export function Td({
     >
       {children}
     </td>
+  );
+}
+
+/* ===========================================================================
+ * Default column width — Spec 8 §12
+ * ========================================================================= */
+
+type FontPhase = "server" | "loading" | "ready";
+
+function subscribeFontPhase(onChange: () => void): () => void {
+  const fonts = typeof document === "undefined" ? undefined : document.fonts;
+  if (!fonts?.addEventListener) return () => {};
+  fonts.addEventListener("loading", onChange);
+  fonts.addEventListener("loadingdone", onChange);
+  fonts.addEventListener("loadingerror", onChange);
+  return () => {
+    fonts.removeEventListener("loading", onChange);
+    fonts.removeEventListener("loadingdone", onChange);
+    fonts.removeEventListener("loadingerror", onChange);
+  };
+}
+
+const getFontPhase = (): FontPhase =>
+  document.fonts && document.fonts.status !== "loaded" ? "loading" : "ready";
+
+const getServerFontPhase = (): FontPhase => "server";
+
+/**
+ * `(label, base, max) => width` for columns the user has not resized — see
+ * `defaultColumnWidth`. A width the user set by dragging (or autofit) is
+ * stored per column and always wins over this.
+ *
+ * The server render and the hydrating client render both use the pure
+ * per-character estimate, so the `<col>` widths in the HTML match what React
+ * hydrates against. Right after hydration — and again when webfonts finish
+ * loading — the view re-renders and switches to canvas measurement in the
+ * real header font.
+ */
+export function useDefaultColumnWidth(): (
+  label: string,
+  base: number,
+  max: number,
+) => number {
+  const phase = React.useSyncExternalStore(
+    subscribeFontPhase,
+    getFontPhase,
+    getServerFontPhase,
+  );
+  return React.useCallback(
+    (label: string, base: number, max: number) =>
+      defaultColumnWidth(
+        label,
+        base,
+        max,
+        phase === "server" ? estimateHeaderTextWidth : measureHeaderTextWidth,
+      ),
+    [phase],
   );
 }

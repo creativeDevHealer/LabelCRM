@@ -1,5 +1,6 @@
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { resolveContactUtm } from "@/lib/db/contact-types";
+import { resolveImportedStatuses } from "@/lib/contact-status-resolve";
 import {
   authenticateApiKey,
   apiBadRequest,
@@ -34,7 +35,19 @@ export async function GET(request: Request) {
   return Response.json({ contacts: data ?? [] });
 }
 
-/** POST /api/v1/contacts — create a contact. */
+/**
+ * POST /api/v1/contacts — create a contact.
+ *
+ * Body: `full_name` (required), `email`, `phone`, `type`, `status`, `utm`.
+ *
+ * Spec 8 §10 — `status` is settled against the team's own statuses by the
+ * same rule as the app's spreadsheet import: a known status, in any case or
+ * spacing, is stored in the team's spelling; a missing status, or one the
+ * team doesn't have, gets the new-lead status ("ליד חדש", else the team's
+ * first). A replaced status never fails the request — the response adds
+ * `status_mapped: true` and the `requested_status` next to the unchanged
+ * `contact` object.
+ */
 export async function POST(request: Request) {
   const auth = await authenticateApiKey(request);
   if (!auth) return apiUnauthorized();
@@ -54,6 +67,26 @@ export async function POST(request: Request) {
     return Response.json({ error: "service unavailable" }, { status: 503 });
   }
 
+  const requestedStatus =
+    typeof body.status === "string" ? body.status.trim() : "";
+  // Legacy keys (no team) have no status list to check against; the import
+  // rule then keeps a given status and defaults a missing one.
+  let teamStatuses: { name: string; position: number }[] = [];
+  if (auth.teamId) {
+    const { data: rows } = await admin
+      .from("contact_statuses")
+      .select("name, position")
+      .eq("team_id", auth.teamId)
+      .order("position", { ascending: true });
+    teamStatuses = (rows ?? []) as { name: string; position: number }[];
+  }
+  const {
+    inputs: [settled],
+    unknownCount,
+    defaultStatus,
+  } = resolveImportedStatuses([{ status: requestedStatus }], teamStatuses);
+  const statusMapped = unknownCount > 0;
+
   const { data, error } = await admin
     .from("contacts")
     .insert({
@@ -62,7 +95,7 @@ export async function POST(request: Request) {
       full_name: fullName,
       email: typeof body.email === "string" ? body.email.trim() : "",
       phone: typeof body.phone === "string" ? body.phone.trim() : "",
-      status: "פעיל",
+      status: settled?.status ?? defaultStatus,
       type: typeof body.type === "string" ? body.type : "ליד",
       // Every contact carries its provenance. A caller may send its own UTM
       // block (an integration that knows the campaign); origin defaults only
@@ -76,5 +109,12 @@ export async function POST(request: Request) {
     .single();
 
   if (error) return Response.json({ error: error.message }, { status: 500 });
-  return Response.json({ contact: data }, { status: 201 });
+  return Response.json(
+    {
+      contact: data,
+      status_mapped: statusMapped,
+      ...(statusMapped ? { requested_status: requestedStatus } : {}),
+    },
+    { status: 201 },
+  );
 }

@@ -1,11 +1,9 @@
 import { SettingsView } from "@/components/dashboard/SettingsView";
-import { billingReadAllowed } from "@/lib/billing/access";
 import {
   getSystemSettings,
   listActivityLog,
   listApiKeys,
 } from "@/lib/db/settings";
-import { EMPTY_SYSTEM_SETTINGS } from "@/lib/db/settings-types";
 
 // Activity log is volatile (every signin / signout appends a row).
 // Default Next caching would stale the list aggressively — force
@@ -13,14 +11,14 @@ import { EMPTY_SYSTEM_SETTINGS } from "@/lib/db/settings-types";
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  const canRead = await billingReadAllowed();
-  const [settings, apiKeys, activity] = canRead
-    ? await Promise.all([
-        getSystemSettings(),
-        listApiKeys(),
-        listActivityLog(50),
-      ])
-    : [EMPTY_SYSTEM_SETTINGS, [], []];
+  // Spec 8 §21 — one round. Each read gates itself and falls back to exactly
+  // what the page used to substitute without read access (empty settings, no
+  // keys, no activity), so the separate billing await is gone.
+  const [settings, apiKeys, activity] = await Promise.all([
+    getSystemSettings(),
+    listApiKeys(),
+    listActivityLog(50),
+  ]);
   return (
     <SettingsView
       initialSettings={settings}

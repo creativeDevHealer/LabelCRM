@@ -19,9 +19,13 @@ import { ButtonSpinner } from "@/components/ui/Spinner";
 import {
   type Pipeline,
   type PipelineStage,
-  type PipelineStageType,
-  STAGE_TYPES,
-  STAGE_TYPE_ORDER,
+  type StageOutcome,
+  STAGE_COLOR_PALETTE,
+  STAGE_OUTCOME_LABELS,
+  STAGE_OUTCOME_ORDER,
+  stageColor,
+  stageOutcome,
+  stageTypeForOutcome,
 } from "@/lib/db/pipeline-types";
 
 type Props = {
@@ -371,9 +375,15 @@ function StagesSection({
     let i = stages.length + 1;
     let key = `stage_${i}`;
     while (used.has(key)) key = `stage_${++i}`;
+    // A fresh status gets the first palette colour no other status uses, so
+    // new columns are told apart at a glance. It starts open (no outcome).
+    const taken = new Set(stages.map((s) => stageColor(s).toLowerCase()));
+    const color =
+      STAGE_COLOR_PALETTE.find((c) => !taken.has(c.toLowerCase())) ??
+      STAGE_COLOR_PALETTE[stages.length % STAGE_COLOR_PALETTE.length];
     onChange([
       ...stages,
-      { key, label: "סטטוס חדש", type: "process", color: STAGE_TYPES.process.color },
+      { key, label: "סטטוס חדש", type: stageTypeForOutcome(null), color },
     ]);
   };
 
@@ -392,6 +402,12 @@ function StagesSection({
           <span>הוסף סטטוס</span>
         </button>
       </div>
+      {/* Spec 8 §10 — outcomes are an optional mark on a status, not a
+          second classification. */}
+      <p className="mb-3 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+        אפשר לסמן סטטוס כסיום — הצלחה, ללא הצלחה או לא רלוונטי. סטטוסים
+        בלי סימון נחשבים פעילים.
+      </p>
       <DndContext collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext
           items={stages.map((s) => s.key)}
@@ -455,29 +471,41 @@ function SortableStageRow({
     <div
       ref={setNodeRef}
       style={style}
-      className="flex items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-2 py-2"
+      className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-2 py-2"
     >
       <DragHandle attributes={attributes} listeners={listeners} />
       <RowIndex index={index} />
       <input
         value={stage.label}
         onChange={(e) => onChange({ label: e.target.value })}
-        className="h-9 flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none focus:border-[var(--color-primary)]"
+        aria-label="שם הסטטוס"
+        className="h-9 min-w-[120px] flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none focus:border-[var(--color-primary)]"
       />
-      <StageTypePicker
-        value={stage.type ?? "process"}
-        onChange={(t) => onChange({ type: t, color: STAGE_TYPES[t].color })}
-      />
-      <DeleteWithConfirm
-        canRemove={canRemove}
-        confirmOpen={confirmDelete}
-        onConfirmOpen={() => setConfirmDelete(true)}
-        onCancel={() => setConfirmDelete(false)}
-        onConfirm={() => {
-          setConfirmDelete(false);
-          onRemove();
-        }}
-      />
+      {/* Wraps under the name on a phone instead of squeezing it. */}
+      <div className="ms-auto flex shrink-0 items-center gap-2">
+        <StageColorPicker
+          value={stageColor(stage)}
+          onChange={(color) => onChange({ color })}
+        />
+        {/* Spec 8 §10 — setting an outcome only changes the mark; the
+            status keeps the colour the user chose. */}
+        <StageOutcomePicker
+          value={stageOutcome(stage)}
+          onChange={(outcome) =>
+            onChange({ type: stageTypeForOutcome(outcome, stage.type) })
+          }
+        />
+        <DeleteWithConfirm
+          canRemove={canRemove}
+          confirmOpen={confirmDelete}
+          onConfirmOpen={() => setConfirmDelete(true)}
+          onCancel={() => setConfirmDelete(false)}
+          onConfirm={() => {
+            setConfirmDelete(false);
+            onRemove();
+          }}
+        />
+      </div>
     </div>
   );
 }
@@ -606,13 +634,13 @@ function InlineConfirm({
  * Pickers
  * ======================================================================= */
 
-function StageTypePicker({
-  value,
-  onChange,
-}: {
-  value: PipelineStageType;
-  onChange: (t: PipelineStageType) => void;
-}) {
+/**
+ * Shared open/position/dismiss logic for the row pickers. The menu is
+ * portalled (the stage list scrolls, and would clip it) and clamped to the
+ * viewport so it never runs off a phone screen. Scrolling or resizing
+ * closes it rather than leaving it floating away from its trigger.
+ */
+function useRowPopover(menuWidth: number) {
   const [open, setOpen] = React.useState(false);
   const triggerRef = React.useRef<HTMLButtonElement>(null);
   const menuRef = React.useRef<HTMLDivElement>(null);
@@ -622,67 +650,135 @@ function StageTypePicker({
     width: number;
   } | null>(null);
 
-  const openMenu = () => {
+  const toggle = () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
     const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect)
+    if (rect) {
+      const width = Math.max(rect.width, menuWidth);
+      const maxLeft = window.innerWidth - width - 8;
       setCoords({
         top: rect.bottom + 6,
-        left: rect.left,
-        width: Math.max(rect.width, 180),
+        left: Math.max(8, Math.min(rect.left, maxLeft)),
+        width,
       });
+    }
     setOpen(true);
   };
 
   React.useEffect(() => {
     if (!open) return;
+    const close = () => setOpen(false);
     const onPointer = (e: MouseEvent) => {
       const t = e.target as Node;
       if (!triggerRef.current?.contains(t) && !menuRef.current?.contains(t)) {
-        setOpen(false);
+        close();
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
+      if (e.key !== "Escape") return;
+      // Close only the menu — not the settings dialog underneath.
+      e.stopPropagation();
+      close();
+    };
+    const onScroll = (e: Event) => {
+      if (menuRef.current?.contains(e.target as Node)) return;
+      close();
     };
     document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", close);
     };
   }, [open]);
 
-  const cfg = STAGE_TYPES[value];
+  return { open, setOpen, toggle, triggerRef, menuRef, coords };
+}
+
+function ChevronGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      aria-hidden="true"
+      className="shrink-0 text-[var(--color-fg-subtle)]"
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
+
+function CheckGlyph() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className="shrink-0 text-[var(--color-primary-strong)]"
+    >
+      <path d="M20 6 9 17l-5-5" />
+    </svg>
+  );
+}
+
+/**
+ * Spec 8 §10 — the optional outcome mark on a status: "סיום: —" (open) or
+ * one of הצלחה / ללא הצלחה / לא רלוונטי. The system tabs, the plan's
+ * active-project count and the reports read this mark.
+ */
+function StageOutcomePicker({
+  value,
+  onChange,
+}: {
+  value: StageOutcome | null;
+  onChange: (outcome: StageOutcome | null) => void;
+}) {
+  const { open, setOpen, toggle, triggerRef, menuRef, coords } =
+    useRowPopover(170);
+  const options: { value: StageOutcome | null; label: string }[] = [
+    { value: null, label: "— (פעיל)" },
+    ...STAGE_OUTCOME_ORDER.map((o) => ({
+      value: o,
+      label: STAGE_OUTCOME_LABELS[o],
+    })),
+  ];
 
   return (
     <>
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => (open ? setOpen(false) : openMenu())}
-        className="inline-flex h-9 min-w-[160px] items-center justify-between gap-2 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] text-[var(--color-fg)] transition-colors hover:border-[var(--color-border)]"
+        onClick={toggle}
+        aria-label="סימון סיום"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        className="inline-flex h-9 min-w-[124px] items-center justify-between gap-2 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] text-[var(--color-fg)] transition-colors hover:border-[var(--color-border)]"
       >
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          aria-hidden="true"
-          className="text-[var(--color-fg-subtle)]"
-        >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
-        <span className="inline-flex items-center gap-2">
-          <span>({cfg.label})</span>
-          <span
-            aria-hidden="true"
-            className="h-2.5 w-2.5 rounded-full"
-            style={{ backgroundColor: cfg.color }}
-          />
+        <span className="whitespace-nowrap">
+          <span className="text-[var(--color-fg-muted)]">סיום: </span>
+          <span className={value ? "font-semibold" : ""}>
+            {value ? STAGE_OUTCOME_LABELS[value] : "—"}
+          </span>
         </span>
+        <ChevronGlyph />
       </button>
       {open && coords &&
         createPortal(
@@ -693,28 +789,22 @@ function StageTypePicker({
             style={{ top: coords.top, left: coords.left, width: coords.width }}
             className="fixed z-[95] overflow-hidden rounded-xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
-            {STAGE_TYPE_ORDER.map((t) => {
-              const c = STAGE_TYPES[t];
-              return (
-                <button
-                  key={t}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onChange(t);
-                    setOpen(false);
-                  }}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-2 text-right text-[13px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-                >
-                  <span>({c.label})</span>
-                  <span
-                    aria-hidden="true"
-                    className="h-2.5 w-2.5 shrink-0 rounded-full"
-                    style={{ backgroundColor: c.color }}
-                  />
-                </button>
-              );
-            })}
+            {options.map((o) => (
+              <button
+                key={o.value ?? "open"}
+                type="button"
+                role="menuitemradio"
+                aria-checked={o.value === value}
+                onClick={() => {
+                  onChange(o.value);
+                  setOpen(false);
+                }}
+                className="flex w-full items-center justify-between gap-3 px-4 py-2 text-right text-[13px] text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <span>{o.label}</span>
+                {o.value === value && <CheckGlyph />}
+              </button>
+            ))}
           </div>,
           document.body,
         )}
@@ -722,10 +812,92 @@ function StageTypePicker({
   );
 }
 
-// Spec 5.3 — `ColorPalettePicker` was only used by the legacy
-// SortableStatusRow. Now unused; deleted along with the rest of
-// the status system. Stages get their color from `STAGE_TYPES`
-// based on the lifecycle category (see StageTypePicker).
+/** `<input type="color">` only accepts #rrggbb. */
+function toSixDigitHex(color: string): string {
+  const m = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(color);
+  if (m) return `#${m[1]}${m[1]}${m[2]}${m[2]}${m[3]}${m[3]}`;
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? color : "#94A3B8";
+}
+
+/** Spec 8 §10 — each status carries its own colour (it used to be implied
+ *  by the category). Palette swatches plus a free pick. */
+function StageColorPicker({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (color: string) => void;
+}) {
+  const { open, setOpen, toggle, triggerRef, menuRef, coords } =
+    useRowPopover(220);
+  const current = value.toLowerCase();
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={toggle}
+        aria-label="צבע הסטטוס"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-[var(--color-border-soft)] bg-white transition-colors hover:border-[var(--color-border)]"
+      >
+        <span
+          aria-hidden="true"
+          className="h-4 w-4 rounded-full ring-1 ring-black/10"
+          style={{ backgroundColor: value }}
+        />
+      </button>
+      {open && coords &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="dialog"
+            aria-label="בחירת צבע"
+            dir="rtl"
+            style={{ top: coords.top, left: coords.left, width: coords.width }}
+            className="fixed z-[95] rounded-xl bg-white p-3 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          >
+            <div className="grid grid-cols-6 gap-1.5">
+              {STAGE_COLOR_PALETTE.map((c) => {
+                const selected = c.toLowerCase() === current;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-label={c}
+                    aria-pressed={selected}
+                    onClick={() => {
+                      onChange(c);
+                      setOpen(false);
+                    }}
+                    className={[
+                      "h-7 w-7 rounded-full ring-1 ring-black/10 transition-transform hover:scale-110",
+                      selected
+                        ? "outline outline-2 outline-offset-2 outline-[var(--color-fg)]"
+                        : "",
+                    ].join(" ")}
+                    style={{ backgroundColor: c }}
+                  />
+                );
+              })}
+            </div>
+            <label className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--color-border-soft)] pt-2.5 text-[12px] text-[var(--color-fg-muted)]">
+              <span>צבע אחר</span>
+              <input
+                type="color"
+                value={toSixDigitHex(value)}
+                onChange={(e) => onChange(e.target.value)}
+                className="h-7 w-10 cursor-pointer rounded border border-[var(--color-border-soft)] bg-white p-0.5"
+              />
+            </label>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
 
 
 /* =========================================================================

@@ -230,6 +230,18 @@ export function autoMapColumns(
     if (hit) claim(col, hit);
   }
 
+  // Headers that some column names exactly (label, key or alias). Pass 2 never
+  // hands one of these to a DIFFERENT column by substring. Concretely: the old
+  // export label of the Ad field, "Ad (קריאייטיב/פרסומת)", contains the new
+  // Creative label "קריאייטיב" — when the Ad column has already claimed
+  // another header, the fuzzy pass would otherwise write ad names into the
+  // creative field (Spec 8 §8).
+  const exactNames = new Set(
+    columns.flatMap((col) =>
+      [col.label, col.key, ...(col.aliases ?? [])].map(normalizeHeader),
+    ),
+  );
+
   // Pass 2 — substring either direction, on the label only.
   for (const col of columns) {
     if (mapping[col.key]) continue;
@@ -237,8 +249,14 @@ export function autoMapColumns(
     const hit = normHeaders.find(
       (h) =>
         !used.has(h.raw) &&
+        !exactNames.has(h.norm) &&
         h.norm.length > 1 &&
-        (h.norm.includes(normLabel) || normLabel.includes(h.norm)),
+        (h.norm.includes(normLabel) ||
+          // The label containing the header only counts when the header is
+          // most of it. Otherwise a short generic header ("ID", "מזהה", "ליד")
+          // is swallowed by any label that happens to contain it — "מזהה ליד"
+          // would claim a sheet's record-id column.
+          (normLabel.includes(h.norm) && h.norm.length * 2 > normLabel.length)),
     );
     if (hit) claim(col, hit);
   }

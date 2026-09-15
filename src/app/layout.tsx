@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { GoogleTagManager } from "@next/third-parties/google";
 import "./globals.css";
@@ -54,6 +54,19 @@ export const metadata: Metadata = {
       "facebook-domain-verification": "nj1m16veos4xhexo1b17q4pqwsr7qx",
     },
   },
+};
+
+// Spec 8 §22 — `viewport-fit=cover` is what makes iOS report real
+// env(safe-area-inset-*) values; without it they are always 0, so every sheet
+// and bar that pads with them still sat under the home indicator. Cover also
+// lets the page paint under the notch, which is why globals.css pads <body>
+// left/right and every fixed layer floors its own offsets with the insets.
+// width / initialScale restate Next's defaults — declaring `viewport` must not
+// drop them. Must live in a Server Component (this layout), not in metadata.
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({

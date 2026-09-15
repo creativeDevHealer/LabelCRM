@@ -6,6 +6,7 @@ import { getCurrentTeamId } from "@/lib/db/teams";
 import { hashPassword, verifyPassword } from "@/lib/db/password-hash";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
 import { sanitizeDocumentForRecipient } from "@/lib/db/document-types";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import type {
   CrmDocument,
   DocumentActivity,
@@ -197,13 +198,58 @@ export async function listDocuments(): Promise<CrmDocument[]> {
   // permissively with a public-by-token policy and leaked rows across
   // accounts. Filtering here means a future RLS regression on the SELECT
   // policy can't reproduce that leak through this entry point.
-  const { data, error } = await supabase
-    .from("documents")
-    .select(SELECT)
-    .eq("team_id", teamId)
-    .order("created_at", { ascending: false });
-  if (error || !data) return [];
-  return (data as DocRow[]).map(rowToDoc);
+  //
+  // Spec 8 §21 — range-paged past PostgREST's max_rows (1,000 on hosted
+  // Supabase), which silently truncated a large team's document list; `id`
+  // breaks created_at ties so offset paging can't skip or repeat a row.
+  const { rows, error } = await fetchAllRows<DocRow>(
+    (from, to, withCount) =>
+      supabase
+        .from("documents")
+        .select(SELECT, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to) as unknown as PromiseLike<CountedPage<DocRow>>,
+  );
+  if (error) return [];
+  return rows.map(rowToDoc);
+}
+
+/**
+ * Spec 8 §21 — one contact's signature documents: those listing the contact
+ * in `recipients`, plus legacy rows that only carry the single-recipient
+ * `recipient_contact_id`. The contact drawer used to read the team's whole
+ * document list on every open to show these few.
+ */
+export async function listDocumentsForContact(
+  contactId: string,
+): Promise<CrmDocument[]> {
+  if (!contactId || !(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const supabase = await createClient();
+  const base = () =>
+    supabase.from("documents").select(SELECT).eq("team_id", teamId);
+  const [byArray, byLegacy] = await Promise.all([
+    // A STRING value: supabase-js turns a JS array into a Postgres array
+    // literal (`{…}`), which is wrong for this jsonb column.
+    base().contains("recipients", JSON.stringify([{ contactId }])),
+    base().eq("recipient_contact_id", contactId),
+  ]);
+  if (byArray.error && byLegacy.error) return [];
+  const seen = new Set<string>();
+  const rows: DocRow[] = [];
+  for (const r of [
+    ...((byArray.data ?? []) as DocRow[]),
+    ...((byLegacy.data ?? []) as DocRow[]),
+  ]) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    rows.push(r);
+  }
+  rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  return rows.map(rowToDoc);
 }
 
 export async function createDocument(

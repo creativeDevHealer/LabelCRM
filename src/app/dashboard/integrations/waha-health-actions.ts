@@ -86,7 +86,7 @@ export async function restartWahaSessionAction(): Promise<{
   ok?: true;
   error?: string;
 }> {
-  if (!isWahaConfigured()) return { error: "שירות WhatsApp אינו מוגדר בשרת" };
+  if (!isWahaConfigured()) return { error: "שירות וואטסאפ אינו מוגדר בשרת" };
 
   const supabase = await createClient();
   const { data } = await supabase.auth.getUser();

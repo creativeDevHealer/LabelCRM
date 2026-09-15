@@ -19,6 +19,7 @@ import { NextResponse } from "next/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { proposeMappingFromSample } from "@/lib/leads/analyze-mapping";
 import { resolveContactUtm } from "@/lib/db/contact-types";
+import { newLeadStatusOrFallback } from "@/lib/contact-status-resolve";
 
 export const dynamic = "force-dynamic";
 
@@ -203,22 +204,21 @@ export async function POST(
   const name =
     fullName || [firstName, lastName].filter(Boolean).join(" ").trim() || "ליד מדף נחיתה";
 
-  // New-lead status from the team's configured statuses (same resolution
-  // as the Facebook lead processor).
-  let status = "ליד חדש";
+  // New-lead status from the team's configured statuses — same resolution
+  // as the Facebook lead processor (Spec 8 §10): 'ליד חדש' if the team has
+  // it, else the first status in the list. With no team or no statuses the
+  // column default 'חדש' is the only name safe to write.
+  let statusRows: { name: string; position: number }[] = [];
   if (hook.team_id) {
     const { data: statuses } = await admin
       .from("contact_statuses")
-      .select("name, system_type")
-      .eq("team_id", hook.team_id);
-    const rows = (statuses ?? []) as { name: string; system_type: string }[];
-    if (rows.length > 0) {
-      status =
-        rows.find((s) => s.name === "ליד חדש")?.name ??
-        rows.find((s) => s.system_type === "start")?.name ??
-        "חדש";
-    }
+      .select("name, position")
+      .eq("team_id", hook.team_id)
+      .order("position", { ascending: true })
+      .order("created_at", { ascending: true });
+    statusRows = (statuses ?? []) as { name: string; position: number }[];
   }
+  const status = newLeadStatusOrFallback(statusRows);
 
   const { error: insertErr } = await admin.from("contacts").insert({
     user_id: hook.user_id,

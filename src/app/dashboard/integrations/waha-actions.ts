@@ -83,7 +83,7 @@ export async function connectWahaAction(): Promise<{
   error?: string;
 }> {
   if (!isWahaConfigured()) {
-    return { error: "חיבור WhatsApp אינו מוגדר בשרת" };
+    return { error: "חיבור וואטסאפ אינו מוגדר בשרת" };
   }
   const userId = await currentUserId();
   if (!userId) return { error: "לא מחובר." };
@@ -138,7 +138,7 @@ export async function wahaStatusAction(): Promise<WahaStatus> {
       status: "DISCONNECTED",
       qr: null,
       phone: saved.phone ?? null,
-      error: "לא ניתן להתחבר לשרת WhatsApp כרגע",
+      error: "לא ניתן להתחבר לשרת וואטסאפ כרגע",
     };
   }
 

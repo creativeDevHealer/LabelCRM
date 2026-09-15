@@ -29,7 +29,6 @@ import {
   type OutboundMediaKind,
 } from "@/lib/waha/client";
 import { resolveWhatsAppSender } from "@/lib/whatsapp/provider";
-import { importWhatsAppHistory } from "@/lib/waha/history";
 import { autoSyncWhatsAppHistory } from "@/lib/waha/auto-sync";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { createContact } from "@/lib/db/contacts";
@@ -198,47 +197,6 @@ export async function markChatReadAction(
   return markWhatsAppChatRead(chatRowId);
 }
 
-/**
- * Pull the conversations already on the connected phone into the inbox.
- *
- * Runs automatically the first time a session reaches WORKING; this exposes it
- * as a manual action so history can be fetched without re-pairing — after a
- * reconnect, or when the automatic run happened before the phone had finished
- * syncing its own history.
- *
- * Idempotent, so pressing it twice imports nothing twice.
- */
-export async function importWhatsAppHistoryAction(): Promise<{
-  ok?: true;
-  chats?: number;
-  messages?: number;
-  error?: string;
-}> {
-  const gate = await billingGateError({ meter: false });
-  if (gate) return { error: gate };
-
-  const supabase = await createClient();
-  const { data } = await supabase.auth.getUser();
-  const userId = data.user?.id;
-  if (!userId) return { error: "לא מחובר." };
-
-  const res = await importWhatsAppHistory({
-    session: sessionNameFor(userId),
-    workspaceUserId: userId,
-    teamId: await getCurrentTeamId(),
-  });
-
-  if (res.error) return { error: "ייבוא ההיסטוריה נכשל. נסו שוב." };
-  if (res.unsupported) {
-    // Distinct from "found nothing": the engine has no chats endpoint, so no
-    // amount of retrying will help and the user should be told plainly.
-    return { error: "שרת ה-WhatsApp אינו תומך בייבוא היסטוריה." };
-  }
-
-  revalidatePath("/dashboard/whatsapp");
-  return { ok: true, chats: res.chats, messages: res.messages };
-}
-
 /* ===========================================================================
  * Attachments — QA 31/08 §15 (voice), §16 (emoji), §17 (images/documents)
  *
@@ -306,15 +264,17 @@ export async function sendWhatsAppMediaAction(
   const userId = data.user?.id;
   if (!userId) return { error: "לא מחובר." };
 
+  const bytes = await file.arrayBuffer();
+  const mimetype = file.type || "application/octet-stream";
   const res = await sendMedia(sessionNameFor(userId), {
     kind,
     // Verbatim, for the same `@lid` reason as the text path.
     chatId: chat.chatId,
     caption: caption || undefined,
     file: {
-      mimetype: file.type || "application/octet-stream",
+      mimetype,
       filename: file.name || "file",
-      data: Buffer.from(await file.arrayBuffer()).toString("base64"),
+      data: Buffer.from(bytes).toString("base64"),
     },
   });
 
@@ -326,10 +286,15 @@ export async function sendWhatsAppMediaAction(
   await recordOutboundMessage(userId, {
     chatRowId,
     chatId: chat.chatId,
-    body: caption || file.name || "",
+    // Spec 8 §13.2 — the body is the caption only. The filename used to go
+    // here, so a voice note showed up in the thread as "voice-note.webm".
+    body: caption || null,
     messageType: MEDIA_MESSAGE_TYPE[kind],
     preview: caption || MEDIA_PREVIEW[kind],
     externalId: res.id ?? `local-${sessionNameFor(userId)}-${Date.now()}`,
+    // The file itself, so our own voice note plays back from our storage
+    // straight away instead of waiting for WAHA's echo.
+    media: { bytes, mimetype, filename: file.name || null },
   });
 
   revalidatePath("/dashboard/whatsapp");

@@ -116,12 +116,20 @@ WAHA_PORT=3000
 WAHA_BIND=127.0.0.1
 WAHA_API_KEY=$WAHA_API_KEY
 WAHA_DASHBOARD_ENABLED=false
+# What WAHA writes into media.url on webhook events (Spec 8 §13.2).
+WAHA_BASE_URL=https://waha.uselabel.io
 EOF
 chmod 600 .env
 
 docker compose up -d waha
 docker compose logs -f waha
 ```
+
+The compose file also turns on media download, keeps received files for a
+day (`WHATSAPP_FILES_LIFETIME=86400`, instead of WAHA's 180-second default)
+and puts them on the `waha-media` volume. The app copies every file into
+Supabase Storage within seconds, so that volume is a buffer, not an archive —
+it does not need backing up. See "Media" in `docs/waha-setup.md`.
 
 Wait for it to report ready, then confirm **on the box**:
 
@@ -309,5 +317,9 @@ curl -H "Authorization: Bearer $CRON_SECRET" \
 - [ ] ufw active: 22, 80, 443 only
 - [ ] Backup cron installed, one archive verified and copied off-box
 - [ ] `WAHA_BASE_URL=https://waha.uselabel.io` set in Vercel
+- [ ] `WAHA_BASE_URL=https://waha.uselabel.io` also in the box's `.env`, and
+      `docker compose up -d` run after pulling the media settings
+- [ ] `supabase db push` done for `20260915150000_whatsapp_media_storage.sql`
+      (creates the `whatsapp-media` bucket)
 
 Then continue at §4 of `docs/production-deploy.md`.

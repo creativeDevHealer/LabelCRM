@@ -53,9 +53,15 @@ import {
 } from "@/app/dashboard/contacts/children-actions";
 import {
   createTaskAction,
-  listTasksAction,
   updateTaskAction,
 } from "@/app/dashboard/tasks/actions";
+import {
+  lazyCalendarEvents,
+  lazyDocuments,
+  lazyProjectItems,
+  lazyTasks,
+} from "@/lib/crm-lazy-lists";
+import { useLazyList } from "@/lib/lazy-list";
 import {
   TaskFormDialog,
   TaskDrawer,
@@ -68,18 +74,17 @@ import { PipelineItemDrawer } from "@/components/dashboard/PipelineItemDrawer";
 import { DocumentDrawerPanel } from "@/components/dashboard/DocumentDrawerPanel";
 import {
   createPipelineItemAction,
-  listPipelineItemsAction,
   updatePipelineItemAction,
 } from "@/app/dashboard/pipeline/actions";
 import {
   createCalendarEventAction,
   listCalendarsAction,
-  listCalendarEventsAction,
+  listContactLinkedEventsAction,
   updateCalendarEventAction,
 } from "@/app/dashboard/calendar/actions";
 import {
   createDocumentAction,
-  listDocumentsAction,
+  listContactDocumentsAction,
   updateDocumentAction,
 } from "@/app/dashboard/documents/actions";
 import type { CrmDocument } from "@/lib/db/documents";
@@ -604,51 +609,76 @@ export function ContactDrawerPanel({
   const [openChildDocumentId, setOpenChildDocumentId] = React.useState<
     string | null
   >(null);
-  // Lazy-loaded lists for the picker. Tasks + opportunities arrive via
-  // props (the parent page already has them); meetings + documents
-  // are fetched on demand via server actions so the contacts page
-  // doesn't have to load them up-front for every visit.
-  const [attachMeetings, setAttachMeetings] = React.useState<CalendarEvent[]>(
+  // Spec 8 §21 — THIS contact's meetings + signature documents (two small
+  // filtered reads, not the team's whole calendar and document list),
+  // refetched on every open and after every attach / unlink so the sections
+  // and their counts stay current. See `reloadLinked` below.
+  const [linkedMeetings, setLinkedMeetings] = React.useState<CalendarEvent[]>(
     [],
   );
-  const [attachDocuments, setAttachDocuments] = React.useState<CrmDocument[]>(
+  const [linkedDocuments, setLinkedDocuments] = React.useState<CrmDocument[]>(
     [],
   );
 
-  // Live lists of tasks + pipeline items, refreshed via server action
-  // on drawer open + after every attach/create/unlink. The parent
-  // page's `tasks` / `opportunities` props are SSR snapshots — fine
-  // for the first paint, stale afterwards. We seed from props and
-  // override with the server response when it arrives.
-  const [liveTasks, setLiveTasks] = React.useState<Task[]>(tasks);
+  // Live lists of tasks + pipeline items. Spec 8 §21 — they come from the
+  // shared browser cache (lib/crm-lazy-lists) instead of two full fetches on
+  // every drawer open: the first open in a visit loads them (the host's
+  // `tasks` / `opportunities`, if any, show meanwhile), later opens reuse
+  // them at once, and every attach / create / unlink below — or a host's
+  // `childrenRefreshKey` bump — refetches them.
+  const cachedTasks = useLazyList(lazyTasks);
+  const liveTasks = cachedTasks ?? tasks;
   const refreshLiveTasks = React.useCallback(() => {
-    void listTasksAction().then((items) => setLiveTasks(items));
+    void lazyTasks.refresh();
   }, []);
-  const [liveOpportunities, setLiveOpportunities] = React.useState<
-    import("@/lib/db/pipeline-types").PipelineItem[]
-  >(opportunities);
+  const cachedOpportunities = useLazyList(lazyProjectItems);
+  const liveOpportunities = cachedOpportunities ?? opportunities;
   const refreshLiveOpportunities = React.useCallback(() => {
-    void listPipelineItemsAction().then((items) =>
-      setLiveOpportunities(items),
-    );
+    void lazyProjectItems.refresh();
   }, []);
 
-  // Fetch events + documents + pipeline items + tasks on drawer open
-  // so the section counts and the related-entity overlay lookups
-  // reflect cross-module attachments, not just the legacy
-  // `contact_*` children tables. Each drawer open re-fetches so
-  // newly-attached records appear immediately.
+  // Fetch this contact's linked events + documents on drawer open so the
+  // section counts and the related-entity overlay lookups reflect
+  // cross-module attachments, not just the legacy `contact_*` children
+  // tables. Only the newest request may write — a quick switch between
+  // contacts must not show the previous one's rows.
+  const linkedSeq = React.useRef(0);
+  const reloadLinked = React.useCallback(() => {
+    const seq = ++linkedSeq.current;
+    void Promise.all([
+      listContactLinkedEventsAction(contact.fullName),
+      listContactDocumentsAction(contact.id),
+    ]).then(([evs, docs]) => {
+      if (seq !== linkedSeq.current) return;
+      setLinkedMeetings(evs);
+      setLinkedDocuments(docs);
+    });
+    // What's attached changed (or may have), so the pickers' full lists —
+    // whose document recipients an attach builds on — refetch next time.
+    lazyCalendarEvents.markStale();
+    lazyDocuments.markStale();
+  }, [contact.id, contact.fullName]);
   React.useEffect(() => {
-    void listCalendarEventsAction().then((evs) => setAttachMeetings(evs));
-    void listDocumentsAction().then((ds) => setAttachDocuments(ds));
+    reloadLinked();
+  }, [reloadLinked, childrenRefreshKey]);
+  // The attach pickers' FULL lists — loaded only while that picker is open,
+  // and shared across drawers (lib/crm-lazy-lists).
+  const pickerMeetings = useLazyList(
+    lazyCalendarEvents,
+    attachKind === "meeting",
+  );
+  const pickerDocuments = useLazyList(
+    lazyDocuments,
+    attachKind === "signature",
+  );
+  // A host's refresh bump (not the initial value) refetches tasks + items.
+  const seenRefreshKey = React.useRef(childrenRefreshKey);
+  React.useEffect(() => {
+    if (seenRefreshKey.current === childrenRefreshKey) return;
+    seenRefreshKey.current = childrenRefreshKey;
     refreshLiveOpportunities();
     refreshLiveTasks();
-  }, [
-    contact.id,
-    childrenRefreshKey,
-    refreshLiveOpportunities,
-    refreshLiveTasks,
-  ]);
+  }, [childrenRefreshKey, refreshLiveOpportunities, refreshLiveTasks]);
   // User-defined task custom fields live in localStorage (the Tasks
   // Board owns them). We hydrate once on mount so the "New Task" quick
   // action shows the same custom-fields block as the Tasks Board does.
@@ -1055,10 +1085,10 @@ export function ContactDrawerPanel({
     (!!o.contactName && o.contactName.trim() === contact.fullName.trim());
   const attachedOpportunityCount =
     liveOpportunities.filter(opportunityMatches).length;
-  const attachedMeetingCount = attachMeetings.filter(
+  const attachedMeetingCount = linkedMeetings.filter(
     (m) => m.linkedEntity === contact.fullName,
   ).length;
-  const attachedSignatureCount = attachDocuments.filter((d) =>
+  const attachedSignatureCount = linkedDocuments.filter((d) =>
     d.recipients?.some((r) => r.contactId === contact.id),
   ).length;
 
@@ -1220,7 +1250,7 @@ export function ContactDrawerPanel({
           ),
           marketing: (
             <DrawerSection
-              title="שיווק (UTM)"
+              title="שיווק"
               icon={<MegaphoneGlyph />}
               iconBg="#FDE2F3"
             >
@@ -1535,14 +1565,8 @@ export function ContactDrawerPanel({
               }}
               attachAction={{
                 label: "צרף מסמך קיים",
-                onClick: () => {
-                  if (attachDocuments.length === 0) {
-                    void listDocumentsAction().then((ds) =>
-                      setAttachDocuments(ds),
-                    );
-                  }
-                  setAttachKind("signature");
-                },
+                // The picker loads the team's documents itself, on open.
+                onClick: () => setAttachKind("signature"),
               }}
             >
               {/* Skeleton while children + linked-documents fetch. */}
@@ -1559,7 +1583,7 @@ export function ContactDrawerPanel({
                 />
               ) : (
                 <div className="space-y-2">
-                  {attachDocuments
+                  {linkedDocuments
                     .filter((d) =>
                       d.recipients?.some((r) => r.contactId === contact.id),
                     )
@@ -1614,9 +1638,7 @@ export function ContactDrawerPanel({
                             }
                             onSuccessToast("המסמך נותק מאיש הקשר", true);
                             reload();
-                            void listDocumentsAction().then((ds) =>
-                              setAttachDocuments(ds),
-                            );
+                            reloadLinked();
                           });
                         }}
                       />
@@ -1797,17 +1819,8 @@ export function ContactDrawerPanel({
               }}
               attachAction={{
                 label: "צרף פגישה קיימת",
-                onClick: () => {
-                  // Lazy-fetch the events list on first click — the
-                  // contacts page doesn't have calendar events in
-                  // scope, so we fetch them only when actually needed.
-                  if (attachMeetings.length === 0) {
-                    void listCalendarEventsAction().then((evs) =>
-                      setAttachMeetings(evs),
-                    );
-                  }
-                  setAttachKind("meeting");
-                },
+                // The picker loads the team's events itself, on open.
+                onClick: () => setAttachKind("meeting"),
               }}
             >
               <div className="space-y-2">
@@ -1860,7 +1873,7 @@ export function ContactDrawerPanel({
                     matches this contact. Rendered alongside the legacy
                     contact_meetings rows with rich preview (date /
                     time / participants). */}
-                {attachMeetings
+                {linkedMeetings
                   .filter((m) => m.linkedEntity === contact.fullName)
                   .map((m) => {
                     const start = m.startsAt ? new Date(m.startsAt) : null;
@@ -1918,9 +1931,7 @@ export function ContactDrawerPanel({
                               return;
                             }
                             onSuccessToast("הפגישה נותקה מאיש הקשר", true);
-                            void listCalendarEventsAction().then((evs) =>
-                              setAttachMeetings(evs),
-                            );
+                            reloadLinked();
                           });
                         }}
                       />
@@ -2319,8 +2330,12 @@ export function ContactDrawerPanel({
           tasks={liveTasks}
           opportunities={liveOpportunities}
           pipelines={pipelines}
-          meetings={attachMeetings}
-          documents={attachDocuments}
+          meetings={pickerMeetings ?? []}
+          documents={pickerDocuments ?? []}
+          loading={
+            (attachKind === "meeting" && pickerMeetings === null) ||
+            (attachKind === "signature" && pickerDocuments === null)
+          }
           onClose={() => setAttachKind(null)}
           onCreate={
             attachKind === "process"
@@ -2377,7 +2392,9 @@ export function ContactDrawerPanel({
               } else if (attachKind === "signature") {
                 // Append this contact to the document's recipients
                 // list without losing any existing recipients.
-                const doc = attachDocuments.find((d) => d.id === recordId);
+                const doc = (pickerDocuments ?? []).find(
+                  (d) => d.id === recordId,
+                );
                 const existing = doc?.recipients ?? [];
                 const alreadyIn = existing.some(
                   (r) => r.contactId === contact.id,
@@ -2405,6 +2422,9 @@ export function ContactDrawerPanel({
               }
               setAttachKind(null);
               reload();
+              // Meetings / documents sections read their own lists — an
+              // attach used to leave them stale until the drawer reopened.
+              reloadLinked();
             } catch {
               onErrorToast("הצירוף נכשל");
             }
@@ -2503,7 +2523,7 @@ export function ContactDrawerPanel({
       {/* Document overlay — full DocumentDrawerPanel. */}
       {openChildDocumentId &&
         (() => {
-          const doc = attachDocuments.find((x) => x.id === openChildDocumentId);
+          const doc = linkedDocuments.find((x) => x.id === openChildDocumentId);
           if (!doc) return null;
           return (
             <DocumentDrawerPanel
@@ -2519,12 +2539,9 @@ export function ContactDrawerPanel({
                   onErrorToast(res.error);
                   return null;
                 }
-                // Refresh the lazy-fetched documents list so the
-                // updated values show in the parent contact drawer
-                // when the overlay closes.
-                void listDocumentsAction().then((ds) =>
-                  setAttachDocuments(ds),
-                );
+                // Refresh this contact's documents so the updated values
+                // show in the parent contact drawer when the overlay closes.
+                reloadLinked();
                 return res.data ?? null;
               }}
               onDelete={() => setOpenChildDocumentId(null)}
@@ -2565,6 +2582,7 @@ function AttachExistingPicker({
   onClose,
   onPick,
   onCreate,
+  loading = false,
 }: {
   kind: "task" | "process" | "meeting" | "signature";
   tasks: Task[];
@@ -2578,13 +2596,15 @@ function AttachExistingPicker({
   onPick: (recordId: string) => void | Promise<void>;
   /** Offered when the list is empty, so "nothing to attach" isn't a dead end. */
   onCreate?: () => void;
+  /** The list is still loading — meetings / documents load when the picker
+   *  opens, so say so instead of "nothing to attach". */
+  loading?: boolean;
 }) {
   const [query, setQuery] = React.useState("");
 
   // Map each kind to a flat list of {id, title, subtitle} so the
   // render code is type-agnostic. Lazy-loaded kinds (meetings /
-  // signatures) show an empty list while the fetch is pending — the
-  // parent populates state on resolve.
+  // signatures) show "טוען…" while the fetch is pending (`loading`).
   const rows: { id: string; title: string; subtitle?: string }[] = (() => {
     if (kind === "task") {
       return tasks.map((t) => ({
@@ -2679,14 +2699,16 @@ function AttachExistingPicker({
           {filtered.length === 0 ? (
             <div className="px-5 py-8 text-center">
               <p className="text-[13px] text-[var(--color-fg-subtle)]">
-                {rows.length === 0
-                  ? "אין רשומות זמינות"
-                  : "אין תוצאות לחיפוש"}
+                {loading
+                  ? "טוען…"
+                  : rows.length === 0
+                    ? "אין רשומות זמינות"
+                    : "אין תוצאות לחיפוש"}
               </p>
               {/* Nothing to attach is a dead end otherwise — offer the way
                   out rather than making the user close this, navigate to the
                   projects module, create one, and come back. */}
-              {onCreate && (
+              {onCreate && !loading && (
                 <button
                   type="button"
                   onClick={onCreate}

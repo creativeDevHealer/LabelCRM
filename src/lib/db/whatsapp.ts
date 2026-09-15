@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import type { TaskStatus } from "@/lib/db/task-types";
+import { isMediaType, isMissingMediaColumnError } from "@/lib/whatsapp/media";
 
 /** §22 counts work still to be done — neither completed nor cancelled. */
 const OPEN_TASK_STATUSES: TaskStatus[] = ["פתוח", "בתהליך"];
@@ -57,6 +58,12 @@ export type WhatsAppMessage = {
   body: string | null;
   messageType: string;
   mediaUrl: string | null;
+  /** Spec 8 §13.2 — the message carries an attachment, whether or not a file
+   *  address is known yet (imported history has none until first opened). */
+  hasMedia: boolean;
+  /** Spec 8 §13.2 — decides the player when the type alone is ambiguous. */
+  mediaMimetype: string | null;
+  mediaFilename: string | null;
   /** §14 — who spoke, in a group. Null in a 1:1 thread. */
   senderName: string | null;
   /** 1 sent, 2 delivered, 3 read, 4 played. Null for inbound. */
@@ -234,17 +241,26 @@ export async function listWhatsAppMessages(
   const teamId = await getCurrentTeamId();
   if (!teamId) return [];
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("whatsapp_messages")
-    .select(
+  const query = (cols: string) =>
+    supabase
+      .from("whatsapp_messages")
+      .select(cols)
+      .eq("team_id", teamId)
+      .eq("chat_row_id", chatRowId)
+      // Newest-first in SQL so the limit keeps the *recent* tail, then flipped
+      // below for display — ordering ascending would truncate the wrong end.
+      .order("sent_at", { ascending: false })
+      .limit(limit);
+  let { data, error } = await query(
+    "id, external_id, direction, body, message_type, media_url, media_path, media_mimetype, media_filename, sender_name, ack, sent_at",
+  );
+  // Spec 8 §13.2 columns may not be on the database yet. A thread that fails
+  // to load over them would be a regression, not a delay.
+  if (error && isMissingMediaColumnError(error)) {
+    ({ data, error } = await query(
       "id, external_id, direction, body, message_type, media_url, sender_name, ack, sent_at",
-    )
-    .eq("team_id", teamId)
-    .eq("chat_row_id", chatRowId)
-    // Newest-first in SQL so the limit keeps the *recent* tail, then flipped
-    // below for display — ordering ascending would truncate the wrong end.
-    .order("sent_at", { ascending: false })
-    .limit(limit);
+    ));
+  }
   if (error || !data) return [];
 
   type Row = {
@@ -254,12 +270,15 @@ export async function listWhatsAppMessages(
     body: string | null;
     message_type: string;
     media_url: string | null;
+    media_path?: string | null;
+    media_mimetype?: string | null;
+    media_filename?: string | null;
     sender_name: string | null;
     ack: number | null;
     sent_at: string;
   };
 
-  return (data as Row[])
+  return (data as unknown as Row[])
     .map((r) => ({
       id: r.id,
       externalId: r.external_id,
@@ -267,6 +286,10 @@ export async function listWhatsAppMessages(
       body: r.body,
       messageType: r.message_type,
       mediaUrl: r.media_url,
+      hasMedia:
+        Boolean(r.media_url || r.media_path) || isMediaType(r.message_type),
+      mediaMimetype: r.media_mimetype ?? null,
+      mediaFilename: r.media_filename ?? null,
       senderName: r.sender_name,
       ack: r.ack,
       sentAt: r.sent_at,

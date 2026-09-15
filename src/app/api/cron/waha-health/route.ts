@@ -28,6 +28,7 @@ import {
   isWahaConfigured,
   pingServer,
   restartSession,
+  syncSessionWebhook,
   type WahaSessionStatus,
 } from "@/lib/waha/client";
 import { WAHA_INTEGRATION_ID } from "@/lib/whatsapp/provider";
@@ -102,6 +103,15 @@ async function handle(req: Request) {
     try {
       const { status } = await getSessionStatus(session);
       let action: (typeof results)[number]["action"] = "none";
+
+      // Spec 8 §13.2 — a session keeps the webhook events it was created
+      // with. Move old ones to `message.any`; a no-op once current, and never
+      // touches a session mid-pairing (the update restarts it).
+      if (status === "WORKING") {
+        await syncSessionWebhook(session).catch((err) =>
+          console.warn("[waha-health] webhook sync failed", session, err),
+        );
+      }
 
       if (status !== "NOT_FOUND" && RESTARTABLE.includes(status)) {
         await restartSession(session);

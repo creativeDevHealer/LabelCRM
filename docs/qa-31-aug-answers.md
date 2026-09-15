@@ -217,8 +217,7 @@ ran in the last five minutes is skipped, and two tabs cannot start one at the
 same time. Live messages arrive over the webhook within seconds regardless; the
 import exists to close gaps, not to deliver ordinary traffic.
 
-A manual "סנכרון עכשיו" button remains for the case where someone wants it
-immediately — after a reconnect, for instance.
+Update (Dev Corrections 8, §13.3): the manual "סנכרון עכשיו" button was removed — sync is automatic only, and it re-runs (still throttled) when you return to the tab.
 
 **Please set expectations with the end customer on one point:** WhatsApp itself
 limits what a newly linked device receives. "All history, forever, in the CRM"

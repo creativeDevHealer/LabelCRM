@@ -118,8 +118,9 @@ export async function getCurrentTeamIdFromCookie(): Promise<string | null> {
 
 /** Get the team the signed-in user is currently scoped to. Falls back to
  *  the user's owned team when no cookie is set (or when the cookie points
- *  to a team the user no longer has access to). */
-export async function getCurrentTeam(): Promise<Team | null> {
+ *  to a team the user no longer has access to). Memoized per request (Spec 8
+ *  §21) — the layout, the permissions resolver and getCurrentTeamId all ask. */
+export const getCurrentTeam = cache(async (): Promise<Team | null> => {
   const supabase = await createClient();
   const { data: claims } = await supabase.auth.getClaims();
   const userId = claims?.claims?.sub;
@@ -148,7 +149,7 @@ export async function getCurrentTeam(): Promise<Team | null> {
     .limit(1)
     .maybeSingle<TeamRow>();
   return owned ? mapTeam(owned) : null;
-}
+});
 
 /** Phase 2 — the team id every business-data query scopes to. Memoized
  *  per request (React cache) so the DAL modules can call it freely

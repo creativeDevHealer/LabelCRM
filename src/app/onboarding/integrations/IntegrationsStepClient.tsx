@@ -62,7 +62,7 @@ const INTEGRATIONS: {
     // §35 — no href: the QR panel is the connect flow.
     id: "whatsapp",
     brandId: "whatsapp-waha",
-    title: "WhatsApp",
+    title: "וואטסאפ",
     body: "ניהול שיחות עם לקוחות ישירות מתוך המערכת.",
   },
 ];
@@ -113,7 +113,8 @@ export function IntegrationsStepClient({
   const failedStep = params?.get("error") ? params?.get("step") : null;
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-white p-3 sm:p-6">
+    // Spec 8 §22 — block padding floored by the iOS safe-area insets.
+    <div className="flex h-dvh flex-col overflow-hidden bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
       <main className="relative z-10 mx-auto flex w-full max-w-[680px] flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8">
         <header className="flex shrink-0 justify-start">
           <img src="/assets/logo.svg" alt="Label" width={100} height={35} />

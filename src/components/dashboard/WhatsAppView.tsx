@@ -20,8 +20,9 @@
  * ---------------------------------------------------------------------------
  * QA 31/08 added most of what is on this screen. In section order:
  *
- *   §13  history syncs automatically on open, with a visible indicator. The
- *        manual button stays as an explicit "sync now" (see the note there).
+ *   §13  history syncs automatically on open, with a visible indicator.
+ *        (Spec 8 §13.3 later removed the manual "sync now" button: sync is
+ *        automatic only, and re-runs when the user comes back to the tab.)
  *   §14  group chats are shown, with an All | Private | Groups filter.
  *   §15  voice notes, recorded in the composer.
  *   §16  emoji picker.
@@ -48,9 +49,16 @@
  *       look unread.
  *
  * LAYOUT. This was a fixed 300px list beside a thread, which on a phone left
- * the thread about 60px wide. It is now one pane at a time under `lg`: the list
- * until a conversation is picked, then the thread with a back button. On `lg`
- * and up both are visible, unchanged.
+ * the thread about 60px wide. It is now one pane at a time on a phone: the
+ * list until a conversation is picked, then the thread with a back button.
+ *
+ * Spec 8 §13.1 then made the inbox use the screen: it fills the dashboard
+ * shell's height instead of a hard-coded calc, the 1200px column became
+ * 1600px, the page title folded into the list header, and both panes share
+ * one bordered frame split by a divider (WhatsApp Web's shape) rather than two
+ * cards with a gap. Two panes from `md`, the list widening with the screen
+ * (320 → 340 → 380 → 420px). On a phone it is edge to edge, and the composer
+ * clears the home indicator (`env(safe-area-inset-bottom)`).
  */
 
 import * as React from "react";
@@ -60,7 +68,6 @@ import {
   loadThreadAction,
   sendWhatsAppReplyAction,
   sendWhatsAppMediaAction,
-  importWhatsAppHistoryAction,
   autoSyncWhatsAppAction,
   setChatFavoriteAction,
   createContactFromChatAction,
@@ -70,6 +77,7 @@ import {
 // client bundle.
 import type { WhatsAppChat, WhatsAppMessage } from "@/lib/db/whatsapp";
 import type { ContactStatusDef } from "@/lib/db/contact-statuses";
+import { describeMessageType, mediaKindOf } from "@/lib/whatsapp/media";
 import {
   buildStatusColorMap,
   resolveStatusColors,
@@ -79,13 +87,54 @@ import {
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { wahaStatusAction } from "@/app/dashboard/integrations/waha-actions";
 import { EmojiPicker } from "@/components/dashboard/EmojiPicker";
-import { WhatsAppContactDrawer } from "@/components/dashboard/WhatsAppContactDrawer";
+import type { ContactFocus } from "@/components/dashboard/WhatsAppContactDrawer";
+import { getContactAction } from "@/app/dashboard/contacts/actions";
+import type { Contact } from "@/lib/db/contact-types";
+import {
+  SYNC_JOIN_RECHECK_MS,
+  SYNC_REVEAL_MS,
+  chatListBody,
+  interpretAutoSync,
+  shouldSyncOnReturn,
+} from "@/lib/whatsapp/inbox-sync";
+import {
+  chatHref,
+  chatIdFromSearch,
+  isOwnChatEntry,
+  ownChatEntryState,
+  planChatClose,
+  planChatOpen,
+  planDeepLink,
+} from "@/lib/whatsapp/chat-url";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Toast, useToast } from "@/components/ui/Toast";
 
+/**
+ * Spec 8 §14 — the contact drawer is the contacts page's own `ContactDrawer`,
+ * which brings the whole contacts module with it. Loaded on first use (and
+ * warmed when a header button is hovered) so it never weighs on the inbox's
+ * first paint.
+ */
+const loadContactDrawer = () =>
+  import("@/components/dashboard/WhatsAppContactDrawer");
+const WhatsAppContactDrawer = React.lazy(() =>
+  loadContactDrawer().then((m) => ({ default: m.WhatsAppContactDrawer })),
+);
+
 const LIST_POLL_MS = 5000;
 const THREAD_POLL_MS = 10000;
+
+/**
+ * Spec 8 — below Tailwind's `md` (768px) the inbox is one pane at a time
+ * (§25), so opening a conversation replaces the list on screen and earns a
+ * history entry of its own (lib/whatsapp/chat-url).
+ */
+const SINGLE_PANE_QUERY = "(max-width: 767.98px)";
+
+function isSinglePane(): boolean {
+  return window.matchMedia(SINGLE_PANE_QUERY).matches;
+}
 
 /** §17 — mirrors `MAX_OUTBOUND_BYTES` on the server. Checked here only so the
  *  user gets an instant answer instead of uploading 40MB to be refused. */
@@ -181,11 +230,16 @@ export function WhatsAppView({
   const [draft, setDraft] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [importing, setImporting] = React.useState(false);
+  /** Spec 8 §13.3 — only ever "this server cannot import history" now; the
+   *  manual sync's result line went with its button. */
   const [notice, setNotice] = React.useState<string | null>(null);
 
-  /** §13 — true while the automatic sync is running, for the indicator. */
+  /** §13 — true while a history sync is genuinely running (this tab's or
+   *  another's), for the sync state. */
   const [syncing, setSyncing] = React.useState(false);
+  /** Spec 8 §13.1 — the first sync attempt of this visit has answered. Until
+   *  it has, an empty list is "not known yet", not "no conversations". */
+  const [syncChecked, setSyncChecked] = React.useState(false);
   /** §14/§18 — list filters. */
   const [filter, setFilter] = React.useState<ChatFilter>("all");
   const [favoritesOnly, setFavoritesOnly] = React.useState(false);
@@ -199,9 +253,12 @@ export function WhatsAppView({
   const [emojiOpen, setEmojiOpen] = React.useState(false);
   /** §20/§22 — the CRM drawer, and which section it should land on. */
   const [drawer, setDrawer] = React.useState<{
-    contactId: string;
-    focus: "details" | "tasks";
+    contact: Contact;
+    focus: ContactFocus;
   } | null>(null);
+  /** Spec 8 §14 — the header button whose contact is being fetched. */
+  const [openingContact, setOpeningContact] =
+    React.useState<ContactFocus | null>(null);
   /** §24 */
   const [addingContact, setAddingContact] = React.useState(false);
 
@@ -209,6 +266,17 @@ export function WhatsAppView({
   const inputRef = React.useRef<HTMLInputElement | null>(null);
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  /** Spec 8 §13.1/§13.3 — sync bookkeeping that must not re-render. */
+  const mountedRef = React.useRef(false);
+  const syncInFlightRef = React.useRef(false);
+  const lastSyncAtRef = React.useRef(0);
+  const lastReturnAtRef = React.useRef(0);
+
+  /** Spec 8 — the `?chat=` deep link is read once; and the id it opened,
+   *  until its first thread answer says whether that conversation exists. */
+  const deepLinkCheckedRef = React.useRef(false);
+  const deepLinkIdRef = React.useRef<string | null>(null);
 
   const { toast, showToast, dismissToast } = useToast();
 
@@ -268,6 +336,13 @@ export function WhatsAppView({
 
   /* ---------------------------- data loading ---------------------------- */
 
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const refreshChats = React.useCallback(async () => {
     try {
       setChats(await listChatsAction());
@@ -276,15 +351,46 @@ export function WhatsAppView({
     }
   }, []);
 
-  const refreshThread = React.useCallback(async (id: string) => {
-    try {
-      const res = await loadThreadAction(id);
-      setActiveChat(res.chat);
-      setThread(res.messages);
-    } catch {
-      /* transient */
+  /**
+   * Spec 8 — close the thread (the phone's back arrow, or a deep link that led
+   * nowhere). An entry openChat pushed is popped with `history.back()` — the
+   * popstate handler below then does the closing — so the stack stays what
+   * the browser thinks it is and the next back leaves the page as expected.
+   * Any other entry (a deep link, the two-pane layout) is rewritten in place.
+   */
+  const closeChat = React.useCallback(() => {
+    if (planChatClose(isOwnChatEntry(window.history.state)) === "back") {
+      window.history.back();
+      return;
     }
+    window.history.replaceState(null, "", chatHref(window.location, null));
+    setActiveId(null);
   }, []);
+
+  const refreshThread = React.useCallback(
+    async (id: string) => {
+      try {
+        const res = await loadThreadAction(id);
+        // Spec 8 — a deep link to a conversation that is gone (or not this
+        // team's) would otherwise spin forever, and with no back arrow on a
+        // phone: the header that carries it needs the conversation. Only the
+        // first answer for a deep-linked id decides; polls never close.
+        if (deepLinkIdRef.current === id) {
+          deepLinkIdRef.current = null;
+          if (!res.chat) {
+            showToast({ message: "השיחה לא נמצאה", variant: "error" });
+            closeChat();
+            return;
+          }
+        }
+        setActiveChat(res.chat);
+        setThread(res.messages);
+      } catch {
+        /* transient */
+      }
+    },
+    [closeChat, showToast],
+  );
 
   React.useEffect(() => {
     void (async () => {
@@ -309,38 +415,91 @@ export function WhatsAppView({
    * §13 — "whenever a user opens the WhatsApp section, the system should
    * automatically synchronize/import the latest conversation history."
    *
-   * Fired once per mount, only once a live session is confirmed. The server
-   * decides whether it actually runs (throttled + locked — see
-   * lib/waha/auto-sync); this side only reflects the answer, which is why the
-   * spinner appears for a real import and not for a skipped one.
+   * The server decides whether a run happens (throttled + locked — see
+   * lib/waha/auto-sync). Spec 8 §13.1 asks that a run be unmistakable, which
+   * means reflecting the server's answer honestly (lib/whatsapp/inbox-sync):
    *
-   * The list is refreshed afterwards regardless: another tab may have been the
-   * one that ran the sync, and its rows are just as new to us.
+   *   - The action answers only once its import is over. A throttled answer
+   *     comes back in a moment, so the sync state is revealed only when no
+   *     answer has arrived after SYNC_REVEAL_MS — a real import, never a
+   *     flash on every navigation.
+   *   - `syncing: true` means another tab or teammate holds the lock. That is
+   *     still a sync in progress, so it is shown and followed until it ends;
+   *     it used to be dropped on the floor.
+   *
+   * The list is refreshed on every answer: whichever tab ran the import, its
+   * rows are just as new to this one.
+   *
+   * §13.3 — there is no manual "sync now" any more. What it was for (sync
+   * again after a reconnect) happens on its own: the same throttled call
+   * re-runs when the user comes back to the tab — see the next effect.
    */
-  React.useEffect(() => {
-    if (!connected) return;
-    let cancelled = false;
-    void (async () => {
-      setSyncing(true);
-      try {
-        const res = await autoSyncWhatsAppAction();
-        if (cancelled) return;
-        if (res.unsupported) {
-          setNotice("שרת ה-WhatsApp אינו תומך בייבוא היסטוריה.");
+  const runAutoSync = React.useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    lastSyncAtRef.current = Date.now();
+    const reveal = window.setTimeout(() => {
+      if (mountedRef.current) setSyncing(true);
+    }, SYNC_REVEAL_MS);
+    try {
+      for (;;) {
+        const step = interpretAutoSync(await autoSyncWhatsAppAction());
+        window.clearTimeout(reveal);
+        if (!mountedRef.current) return;
+        setSyncing(step.syncing);
+        if (step.unsupported) {
+          setNotice("שרת הוואטסאפ אינו תומך בייבוא היסטוריה.");
         }
         await refreshChats();
-      } finally {
-        if (!cancelled) setSyncing(false);
+        if (!step.recheck) break;
+        await new Promise((r) => window.setTimeout(r, SYNC_JOIN_RECHECK_MS));
+        if (!mountedRef.current) return;
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [connected, refreshChats]);
+    } catch (err) {
+      console.error("[whatsapp] auto-sync failed", err);
+      if (mountedRef.current) setSyncing(false);
+    } finally {
+      window.clearTimeout(reveal);
+      syncInFlightRef.current = false;
+      if (mountedRef.current) setSyncChecked(true);
+    }
+  }, [refreshChats]);
 
   React.useEffect(() => {
     if (!connected) return;
-    const t = setInterval(() => void refreshChats(), LIST_POLL_MS);
+    void runAutoSync();
+  }, [connected, runAutoSync]);
+
+  // §13.3 — coming back to the tab is when "sync it again" used to be a
+  // button press. The list refreshes at once (a background tab's poll is
+  // paused below and throttled by the browser anyway), and the sync re-runs
+  // unless one was attempted within SYNC_RETURN_MIN_GAP_MS.
+  React.useEffect(() => {
+    if (!connected) return;
+    const onReturn = () => {
+      if (document.visibilityState !== "visible") return;
+      // `focus` and `visibilitychange` usually arrive together.
+      const now = Date.now();
+      if (now - lastReturnAtRef.current < 1000) return;
+      lastReturnAtRef.current = now;
+      void refreshChats();
+      if (shouldSyncOnReturn(lastSyncAtRef.current, now)) void runAutoSync();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+    };
+  }, [connected, refreshChats, runAutoSync]);
+
+  React.useEffect(() => {
+    if (!connected) return;
+    const t = setInterval(() => {
+      // Nobody is reading a hidden tab's inbox; returning refreshes it.
+      if (document.visibilityState === "hidden") return;
+      void refreshChats();
+    }, LIST_POLL_MS);
     return () => clearInterval(t);
   }, [connected, refreshChats]);
 
@@ -364,28 +523,78 @@ export function WhatsAppView({
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [thread.length, activeId]);
 
+  // Spec 8 — back / forward across the entries openChat pushes. The URL is
+  // the source of truth: `?chat=` present → that thread, absent → the list.
+  // Next restores its own router state from the same event, from cache (no
+  // server request, the page does not re-render from the server).
+  React.useEffect(() => {
+    const path = window.location.pathname;
+    const onPopState = () => {
+      // Back out of the page altogether: the next route is about to mount —
+      // never read its query string as one of our conversations.
+      if (window.location.pathname !== path) return;
+      setActiveId(chatIdFromSearch(window.location.search));
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  // Spec 8 — a deep link (`/dashboard/whatsapp?chat=<id>`), or coming back
+  // (back/forward, reload) to an entry openChat pushed. Handled once the
+  // session is known to be live: before that there is no inbox to show it
+  // in, and on a hard load Next installs its history patch from a router
+  // effect that runs AFTER this component's mount effects — writing history
+  // earlier would create entries the router cannot restore.
+  React.useEffect(() => {
+    if (!connected || deepLinkCheckedRef.current) return;
+    deepLinkCheckedRef.current = true;
+    const id = chatIdFromSearch(window.location.search);
+    if (!id) return;
+    const plan = planDeepLink({
+      singlePane: isSinglePane(),
+      ownEntry: isOwnChatEntry(window.history.state),
+    });
+    if (plan === "restack") {
+      // This entry becomes the list and a pushed one the thread, so the
+      // back gesture lands on the list instead of leaving WhatsApp.
+      const threadHref = chatHref(window.location, id);
+      window.history.replaceState(null, "", chatHref(window.location, null));
+      window.history.pushState(ownChatEntryState(), "", threadHref);
+    }
+    deepLinkIdRef.current = id;
+    setActiveId(id);
+  }, [connected]);
+
   /* ------------------------------- actions ------------------------------ */
 
-  async function importHistory() {
-    if (importing) return;
-    setImporting(true);
-    setError(null);
-    setNotice(null);
-    const res = await importWhatsAppHistoryAction();
-    setImporting(false);
-    if (res.error) {
-      setError(res.error);
-      return;
+  /**
+   * Spec 8 — open a conversation, recording it in the URL (`?chat=<id>`).
+   * On a phone, opening from the list pushes an entry so the back gesture
+   * returns to the list; switching threads, and everything on the two-pane
+   * layout, replaces the current entry — no pile of stray history. Either
+   * way it is the native History API, which Next's router integrates with
+   * (docs: linking-and-navigating → "Native History API"): the page does not
+   * re-render from the server, and polling / the drawer carry on untouched.
+   */
+  function openChat(id: string) {
+    if (id === activeId) return;
+    const href = chatHref(window.location, id);
+    const plan = planChatOpen({
+      singlePane: isSinglePane(),
+      chatOpen: activeId !== null,
+    });
+    if (plan === "push") {
+      window.history.pushState(ownChatEntryState(), "", href);
+    } else {
+      // Keep the marker when rewriting our own entry, so back still pops it.
+      window.history.replaceState(
+        isOwnChatEntry(window.history.state) ? ownChatEntryState() : null,
+        "",
+        href,
+      );
     }
-    // Report the honest outcome. "0 new" is a real answer — everything was
-    // already imported — and is more useful than a silent success.
-    setNotice(
-      res.messages
-        ? `יובאו ${res.messages} הודעות מ-${res.chats} שיחות`
-        : "אין הודעות חדשות לייבוא",
-    );
-    await refreshChats();
-    if (activeId) await refreshThread(activeId);
+    deepLinkIdRef.current = null;
+    setActiveId(id);
   }
 
   async function send() {
@@ -471,6 +680,37 @@ export function WhatsAppView({
     }
   }
 
+  /**
+   * §20/§22 + Spec 8 §14 — open the contact drawer.
+   *
+   * The contact is fetched, and the drawer's code loaded, BEFORE the drawer
+   * mounts, with the header button spinning meanwhile — so the drawer slides
+   * in once, fully populated, instead of sliding in empty and then redrawing.
+   */
+  const openContactCard = React.useCallback(
+    async (contactId: string, focus: ContactFocus) => {
+      setOpeningContact(focus);
+      setEmojiOpen(false);
+      try {
+        const [contact] = await Promise.all([
+          getContactAction(contactId),
+          loadContactDrawer(),
+        ]);
+        if (!contact) {
+          showToast({ message: "איש הקשר לא נמצא", variant: "error" });
+          return;
+        }
+        setDrawer({ contact, focus });
+      } catch (err) {
+        console.error("[whatsapp] open contact failed", err);
+        showToast({ message: "פתיחת כרטיס איש הקשר נכשלה", variant: "error" });
+      } finally {
+        setOpeningContact(null);
+      }
+    },
+    [showToast],
+  );
+
   /** §24 — create the contact straight from the conversation. */
   async function addToContacts() {
     if (!activeChat || addingContact) return;
@@ -492,7 +732,7 @@ export function WhatsAppView({
     await refreshThread(activeChat.id);
     // Straight into the drawer: §24's point is that the user finishes filling
     // the contact in without leaving WhatsApp.
-    setDrawer({ contactId: res.contactId, focus: "details" });
+    await openContactCard(res.contactId, "details");
   }
 
   /* -------------------------------- views ------------------------------- */
@@ -507,7 +747,7 @@ export function WhatsAppView({
         <div className="flex items-center justify-center gap-3 rounded-3xl border border-[var(--color-border-soft)] bg-white p-10">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--color-border)] border-t-[var(--color-primary)]" />
           <span className="text-[14px] text-[var(--color-fg-muted)]">
-            בודק את חיבור ה-WhatsApp…
+            בודק את חיבור הוואטסאפ…
           </span>
         </div>
       </div>
@@ -517,8 +757,8 @@ export function WhatsAppView({
   if (!connected) {
     return (
       <div dir="rtl" className="mx-auto max-w-[560px] px-6 py-10">
-        <div className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-6">
-          <WahaConnectPanel heading="חיבור WhatsApp" />
+        <div data-tour="whatsapp-connect" className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-6">
+          <WahaConnectPanel heading="חיבור וואטסאפ" />
           <p className="mt-4 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
             לאחר החיבור, כל השיחות הנכנסות יופיעו כאן — וכל חברי הצוות יראו את
             אותה תיבה.
@@ -552,108 +792,64 @@ export function WhatsAppView({
     );
   });
 
+  const hasChats = (chats?.length ?? 0) > 0;
+  const listBody = chatListBody({
+    total: chats === null ? null : chats.length,
+    visible: visibleChats.length,
+    syncing,
+    syncChecked,
+  });
+
   return (
-    <div dir="rtl" className="min-h-full bg-[var(--color-bg-soft)]/40">
-      <div className="mx-auto max-w-[1200px] px-4 py-6 sm:px-10 sm:py-8">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-6">
-          <h1 className="text-right text-[22px] font-bold text-[var(--color-fg)] sm:text-[26px]">
-            WhatsApp
-          </h1>
+    <div
+      dir="rtl"
+      className="flex h-full min-h-0 flex-col bg-[var(--color-bg-soft)]/40"
+    >
+      {/* Spec 8 §13.1 — use the screen. The inbox fills the dashboard shell
+          (no calc against a guessed header height), the 1200px column became
+          1600px, padding appears only where there is room for it, and both
+          panes share one bordered frame split by a divider — WhatsApp Web's
+          shape — instead of two cards with a gap. Edge to edge on a phone. */}
+      <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col md:p-3 lg:p-4">
+        <div className="relative flex min-h-0 flex-1 overflow-hidden bg-white md:rounded-2xl md:border md:border-[var(--color-border-soft)] md:shadow-[0_1px_3px_rgba(15,17,21,0.05)]">
+          {/* §13.1 — a sync over an inbox that already has conversations must
+              not take them away: a thin bar across both panes, plus the label
+              in the list header. */}
+          {syncing && hasChats && <SyncProgressBar />}
 
-          {/* §13 — the visual indication the client asked for. Only while a
-              sync is genuinely running; a throttled call shows nothing, because
-              "syncing…" that flashes on every navigation is noise. */}
-          {syncing && (
-            <span
-              role="status"
-              className="inline-flex items-center gap-2 rounded-full bg-[var(--color-primary-bg)] px-3.5 py-1.5 text-[12.5px] font-medium text-[var(--color-primary-strong)]"
-            >
-              <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[var(--color-primary)]/30 border-t-[var(--color-primary)]" />
-              מסנכרן היסטוריית שיחות…
-            </span>
-          )}
-        </div>
-
-        <div className="flex h-[calc(100dvh-190px)] min-h-[420px] gap-4">
           {/* Conversation list — RTL start (visual right). Full width on a
               phone until a conversation is opened (§25). */}
           <aside
             className={[
-              "flex-col overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white",
-              "w-full shrink-0 lg:flex lg:w-[320px]",
-              activeId ? "hidden lg:flex" : "flex",
+              "min-h-0 w-full flex-col bg-white md:w-[320px] md:shrink-0 md:border-e md:border-[var(--color-border-soft)] lg:w-[340px] xl:w-[380px] 2xl:w-[420px]",
+              activeId ? "hidden md:flex" : "flex",
             ].join(" ")}
           >
-            <header className="flex flex-col gap-2.5 border-b border-[var(--color-border-soft)] px-3 py-3">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-right text-[14px] font-bold text-[var(--color-fg)]">
-                  שיחות
-                </h2>
-                {/* §13 keeps a manual trigger. The sync is automatic now, so
-                    this is no longer how history arrives — it is the escape
-                    hatch for "sync it again, right now", which matters after a
-                    reconnect or when the phone finished syncing late. */}
-                <button
-                  type="button"
-                  onClick={() => void importHistory()}
-                  disabled={importing || syncing}
-                  title="סנכרון מיידי של היסטוריית השיחות"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border-soft)] px-3 py-1 text-[12px] font-medium text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-60"
-                >
-                  {importing ? "מסנכרן…" : "סנכרון עכשיו"}
-                </button>
+            <header className="flex flex-col gap-2.5 border-b border-[var(--color-border-soft)] px-3 pb-3 pt-3.5 sm:px-4">
+              {/* §13.1 — the page title, folded into the list header: its own
+                  row above the panes cost every screen ~70px of inbox. */}
+              <div className="flex min-h-8 items-center justify-between gap-2">
+                <h1 className="text-right text-[20px] font-bold text-[var(--color-fg)] sm:text-[22px]">
+                  וואטסאפ
+                </h1>
+                {syncing && hasChats && (
+                  <span
+                    role="status"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--color-primary-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--color-primary-strong)]"
+                  >
+                    <span className="h-3 w-3 animate-spin rounded-full border-2 border-[var(--color-primary)]/30 border-t-[var(--color-primary)]" />
+                    מסנכרן שיחות…
+                  </span>
+                )}
               </div>
 
-              {/* Dev Corrections §2 — the filter control the client asked for
-                  sits beside the search box, where the eye already is when
-                  narrowing a list. Favourites keeps its own switch: it is one
-                  bit, and hiding a one-bit toggle inside a panel makes it
-                  slower to reach than it is today. */}
-              <div className="flex items-center gap-1.5">
-                <input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="חיפוש בשיחות…"
-                  aria-label="חיפוש בשיחות"
-                  className="h-9 min-w-0 flex-1 rounded-xl border border-[var(--color-border-soft)] px-3 text-[13px] outline-none transition-colors focus:border-[var(--color-primary)]"
-                />
-                <button
-                  type="button"
-                  onClick={() => setFiltersOpen((v) => !v)}
-                  aria-expanded={filtersOpen}
-                  aria-label="סינון שיחות"
-                  title="סינון לפי אנשי קשר וסטטוס"
-                  className={`relative grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors ${
-                    filtersOpen || activeExtraFilters > 0
-                      ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
-                      : "bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)] hover:text-[var(--color-fg-muted)]"
-                  }`}
-                >
-                  <FunnelGlyph />
-                  {/* The count is what makes a collapsed panel honest: a list
-                      quietly hiding half its rows behind a closed panel is the
-                      classic way a filter control loses trust. */}
-                  {activeExtraFilters > 0 && (
-                    <span className="absolute -top-1 end-[-2px] grid h-4 min-w-[16px] place-items-center rounded-full bg-[var(--color-primary)] px-1 text-[10px] font-bold text-white">
-                      {activeExtraFilters}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFavoritesOnly((v) => !v)}
-                  aria-pressed={favoritesOnly}
-                  aria-label="הצגת מועדפים בלבד"
-                  title="מועדפים בלבד"
-                  className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors ${
-                    favoritesOnly
-                      ? "bg-[#FEF3C7] text-[#D97706]"
-                      : "bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)] hover:text-[var(--color-fg-muted)]"
-                  }`}
-                >
-                  <StarGlyph filled={favoritesOnly} />
-                </button>
-              </div>
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="חיפוש בשיחות…"
+                aria-label="חיפוש בשיחות"
+                className="h-9 w-full min-w-0 rounded-xl border border-[var(--color-border-soft)] px-3 text-[13px] outline-none transition-colors focus:border-[var(--color-primary)]"
+              />
 
               {/* §14 — unchanged, and still the primary axis. */}
               <div className="flex rounded-xl bg-[var(--color-bg-soft)] p-0.5">
@@ -674,6 +870,53 @@ export function WhatsAppView({
                 ))}
               </div>
 
+              {/* Dev Corrections §2 — the CRM filters. Spec 8 §13.1 gave the
+                  toggle a visible label, "סינונים מתקדמים" — the words the
+                  table screens use — where it was an unlabelled funnel; still
+                  collapsed by default. Favourites keeps its own switch beside
+                  it: it is one bit, and a one-bit toggle hidden inside a panel
+                  is slower to reach than it is today. */}
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((v) => !v)}
+                  aria-expanded={filtersOpen}
+                  aria-controls="wa-extra-filters"
+                  title="סינון לפי אנשי קשר וסטטוס"
+                  className={`inline-flex h-8 min-w-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition-colors ${
+                    filtersOpen || activeExtraFilters > 0
+                      ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                      : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
+                  }`}
+                >
+                  <FunnelGlyph size={14} />
+                  <span className="truncate">סינונים מתקדמים</span>
+                  {/* The count is what makes a collapsed panel honest: a list
+                      quietly hiding half its rows behind a closed panel is the
+                      classic way a filter control loses trust. */}
+                  {activeExtraFilters > 0 && (
+                    <span className="grid h-4 min-w-[16px] shrink-0 place-items-center rounded-full bg-[var(--color-primary)] px-1 text-[10px] font-bold text-white">
+                      {activeExtraFilters}
+                    </span>
+                  )}
+                  <ChevronGlyph open={filtersOpen} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFavoritesOnly((v) => !v)}
+                  aria-pressed={favoritesOnly}
+                  title="הצגת מועדפים בלבד"
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition-colors ${
+                    favoritesOnly
+                      ? "bg-[#FEF3C7] text-[#B45309]"
+                      : "bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
+                  }`}
+                >
+                  <StarGlyph filled={favoritesOnly} />
+                  מועדפים
+                </button>
+              </div>
+
               {/* Expands in place rather than floating: the list column is
                   narrow, its ancestor clips overflow, and a panel that pushes
                   the rows down cannot be half off-screen on a phone. */}
@@ -692,15 +935,13 @@ export function WhatsAppView({
             </header>
 
             <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto">
-              {chats === null ? (
-                <div className="space-y-3 p-4">
-                  {[0, 1, 2, 3].map((i) => (
-                    <Skeleton key={i} className="h-14 w-full rounded-xl" />
-                  ))}
-                </div>
-              ) : visibleChats.length === 0 ? (
+              {listBody === "loading" ? (
+                <ChatListSkeleton rows={6} />
+              ) : listBody === "first-sync" ? (
+                <FirstSyncState />
+              ) : listBody === "empty" || listBody === "no-match" ? (
                 <p className="p-4 text-center text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-                  {chats.length === 0
+                  {listBody === "empty"
                     ? "אין עדיין שיחות. הודעות נכנסות יופיעו כאן."
                     : "אין שיחות שתואמות לסינון."}
                 </p>
@@ -728,7 +969,7 @@ export function WhatsAppView({
                         )}
                         <button
                           type="button"
-                          onClick={() => setActiveId(c.id)}
+                          onClick={() => openChat(c.id)}
                           className={`flex w-full items-center gap-2.5 py-2.5 pe-9 ps-3.5 text-right transition-colors ${
                             isActive ? "" : "hover:bg-[var(--color-bg-soft)]"
                           }`}
@@ -816,16 +1057,12 @@ export function WhatsAppView({
           {/* Thread — RTL end (visual left) */}
           <section
             className={[
-              "min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white",
-              activeId ? "flex" : "hidden lg:flex",
+              "min-w-0 flex-1 flex-col bg-white",
+              activeId ? "flex" : "hidden md:flex",
             ].join(" ")}
           >
             {!activeId ? (
-              <div className="grid flex-1 place-items-center p-6 text-center">
-                <p className="text-[13.5px] text-[var(--color-fg-muted)]">
-                  בחרו שיחה מהרשימה כדי לקרוא ולהשיב.
-                </p>
-              </div>
+              <ThreadPlaceholder waitingForSync={syncing && !hasChats} />
             ) : !activeChat ? (
               // A conversation is selected but its thread has not arrived yet.
               // Falling through to the "pick a conversation" copy here made
@@ -839,11 +1076,14 @@ export function WhatsAppView({
                 <ConversationHeader
                   chat={activeChat}
                   addingContact={addingContact}
-                  onBack={() => setActiveId(null)}
-                  onOpenContact={(focus) =>
-                    activeChat.contact &&
-                    setDrawer({ contactId: activeChat.contact.id, focus })
-                  }
+                  openingContact={openingContact}
+                  onBack={closeChat}
+                  onOpenContact={(focus) => {
+                    if (activeChat.contact) {
+                      void openContactCard(activeChat.contact.id, focus);
+                    }
+                  }}
+                  onPreloadContact={() => void loadContactDrawer()}
                   onAddContact={() => void addToContacts()}
                 />
 
@@ -895,23 +1135,32 @@ export function WhatsAppView({
 
       {/* §20/§22/§23 — the CRM drawer, over the inbox rather than instead of
           it: "the user should be able to view and edit the contact without
-          leaving the WhatsApp screen". */}
+          leaving the WhatsApp screen". Spec 8 §14: it IS the contacts page's
+          drawer (z-[80], full width on a phone), loaded on first use. */}
       {drawer && (
-        <WhatsAppContactDrawer
-          contactId={drawer.contactId}
-          focus={drawer.focus}
-          onClose={() => setDrawer(null)}
-          onChanged={() => {
-            void refreshChats();
-            if (activeId) void refreshThread(activeId);
-          }}
-          onSuccessToast={(message) => showToast(message)}
-          onErrorToast={(message) => showToast({ message, variant: "error" })}
-        />
+        <React.Suspense fallback={null}>
+          <WhatsAppContactDrawer
+            key={drawer.contact.id}
+            contact={drawer.contact}
+            focus={drawer.focus}
+            onClose={() => setDrawer(null)}
+            onChanged={() => {
+              void refreshChats();
+              if (activeId) void refreshThread(activeId);
+            }}
+            onDeleted={() => {
+              setDrawer(null);
+              void refreshChats();
+              if (activeId) void refreshThread(activeId);
+            }}
+            onToast={showToast}
+          />
+        </React.Suspense>
       )}
 
       {toast && (
-        <div className="pointer-events-none fixed bottom-6 left-1/2 z-[200] -translate-x-1/2">
+        // Spec 8 §22 — 24px is a floor; clears the home indicator on iPhone.
+        <div className="pointer-events-none fixed bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] left-1/2 z-[200] -translate-x-1/2">
           <Toast
             message={toast.message}
             variant={toast.variant}
@@ -921,6 +1170,159 @@ export function WhatsAppView({
         </div>
       )}
     </div>
+  );
+}
+
+/* =========================================================================
+ * Sync and loading states — Spec 8 §13.1
+ * ======================================================================= */
+
+/**
+ * The first sync of an empty inbox.
+ *
+ * It used to be a 12px pill beside the page title while the list itself said
+ * "אין עדיין שיחות" — which, at the one moment a new user is most likely to be
+ * watching, told them the opposite of what was happening. Now the list says
+ * it: a large spinner, what is going on and roughly how long, over the shape
+ * of the rows that are about to arrive.
+ */
+function FirstSyncState() {
+  return (
+    <div role="status" aria-live="polite" className="pb-4 pt-8 sm:pt-10">
+      <div className="flex flex-col items-center px-6 text-center">
+        <span className="grid h-14 w-14 place-items-center rounded-2xl bg-[var(--color-primary-bg)]">
+          <span className="h-8 w-8 animate-spin rounded-full border-[3px] border-[var(--color-primary)]/25 border-t-[var(--color-primary)]" />
+        </span>
+        <p className="mt-4 text-[15.5px] font-bold text-[var(--color-fg)]">
+          מסנכרנים את השיחות שלך…
+        </p>
+        <p className="mt-1.5 max-w-[290px] text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
+          מייבאים את היסטוריית השיחות מהטלפון המחובר. זה עשוי לקחת עד דקה,
+          והשיחות יופיעו כאן מעצמן.
+        </p>
+      </div>
+      <div aria-hidden="true" className="mt-6 opacity-60">
+        <ChatListSkeleton rows={4} />
+      </div>
+    </div>
+  );
+}
+
+/** Placeholder rows in the shape of a conversation row — avatar, name and
+ *  time, preview — so nothing jumps when the real rows replace them. */
+function ChatListSkeleton({ rows }: { rows: number }) {
+  return (
+    <ul aria-hidden="true">
+      {Array.from({ length: rows }, (_, i) => (
+        <li
+          key={i}
+          className="flex items-center gap-2.5 border-b border-[var(--color-border-soft)] py-3 pe-9 ps-3.5 last:border-b-0"
+        >
+          <Skeleton variant="circle" width={36} height={36} className="shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-3">
+              <Skeleton width={`${58 - (i % 3) * 12}%`} height={12} />
+              <span className="flex-1" />
+              <Skeleton width={30} height={9} className="shrink-0" />
+            </span>
+            <span className="mt-2 block">
+              <Skeleton width={`${82 - (i % 4) * 11}%`} height={10} />
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * A sync running over an inbox that already has conversations: a thin
+ * indeterminate bar across the top of both panes, visible from anywhere on the
+ * screen without taking anything away from the list being worked in.
+ *
+ * Driven by globals.css's `marquee-slide` (translateX 0 → -50%). The strip is
+ * twice the frame's width and its gradient repeats every half, so the loop is
+ * seamless; `dir="ltr"` because in RTL the double-width strip would overflow
+ * to the left and slide out of view.
+ */
+function SyncProgressBar() {
+  return (
+    <div
+      dir="ltr"
+      role="progressbar"
+      aria-label="מסנכרן שיחות"
+      className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[3px] overflow-hidden bg-[var(--color-primary)]/15"
+    >
+      <div
+        className="h-full w-[200%] animate-[marquee-slide_1.6s_linear_infinite] motion-reduce:animate-none"
+        style={{
+          backgroundImage:
+            "linear-gradient(90deg, transparent 0%, var(--color-primary) 40%, var(--color-primary) 60%, transparent 100%)",
+          backgroundSize: "50% 100%",
+          backgroundRepeat: "repeat-x",
+        }}
+      />
+    </div>
+  );
+}
+
+/** The thread pane with no conversation open (md and up). During a first sync
+ *  it says what the list is doing instead of asking for a pick from a list
+ *  that is still empty. */
+function ThreadPlaceholder({ waitingForSync }: { waitingForSync: boolean }) {
+  return (
+    <div className="grid flex-1 place-items-center p-6 text-center">
+      <div className="flex flex-col items-center gap-3">
+        <span
+          aria-hidden="true"
+          className="grid h-12 w-12 place-items-center rounded-2xl bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)]"
+        >
+          <ChatGlyph />
+        </span>
+        <p className="max-w-[300px] text-[13.5px] leading-relaxed text-[var(--color-fg-muted)]">
+          {waitingForSync
+            ? "השיחות יופיעו כאן בסיום הסנכרון."
+            : "בחרו שיחה מהרשימה כדי לקרוא ולהשיב."}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function ChatGlyph() {
+  return (
+    <svg
+      width="22"
+      height="22"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z" />
+    </svg>
+  );
+}
+
+function ChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={`shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
   );
 }
 
@@ -940,26 +1342,32 @@ export function WhatsAppView({
 function ConversationHeader({
   chat,
   addingContact,
+  openingContact,
   onBack,
   onOpenContact,
+  onPreloadContact,
   onAddContact,
 }: {
   chat: WhatsAppChat;
   addingContact: boolean;
+  /** Spec 8 §14 — which button is fetching its contact, for its spinner. */
+  openingContact: ContactFocus | null;
   onBack: () => void;
-  onOpenContact: (focus: "details" | "tasks") => void;
+  onOpenContact: (focus: ContactFocus) => void;
+  /** Warms the drawer's code on hover / focus, ahead of the click. */
+  onPreloadContact: () => void;
   onAddContact: () => void;
 }) {
   const contact = chat.contact;
 
   return (
-    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--color-border-soft)] px-4 py-3 sm:px-5">
-      {/* Only reachable under lg, where the list is hidden behind the thread. */}
+    <header className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-[var(--color-border-soft)] px-3 py-3 sm:px-5">
+      {/* Only reachable under md, where the list is hidden behind the thread. */}
       <button
         type="button"
         onClick={onBack}
         aria-label="חזרה לרשימת השיחות"
-        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] lg:hidden"
+        className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] md:hidden"
       >
         <svg
           width="18"
@@ -1005,20 +1413,42 @@ function ConversationHeader({
               <button
                 type="button"
                 onClick={() => onOpenContact("tasks")}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-bg-soft)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-border-soft)]"
+                onPointerEnter={onPreloadContact}
+                onFocus={onPreloadContact}
+                disabled={openingContact !== null}
+                aria-busy={openingContact === "tasks" || undefined}
+                className="relative inline-flex items-center rounded-full bg-[var(--color-bg-soft)] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-border-soft)] disabled:cursor-wait"
               >
-                <CheckCircleGlyph />
-                {contact.openTaskCount} משימות
+                <span
+                  className={`inline-flex items-center gap-1.5 ${
+                    openingContact === "tasks" ? "invisible" : ""
+                  }`}
+                >
+                  <CheckCircleGlyph />
+                  {contact.openTaskCount} משימות
+                </span>
+                <ButtonSpinner loading={openingContact === "tasks"} size={14} />
               </button>
             )}
-            {/* §20 */}
+            {/* §20 — Spec 8 §14: the CRM's own name for it. */}
             <button
               type="button"
               onClick={() => onOpenContact("details")}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-primary-bg)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--color-primary-strong)] transition-opacity hover:opacity-85"
+              onPointerEnter={onPreloadContact}
+              onFocus={onPreloadContact}
+              disabled={openingContact !== null}
+              aria-busy={openingContact === "details" || undefined}
+              className="relative inline-flex items-center rounded-full bg-[var(--color-primary-bg)] px-3.5 py-1.5 text-[12.5px] font-semibold text-[var(--color-primary-strong)] transition-opacity hover:opacity-85 disabled:cursor-wait"
             >
-              <PersonGlyph />
-              כרטיס לקוח
+              <span
+                className={`inline-flex items-center gap-1.5 ${
+                  openingContact === "details" ? "invisible" : ""
+                }`}
+              >
+                <PersonGlyph />
+                כרטיס איש קשר
+              </span>
+              <ButtonSpinner loading={openingContact === "details"} size={14} />
             </button>
           </>
         ) : (
@@ -1057,11 +1487,13 @@ function StatusBadge({ status }: { status: string }) {
  * Message bubble — QA 31/08 §14 (sender), §17 (media)
  * ======================================================================= */
 
-/** Message types that carry a picture worth rendering inline. */
-const IMAGE_TYPES = new Set(["image", "sticker"]);
-const AUDIO_TYPES = new Set(["audio", "ptt", "voice"]);
-const VIDEO_TYPES = new Set(["video"]);
-
+/**
+ * Spec 8 §13.2 — the player is chosen from the stored type AND mimetype (see
+ * `mediaKindOf`), and a message counts as media before any file address is
+ * known: imported history has none until the proxy fetches it on first open.
+ * The old rule — a URL plus a type in `audio|ptt|voice` — never matched a GOWS
+ * voice note, which was stored as `chat` and whose URL died after 180 seconds.
+ */
 function MessageBubble({
   message: m,
   showSender,
@@ -1070,10 +1502,19 @@ function MessageBubble({
   showSender: boolean;
 }) {
   const out = m.direction === "out";
-  const hasMedia = Boolean(m.mediaUrl);
+  const kind = m.hasMedia ? mediaKindOf(m.messageType, m.mediaMimetype) : null;
   // The proxy route resolves the message under the caller's own session and
-  // fetches from WAHA server-side — the WAHA API key never reaches the browser.
+  // serves our stored copy, or fetches from WAHA server-side — the WAHA API key
+  // never reaches the browser.
   const src = `/api/whatsapp/media/${m.id}`;
+  const caption = m.body?.trim() ? m.body : null;
+  // A document is labelled with its filename. Rows written before §13.2 kept
+  // the filename in the body instead, so fall back to that — and then do not
+  // print it a second time underneath.
+  const docLabel = m.mediaFilename || caption || "קובץ מצורף";
+  const showCaption = Boolean(
+    caption && !(kind === "document" && docLabel === caption),
+  );
 
   return (
     <div className={`flex ${out ? "justify-start" : "justify-end"}`}>
@@ -1091,46 +1532,31 @@ function MessageBubble({
           </span>
         )}
 
-        {hasMedia && IMAGE_TYPES.has(m.messageType) && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={src}
-            alt={m.body || "תמונה"}
-            loading="lazy"
-            className="mb-1 max-h-[320px] w-full rounded-xl object-contain"
-          />
+        {kind === "image" && <InlineImage src={src} alt={caption || "תמונה"} />}
+        {kind === "video" && <InlineVideo src={src} />}
+        {(kind === "voice" || kind === "audio") && (
+          <AudioAttachment src={src} voice={kind === "voice"} />
         )}
-        {hasMedia && VIDEO_TYPES.has(m.messageType) && (
-          <video
-            src={src}
-            controls
-            className="mb-1 max-h-[320px] w-full rounded-xl"
-          />
+        {kind === "document" && (
+          <a
+            href={src}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mb-1 flex items-center gap-2 rounded-xl bg-black/5 px-3 py-2 text-[12.5px] font-medium underline-offset-2 hover:underline"
+          >
+            <ClipGlyph />
+            <span className="min-w-0 break-all">{docLabel}</span>
+          </a>
         )}
-        {hasMedia && AUDIO_TYPES.has(m.messageType) && (
-          <audio src={src} controls className="mb-1 w-[220px] max-w-full" />
-        )}
-        {hasMedia &&
-          !IMAGE_TYPES.has(m.messageType) &&
-          !VIDEO_TYPES.has(m.messageType) &&
-          !AUDIO_TYPES.has(m.messageType) && (
-            <a
-              href={src}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mb-1 flex items-center gap-2 rounded-xl bg-black/5 px-3 py-2 text-[12.5px] font-medium underline-offset-2 hover:underline"
-            >
-              <ClipGlyph />
-              {m.body || "קובץ מצורף"}
-            </a>
-          )}
 
-        {m.body ? (
-          <span className="whitespace-pre-wrap break-words">{m.body}</span>
-        ) : hasMedia ? null : (
-          // A message we can neither render nor describe. Naming the type is
-          // still better than an empty bubble.
-          <span className="text-[var(--color-fg-muted)]">[{m.messageType}]</span>
+        {showCaption ? (
+          <span className="whitespace-pre-wrap break-words">{caption}</span>
+        ) : kind ? null : (
+          // A message with neither text nor a file — a location, a contact
+          // card, a deleted message. Its kind in words, never "[chat]".
+          <span className="text-[var(--color-fg-muted)]">
+            {describeMessageType(m.messageType)}
+          </span>
         )}
 
         <span className="mt-1 flex items-center justify-end gap-1 text-[10.5px] text-[var(--color-fg-subtle)]">
@@ -1139,6 +1565,107 @@ function MessageBubble({
         </span>
       </div>
     </div>
+  );
+}
+
+/** In place of an attachment the proxy could not produce — gone from WAHA
+ *  before it was copied, and no longer on WhatsApp's servers either. */
+function MediaUnavailable({ label }: { label: string }) {
+  return (
+    <span className="mb-1 flex items-center gap-1.5 rounded-xl bg-black/5 px-3 py-2 text-[12.5px] text-[var(--color-fg-muted)]">
+      {label}
+    </span>
+  );
+}
+
+function InlineImage({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = React.useState(false);
+  if (failed) return <MediaUnavailable label="📷 התמונה אינה זמינה" />;
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="mb-1 max-h-[320px] w-full rounded-xl object-contain"
+    />
+  );
+}
+
+function InlineVideo({ src }: { src: string }) {
+  const [failed, setFailed] = React.useState(false);
+  if (failed) return <MediaUnavailable label="🎥 הסרטון אינו זמין" />;
+  return (
+    <video
+      src={src}
+      controls
+      preload="metadata"
+      onError={() => setFailed(true)}
+      className="mb-1 max-h-[320px] w-full rounded-xl"
+    />
+  );
+}
+
+/**
+ * Voice note / audio file — Spec 8 §13.2.
+ *
+ * Labelled, so a voice note is recognisable before anyone presses play, and
+ * sized for a 375px phone: 280px, never wider than the bubble (which caps at
+ * 85% of the thread), 320px from `sm`.
+ *
+ * An `<audio>` error does not say WHY, and the two reasons need different
+ * words. So the proxy is asked again for one byte: a 404 means the file is
+ * gone ("not available"); success means this browser cannot decode it — older
+ * Safari and iOS with OGG/Opus, which is what every WhatsApp voice note is —
+ * and a download link is the honest fallback.
+ */
+function AudioAttachment({ src, voice }: { src: string; voice: boolean }) {
+  const [state, setState] = React.useState<"ready" | "unsupported" | "missing">(
+    "ready",
+  );
+
+  const onError = () => {
+    fetch(src, { headers: { Range: "bytes=0-0" } })
+      .then((r) => setState(r.ok ? "unsupported" : "missing"))
+      .catch(() => setState("missing"));
+  };
+
+  if (state === "missing") {
+    return (
+      <MediaUnavailable
+        label={voice ? "🎤 הודעה קולית אינה זמינה" : "🎧 קובץ השמע אינו זמין"}
+      />
+    );
+  }
+
+  return (
+    <span className="mb-1 flex flex-col gap-1">
+      <span className="flex items-center gap-1 text-[11.5px] font-semibold text-[var(--color-fg-muted)] [&_svg]:h-3.5 [&_svg]:w-3.5">
+        {voice ? <MicGlyph /> : "🎧"}
+        {voice ? "הודעה קולית" : "קובץ שמע"}
+      </span>
+      {state === "ready" ? (
+        <audio
+          src={src}
+          controls
+          preload="metadata"
+          onError={onError}
+          className="h-10 w-[280px] max-w-full sm:w-[320px]"
+        />
+      ) : (
+        <span className="text-[12px] text-[var(--color-fg-muted)]">
+          הדפדפן לא יכול לנגן את ההקלטה.{" "}
+          <a
+            href={src}
+            download
+            className="font-semibold text-[var(--color-fg)] underline underline-offset-2"
+          >
+            הורדה
+          </a>
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -1202,7 +1729,7 @@ function Composer({
 
   if (recording) {
     return (
-      <div className="flex items-center gap-3 border-t border-[var(--color-border-soft)] px-4 py-3">
+      <div className="flex items-center gap-3 border-t border-[var(--color-border-soft)] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3">
         <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-[var(--color-error)]">
           <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[var(--color-error)]" />
           מקליט {formatSeconds(seconds)}
@@ -1232,7 +1759,7 @@ function Composer({
         e.preventDefault();
         onSend();
       }}
-      className="relative flex items-center gap-1.5 border-t border-[var(--color-border-soft)] px-2 py-2.5 sm:gap-2 sm:px-4 sm:py-3"
+      className="relative flex items-center gap-1.5 border-t border-[var(--color-border-soft)] px-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5 sm:gap-2 sm:px-4 sm:py-3"
     >
       {emojiOpen && (
         <EmojiPicker onPick={insertEmoji} onClose={onCloseEmoji} />
@@ -1603,7 +2130,10 @@ function ExtraFiltersPanel({
   onClear: () => void;
 }) {
   return (
-    <div className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/70 p-2.5">
+    <div
+      id="wa-extra-filters"
+      className="rounded-xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/70 p-2.5"
+    >
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11.5px] font-bold text-[var(--color-fg-muted)]">
           אנשי קשר
@@ -1699,11 +2229,11 @@ function StarGlyph({ filled }: { filled: boolean }) {
   );
 }
 
-function FunnelGlyph() {
+function FunnelGlyph({ size = 16 }: { size?: number }) {
   return (
     <svg
-      width="16"
-      height="16"
+      width={size}
+      height={size}
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"

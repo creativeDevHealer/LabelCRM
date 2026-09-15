@@ -16,6 +16,7 @@
  * client-only state, so it works in both server and client components.
  */
 import * as React from "react";
+import { DISPLAY_TIME_ZONE, dateGroupKey } from "@/lib/grouping";
 
 /* ===========================================================================
  * Column-autofit measurement
@@ -73,6 +74,102 @@ export function computeAutofitWidth(
     max = Math.max(max, measureNaturalCellWidth(cell));
   });
   return Math.ceil(max + 4);
+}
+
+/* ===========================================================================
+ * Default column widths that fit the header — Spec 8 §12
+ * =========================================================================
+ *
+ * Every data table is `table-layout: fixed` with `nowrap` headers, so a
+ * column narrower than its label renders "סוג איש קש…". The per-column
+ * defaults were hand-picked pixel values that several labels have since
+ * outgrown, and custom-field columns got one flat width whatever their
+ * label. A column the user has not resized now defaults to
+ * max(its configured width, what its header needs).
+ * ========================================================================= */
+
+/** Header typography — the header row is `text-[13px] font-semibold`. */
+const HEADER_FONT_WEIGHT_SIZE = "600 13px";
+
+/** Horizontal space a sortable header needs besides its text: `px-4` on both
+ *  sides (32) + the `gap-2` (8) and 20px sort badge, which stay reserved even
+ *  while the column is unsorted + the 1px grid border on each side (2) + a
+ *  little slack so sub-pixel rounding never brings the ellipsis back (6).
+ *  The resize handle overlaps the padding, not the text, so needs nothing. */
+export const HEADER_CHROME_PX = 32 + 8 + 20 + 2 + 6;
+
+const NARROW_HEADER_CHARS = new Set(".,:;'\"`׳״|/\\()[]{}-_!".split(""));
+const WIDE_HEADER_CHARS = new Set("שמםטסצץאwm₪%@&#".split(""));
+
+/** Per-character width estimate (px) for the header font. Used where there
+ *  is no canvas (server render, tests) and for the first client render so it
+ *  matches the server HTML. Deliberately errs wide: a few spare pixels are
+ *  invisible, a missing one truncates the label. */
+export function estimateHeaderTextWidth(label: string): number {
+  let width = 0;
+  for (const ch of label) {
+    if (ch === " ") width += 3.6;
+    else if (NARROW_HEADER_CHARS.has(ch)) width += 4.4;
+    else if (WIDE_HEADER_CHARS.has(ch)) width += 9;
+    else if (ch >= "0" && ch <= "9") width += 7.8;
+    else if (ch >= "A" && ch <= "Z") width += 8.8;
+    else width += 7.6;
+  }
+  return width;
+}
+
+let headerCanvasCtx: CanvasRenderingContext2D | null | undefined;
+let headerFontFamily: string | undefined;
+const measuredHeaderWidths = new Map<string, number>();
+
+/** Width (px) of `label` in the real header font, via canvas `measureText`.
+ *  Falls back to `estimateHeaderTextWidth` where there is no DOM / canvas.
+ *  Results are cached only once webfonts have finished loading — a width
+ *  taken against the fallback face would otherwise stick for the session. */
+export function measureHeaderTextWidth(label: string): number {
+  if (typeof document === "undefined") return estimateHeaderTextWidth(label);
+  if (headerCanvasCtx === undefined) {
+    try {
+      headerCanvasCtx = document.createElement("canvas").getContext("2d");
+    } catch {
+      headerCanvasCtx = null;
+    }
+  }
+  if (!headerCanvasCtx) return estimateHeaderTextWidth(label);
+  const settled = !document.fonts || document.fonts.status === "loaded";
+  if (settled) {
+    const hit = measuredHeaderWidths.get(label);
+    if (hit !== undefined) return hit;
+  }
+  // Computed style resolves `var(--font-talent)` to the real face names.
+  headerFontFamily ??=
+    getComputedStyle(document.body).fontFamily || "sans-serif";
+  headerCanvasCtx.font = `${HEADER_FONT_WEIGHT_SIZE} ${headerFontFamily}`;
+  const width = headerCanvasCtx.measureText(label).width;
+  if (settled) measuredHeaderWidths.set(label, width);
+  return width;
+}
+
+/** Header text + chrome, rounded up — the narrowest column width at which
+ *  the whole label is visible. */
+export function headerFitWidth(
+  label: string,
+  measure: (label: string) => number = estimateHeaderTextWidth,
+): number {
+  return Math.ceil(measure(label) + HEADER_CHROME_PX);
+}
+
+/** Default width for a column the user has not resized: its configured
+ *  `base` width, widened to fit the full header label, never above `max` (a
+ *  very long custom-field label still ends in an ellipsis rather than
+ *  producing a half-screen column). Manually resized widths bypass this. */
+export function defaultColumnWidth(
+  label: string,
+  base: number,
+  max: number,
+  measure?: (label: string) => number,
+): number {
+  return Math.min(max, Math.max(base, headerFitWidth(label, measure)));
 }
 
 /* ===========================================================================
@@ -563,13 +660,18 @@ export function normalizeFilters<C extends string>(
 
 export function fmtDate(iso: string | null): string {
   if (!iso) return "—";
-  const [datePart] = iso.split("T");
-  const d = new Date(datePart);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("he-IL", {
+  // Spec 8 §23 — the same day rule as the "סדר לפי עמודה" headers: a
+  // date-only value keeps its literal day, a timestamp (created_at…) shows its
+  // Israel day. Splitting on "T" showed the UTC date instead, so a row created
+  // after midnight sat under one day in its group and showed another.
+  const day = dateGroupKey(iso);
+  if (!day) return "—";
+  const [y, m, d] = day.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("he-IL", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
+    timeZone: "UTC",
   });
 }
 
@@ -577,9 +679,11 @@ export function fmtDateTime(iso: string | null): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
+  // Israel time, matching fmtDate's Israel day (and identical on the server).
   return `${fmtDate(iso)} ${d.toLocaleTimeString("he-IL", {
     hour: "2-digit",
     minute: "2-digit",
+    timeZone: DISPLAY_TIME_ZONE,
   })}`;
 }
 

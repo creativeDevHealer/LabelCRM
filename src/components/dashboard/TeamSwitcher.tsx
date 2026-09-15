@@ -138,7 +138,7 @@ export function TeamSwitcher({
       {/* Phones: viewport-pinned under the header (anchoring to the pill
           spills off-screen); ≥sm: the original anchored dropdown. */}
       {open && (
-        <div className="fixed inset-x-3 top-[88px] z-40 overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_40px_rgba(15,17,21,0.18)] sm:absolute sm:inset-x-auto sm:end-0 sm:top-full sm:mt-2 sm:w-72 sm:max-w-[calc(100vw-1.5rem)]">
+        <div className="fixed left-[max(0.75rem,env(safe-area-inset-left))] right-[max(0.75rem,env(safe-area-inset-right))] top-[calc(88px+env(safe-area-inset-top))] z-40 overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_12px_40px_rgba(15,17,21,0.18)] sm:absolute sm:inset-x-auto sm:end-0 sm:top-full sm:mt-2 sm:w-72 sm:max-w-[calc(100vw-1.5rem)]">
           <div className="border-b border-[var(--color-border-soft)] px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--color-fg-subtle)]">
             הצוותים שלך
           </div>

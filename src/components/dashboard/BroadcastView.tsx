@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ButtonSpinner } from "@/components/ui/Spinner";
+import { ButtonSpinner, Spinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { Dropdown } from "@/components/ui/Dropdown";
@@ -33,12 +33,19 @@ import {
 import {
   addContactsToGroupAction,
   createContactGroupAction,
+  getContactGroupMembershipsAction,
   listContactGroupsAction,
   listContactStatusesAction,
-  resolveGroupContactsAction,
 } from "@/app/dashboard/contacts/group-actions";
-import type { ContactGroup } from "@/lib/db/contact-groups-types";
+import {
+  buildGroupMemberIndex,
+  filterPickerContacts,
+  type ContactGroup,
+} from "@/lib/db/contact-groups-types";
 import { CONTACT_TYPES } from "@/lib/db/contact-types";
+import { ContactGroupsDialog } from "@/components/dashboard/ContactGroupsDialog";
+import { AddToGroupMenu } from "@/components/dashboard/AddToGroupMenu";
+import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 
 /* ===========================================================================
  * BroadcastView — Dev Corrections §8 (WhatsApp) + §9 (Email) broadcast
@@ -65,6 +72,9 @@ const STEPS: { n: Step; label: string }[] = [
 
 const RUNNING_MSG =
   "תפוצה כבר רצה. המתן לסיומה או עצור אותה לפני שליחת תפוצה חדשה.";
+
+/** Spec 8 §18 — exact copy; the server (broadcasts.ts) returns the same. */
+const NO_RECIPIENTS_MSG = "יש לבחור לפחות איש קשר אחד";
 
 const STATUS_CHIP: Record<
   Broadcast["status"],
@@ -178,6 +188,15 @@ export function BroadcastView({
   const [statusOptions, setStatusOptions] = React.useState<string[]>([]);
   const [groupBusy, setGroupBusy] = React.useState(false);
   const [groupDialogOpen, setGroupDialogOpen] = React.useState(false);
+  // Spec 8 §17 — static membership map (contact → group ids) so per-group
+  // counts and add/remove run client-side, plus the shared group manager.
+  const [memberships, setMemberships] = React.useState<
+    Record<string, string[]>
+  >({});
+  const [manageGroupsOpen, setManageGroupsOpen] = React.useState(false);
+  const canEditContacts = useCanEdit("contacts");
+  // Spec 8 §18 — set when "המשך" is pressed with nobody selected.
+  const [recipientError, setRecipientError] = React.useState(false);
 
   // Composer
   const [subject, setSubject] = React.useState("");
@@ -203,21 +222,31 @@ export function BroadcastView({
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [status, list, runningWa, runningEmail, past, grps, statuses] =
-        await Promise.all([
-          whatsAppStatusAction(),
-          listBroadcastContactsAction(),
-          getRunningBroadcastAction("whatsapp"),
-          getRunningBroadcastAction("email"),
-          listBroadcastsAction(),
-          listContactGroupsAction(),
-          listContactStatusesAction(),
-        ]);
+      const [
+        status,
+        list,
+        runningWa,
+        runningEmail,
+        past,
+        grps,
+        statuses,
+        members,
+      ] = await Promise.all([
+        whatsAppStatusAction(),
+        listBroadcastContactsAction(),
+        getRunningBroadcastAction("whatsapp"),
+        getRunningBroadcastAction("email"),
+        listBroadcastsAction(),
+        listContactGroupsAction(),
+        listContactStatusesAction(),
+        getContactGroupMembershipsAction(),
+      ]);
       if (cancelled) return;
       setWa(status);
       setContacts(list);
       setHistory(past);
       setGroups(grps);
+      setMemberships(members);
       setStatusOptions(statuses.map((s) => s.name));
       const map: Partial<Record<BroadcastChannel, Broadcast>> = {};
       if (runningWa) map.whatsapp = runningWa;
@@ -294,25 +323,31 @@ export function BroadcastView({
     [channel],
   );
 
-  const filteredContacts = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return contacts.filter((c) => {
-      if (typeFilter && c.type !== typeFilter) return false;
-      if (statusFilter && c.status !== statusFilter) return false;
-      if (!q) return true;
-      return (
-        c.name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
-        c.email.toLowerCase().includes(q)
-      );
-    });
-  }, [contacts, search, typeFilter, statusFilter]);
+  // Deferred so typing stays responsive on large contact lists.
+  const deferredSearch = React.useDeferredValue(search);
+  const filteredContacts = React.useMemo(
+    () =>
+      filterPickerContacts(contacts, {
+        query: deferredSearch,
+        type: typeFilter,
+        status: statusFilter,
+      }),
+    [contacts, deferredSearch, typeFilter, statusFilter],
+  );
 
-  const eligibleFiltered = filteredContacts.filter(isEligible);
-  const skippedCount = contacts.length - contacts.filter(isEligible).length;
+  const eligibleContacts = React.useMemo(
+    () => contacts.filter(isEligible),
+    [contacts, isEligible],
+  );
+  const eligibleFiltered = React.useMemo(
+    () => filteredContacts.filter(isEligible),
+    [filteredContacts, isEligible],
+  );
+  const skippedCount = contacts.length - eligibleContacts.length;
 
-  const selectedContacts = contacts.filter(
-    (c) => selected.has(c.id) && isEligible(c),
+  const selectedContacts = React.useMemo(
+    () => eligibleContacts.filter((c) => selected.has(c.id)),
+    [eligibleContacts, selected],
   );
 
   const toggleContact = (id: string) => {
@@ -340,29 +375,77 @@ export function BroadcastView({
     });
   };
 
-  // Pull a whole group/segment into the selection. Membership is resolved
-  // server-side (static list or dynamic rule), then filtered to recipients
-  // eligible for the current channel (phone / email present).
-  async function selectGroup(groupId: string) {
-    if (!groupId || !channel) return;
-    setGroupBusy(true);
-    const members = await resolveGroupContactsAction(groupId);
-    setGroupBusy(false);
-    const eligibleIds = members
-      .filter((m) => (channel === "whatsapp" ? m.phone.trim() : m.email.trim()))
-      .map((m) => m.id);
+  // Spec 8 §17 — eligible member ids per group, computed from data already
+  // loaded (static: the membership map; dynamic: the same matcher the server
+  // uses) and limited to contacts that can receive on this channel. Gives
+  // every group's count before adding, and makes add / remove instant.
+  const groupIndex = React.useMemo(
+    () => buildGroupMemberIndex(groups, eligibleContacts, memberships),
+    [groups, eligibleContacts, memberships],
+  );
+
+  function addGroupToSelection(groupId: string) {
+    const ids = groupIndex.get(groupId) ?? [];
     const group = groups.find((g) => g.id === groupId);
-    if (eligibleIds.length === 0) {
+    if (ids.length === 0) {
       showToast({
         message: `אין נמענים כשירים בקבוצה${group ? ` "${group.name}"` : ""}`,
         variant: "error",
       });
       return;
     }
-    setSelected((prev) => new Set([...prev, ...eligibleIds]));
+    const fresh = ids.filter((id) => !selected.has(id)).length;
+    setSelected((prev) => new Set([...prev, ...ids]));
     showToast(
-      `נוספו ${eligibleIds.length} נמענים${group ? ` מהקבוצה "${group.name}"` : ""}`,
+      `נוספו ${fresh} נמענים${group ? ` מהקבוצה "${group.name}"` : ""}`,
     );
+  }
+
+  function removeGroupFromSelection(groupId: string) {
+    const ids = groupIndex.get(groupId) ?? [];
+    const group = groups.find((g) => g.id === groupId);
+    const removed = ids.filter((id) => selected.has(id)).length;
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.delete(id);
+      return next;
+    });
+    showToast(
+      `הוסרו ${removed} נמענים${group ? ` של הקבוצה "${group.name}"` : ""}`,
+    );
+  }
+
+  async function refreshGroups() {
+    const [grps, members] = await Promise.all([
+      listContactGroupsAction(),
+      getContactGroupMembershipsAction(),
+    ]);
+    setGroups(grps);
+    setMemberships(members);
+  }
+
+  /** Spec 8 §17 — add the current selection to an existing manual group. */
+  async function addSelectionToGroup(groupId: string) {
+    const ids = selectedContacts.map((c) => c.id);
+    if (ids.length === 0) {
+      showToast({
+        message: "בחרו נמענים כדי להוסיף אותם לקבוצה",
+        variant: "error",
+      });
+      return;
+    }
+    setGroupBusy(true);
+    const res = await addContactsToGroupAction(groupId, ids);
+    setGroupBusy(false);
+    if (res.error) {
+      showToast({ message: res.error, variant: "error" });
+      return;
+    }
+    const group = groups.find((g) => g.id === groupId);
+    showToast(
+      `נוספו ${res.added ?? ids.length} אנשי קשר לקבוצה${group ? ` "${group.name}"` : ""}`,
+    );
+    void refreshGroups();
   }
 
   /**
@@ -400,9 +483,8 @@ export function BroadcastView({
       showToast(`הקבוצה "${name}" נוצרה עם ${ids.length} נמענים`);
     }
 
-    // Refresh so the new group is immediately pickable from the dropdown
-    // beside the button that just created it.
-    listContactGroupsAction().then(setGroups);
+    // Refresh so the new group (and its members) is immediately listed.
+    void refreshGroups();
     setGroupDialogOpen(false);
   }
 
@@ -425,6 +507,10 @@ export function BroadcastView({
   async function send() {
     if (!channel) return;
     setSendError(null);
+    if (selectedContacts.length === 0) {
+      setSendError(NO_RECIPIENTS_MSG);
+      return;
+    }
     if (runningByChannel[channel]) {
       setSendError(RUNNING_MSG);
       return;
@@ -479,6 +565,9 @@ export function BroadcastView({
     setChannel(null);
     setSelected(new Set());
     setSearch("");
+    setTypeFilter("");
+    setStatusFilter("");
+    setRecipientError(false);
     setSubject("");
     setMessage("");
     setIsHtml(false);
@@ -505,6 +594,9 @@ export function BroadcastView({
           ? message.trim() !== "" &&
             (channel !== "email" || subject.trim() !== "")
           : false;
+  // Spec 8 §18 — step 2 with nobody selected stays pressable so it can say
+  // why it won't continue; it still never advances.
+  const noRecipients = step === 2 && selectedContacts.length === 0;
 
   return (
     <div className="flex h-full flex-col">
@@ -546,7 +638,7 @@ export function BroadcastView({
           ) : (
             <div className="rounded-2xl border border-[var(--color-border-soft)] bg-white">
               {/* Stepper */}
-              <div className="flex items-center gap-1 border-b border-[var(--color-border-soft)] px-4 py-4 sm:gap-2 sm:px-6">
+              <div data-tour="broadcast-steps" className="flex items-center gap-1 border-b border-[var(--color-border-soft)] px-4 py-4 sm:gap-2 sm:px-6">
                 {STEPS.map((s, i) => {
                   const done = step > s.n;
                   const current = step === s.n;
@@ -646,7 +738,12 @@ export function BroadcastView({
                     onStatusFilter={setStatusFilter}
                     statusOptions={statusOptions}
                     groups={groups}
-                    onSelectGroup={selectGroup}
+                    groupIndex={groupIndex}
+                    onAddGroup={addGroupToSelection}
+                    onRemoveGroup={removeGroupFromSelection}
+                    onAddSelectionToGroup={(id) => void addSelectionToGroup(id)}
+                    onManageGroups={() => setManageGroupsOpen(true)}
+                    canEditGroups={canEditContacts}
                     onCreateGroup={() => {
                       // The dropdown row is always reachable — that is the
                       // point — so the "nothing selected" case is explained
@@ -732,16 +829,46 @@ export function BroadcastView({
                 )}
 
                 {step < 4 ? (
-                  <div className="flex items-center gap-3">
+                  <div className="flex flex-wrap items-center justify-end gap-3">
                     {bypassingConnection && (
                       <span className="rounded-full bg-[#FFF7E5] px-2.5 py-1 text-[11px] font-semibold text-[#92600A]">
                         מצב בדיקות — ללא חיבור
                       </span>
                     )}
+                    {/* Spec 8 §18 — the selected count sits next to the
+                        button; pressing it with nobody selected says why. */}
+                    {step === 2 &&
+                      (recipientError && noRecipients ? (
+                        <p
+                          role="alert"
+                          className="text-[12.5px] font-semibold text-[#B3261E]"
+                        >
+                          {NO_RECIPIENTS_MSG}
+                        </p>
+                      ) : (
+                        <span
+                          aria-live="polite"
+                          className="text-[12.5px] text-[var(--color-fg-muted)]"
+                        >
+                          נבחרו{" "}
+                          <span className="font-semibold text-[var(--color-primary-accessible)]">
+                            {selectedContacts.length}
+                          </span>{" "}
+                          נמענים
+                        </span>
+                      ))}
                     <button
                       type="button"
-                      onClick={() => setStep((s) => (s + 1) as Step)}
-                      disabled={!canContinue}
+                      onClick={() => {
+                        if (noRecipients) {
+                          setRecipientError(true);
+                          return;
+                        }
+                        setRecipientError(false);
+                        setStep((s) => (s + 1) as Step);
+                      }}
+                      disabled={!canContinue && !noRecipients}
+                      aria-disabled={!canContinue}
                       // Disabled state is a flat grey rather than a faded
                       // primary: a translucent purple button still reads as
                       // "the thing to press", and at 50% opacity its label
@@ -809,6 +936,23 @@ export function BroadcastView({
           onClose={() => setGroupDialogOpen(false)}
         />
       )}
+
+      {/* Spec 8 §17 — the Contacts screen's own group manager (rule-based
+          groups, member picker, member lists), opened in place. */}
+      {manageGroupsOpen && (
+        <ContactGroupsDialog
+          initialGroups={groups}
+          statusOptions={statusOptions}
+          contacts={contacts}
+          onChanged={setGroups}
+          onClose={() => {
+            setManageGroupsOpen(false);
+            // Members may have been added or removed inside; the group list
+            // itself already arrived through onChanged.
+            void getContactGroupMembershipsAction().then(setMemberships);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -843,7 +987,7 @@ function StepChannel({
       {/* §8.2 — two large channel cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <ChannelCard
-          title="WhatsApp"
+          title="וואטסאפ"
           subtitle="שליחת הודעות וואטסאפ מהמספר המחובר"
           selected={channel === "whatsapp"}
           connected={!!waConnected}
@@ -869,7 +1013,7 @@ function StepChannel({
           the QR when disconnected and the status + ניתוק when connected. */}
       {channel === "whatsapp" && (
         <div className="rounded-2xl border border-[var(--color-border-soft)] bg-[var(--color-bg-soft)] p-5">
-          <WahaConnectPanel heading="חיבור WhatsApp" />
+          <WahaConnectPanel heading="חיבור וואטסאפ" />
         </div>
       )}
 
@@ -1029,8 +1173,13 @@ function StepRecipients({
   onStatusFilter,
   statusOptions,
   groups,
-  onSelectGroup,
+  groupIndex,
+  onAddGroup,
+  onRemoveGroup,
+  onAddSelectionToGroup,
   onCreateGroup,
+  onManageGroups,
+  canEditGroups,
   groupBusy,
   selectedCount,
   skippedCount,
@@ -1050,87 +1199,173 @@ function StepRecipients({
   onStatusFilter: (v: string) => void;
   statusOptions: string[];
   groups: ContactGroup[];
-  onSelectGroup: (groupId: string) => void;
+  /** Eligible member ids per group (Spec 8 §17). */
+  groupIndex: Map<string, string[]>;
+  onAddGroup: (groupId: string) => void;
+  onRemoveGroup: (groupId: string) => void;
+  onAddSelectionToGroup: (groupId: string) => void;
   onCreateGroup: () => void;
+  onManageGroups: () => void;
+  canEditGroups: boolean;
   groupBusy: boolean;
   selectedCount: number;
   skippedCount: number;
 }) {
-  const eligibleCount = contacts.filter(isEligible).length;
+  const eligibleCount = React.useMemo(
+    () => contacts.filter(isEligible).length,
+    [contacts, isEligible],
+  );
   // "Select all" needs three states, not two: an empty box when nothing in the
   // current filter is picked, a tick when everything is, and a dash in between.
   // Without the middle state the header box silently lies about a partial
   // selection — the single most common state in this picker.
-  const someSelected = contacts.some((c) => isEligible(c) && selected.has(c.id));
+  const someSelected = React.useMemo(
+    () => contacts.some((c) => isEligible(c) && selected.has(c.id)),
+    [contacts, isEligible, selected],
+  );
   const filtersActive = Boolean(typeFilter || statusFilter);
+
+  // Spec 8 §18 — incremental rendering: mount the first RECIPIENT_STEP rows
+  // and append more on scroll, so a 5,000-contact team doesn't mount 5,000
+  // labelled checkboxes. Keyed on the (memoized) list identity, so a new
+  // search/filter starts from the top again without an effect.
+  const [render, setRender] = React.useState({
+    list: contacts,
+    limit: RECIPIENT_STEP,
+  });
+  const limit = render.list === contacts ? render.limit : RECIPIENT_STEP;
+  const visibleContacts = contacts.slice(0, limit);
+  const showMore = () =>
+    setRender({ list: contacts, limit: limit + RECIPIENT_STEP });
+  const onListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (
+      limit < contacts.length &&
+      el.scrollTop + el.clientHeight >= el.scrollHeight - 200
+    ) {
+      showMore();
+    }
+  };
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[14px] text-[var(--color-fg-muted)]">
-          בחר קבוצה, סנן לפי סוג/סטטוס, או בחר אנשי קשר ידנית
+          בחרו קבוצה, סננו לפי סוג איש קשר או סטטוס, או בחרו אנשי קשר ידנית
         </p>
         <SearchField value={search} onChange={onSearch} />
       </div>
 
-      {/* Segment controls — a whole group in one action, plus type/status
-          filters that scope the "select all" below.
-          These were native <select> elements, which rendered the browser's own
-          chevron on the wrong side under RTL and ignored the app's form
-          styling entirely. `Dropdown` is the same control the contacts,
-          documents and settings screens already use. */}
-      <div className="flex flex-wrap items-center gap-2">
-        {/* `Dropdown`'s trigger is `w-full`, so each one is boxed to a fixed
-            width — otherwise they stretch to the row and the filter bar
-            becomes three full-width slabs. */}
-        <div className="w-[190px] shrink-0">
-          <Dropdown
-            size="sm"
-            ariaLabel="הוסף קבוצה לבחירה"
-            // Always renders the placeholder: picking a group is an ACTION (it
-            // adds that group's contacts to the selection) rather than a value
-            // this control holds, so it resets itself every time.
-            value=""
-            onChange={(v) => {
-              if (!v) return;
-              if (v === NEW_GROUP_OPTION) onCreateGroup();
-              else onSelectGroup(v);
-            }}
-            // Client request (2026-08-17): create a group from inside this
-            // dropdown. It used to disable itself when no groups existed, which
-            // made it a dead end at exactly the moment you needed to make one —
-            // the state in the screenshot. The menu now always has at least the
-            // create entry, so it is only ever disabled while loading.
-            disabled={groupBusy}
-            placeholder={groupBusy ? "טוען קבוצה…" : "קבוצות"}
-            options={[
-              ...groups.map((g) => ({
-                value: g.id,
-                label: g.name,
-                hint: String(g.memberCount),
-              })),
-              {
-                value: NEW_GROUP_OPTION,
-                label: (
-                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-primary-accessible)]">
-                    <PlusGlyph />
-                    קבוצה חדשה
-                  </span>
-                ),
-                // Doubles as the reason the action may not do anything yet.
-                hint:
-                  selectedCount > 0
-                    ? `${selectedCount} נבחרו`
-                    : "בחרו נמענים",
-              },
-            ]}
-          />
+      {/* Spec 8 §17 — groups, without leaving the broadcast. Each row shows
+          how many of its members can receive on this channel BEFORE adding,
+          and adds or removes all of them in one step. Group upkeep (add the
+          selection to an existing list, save it as a new list, rule-based
+          groups, member lists) reuses the Contacts screen's own components;
+          "אנשי קשר" stays the full management area (§15). */}
+      <section className="rounded-xl border border-[var(--color-border-soft)]">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border-soft)] px-3 py-2.5">
+          <span className="text-[13px] font-semibold text-[var(--color-fg)]">
+            קבוצות
+          </span>
+          {groupBusy && <Spinner size={14} />}
+          {canEditGroups && (
+            <div className="ms-auto flex flex-wrap items-center gap-2">
+              <AddToGroupMenu
+                groups={groups}
+                busy={groupBusy}
+                placement="down"
+                onAdd={onAddSelectionToGroup}
+                onManage={onManageGroups}
+              />
+              <button
+                type="button"
+                onClick={onCreateGroup}
+                disabled={groupBusy}
+                title="שמירת הנמענים שנבחרו כקבוצה ידנית חדשה"
+                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-[var(--color-border)] bg-white px-3 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-60"
+              >
+                <PlusGlyph />
+                קבוצה מהבחירה
+              </button>
+              <button
+                type="button"
+                onClick={onManageGroups}
+                className="inline-flex h-9 items-center rounded-[8px] px-3 text-[13px] font-medium text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-primary-bg)]"
+              >
+                ניהול קבוצות
+              </button>
+            </div>
+          )}
         </div>
+        {groups.length === 0 ? (
+          <p className="px-3 py-3 text-[12.5px] text-[var(--color-fg-muted)]">
+            אין קבוצות עדיין. בחרו נמענים ושמרו אותם כקבוצה, או צרו קבוצה לפי
+            כללים בניהול הקבוצות.
+          </p>
+        ) : (
+          <ul className="scrollbar-modern max-h-[200px] overflow-y-auto">
+            {groups.map((g) => {
+              const ids = groupIndex.get(g.id) ?? [];
+              let inSelection = 0;
+              for (const id of ids) if (selected.has(id)) inSelection++;
+              const allIn = ids.length > 0 && inSelection === ids.length;
+              return (
+                <li
+                  key={g.id}
+                  className="flex items-center gap-2 border-b border-[var(--color-border-soft)] px-3 py-2 last:border-b-0"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13.5px] font-medium text-[var(--color-fg)]">
+                      {g.name}
+                    </span>
+                    <span className="block truncate text-[11.5px] text-[var(--color-fg-muted)]">
+                      {g.kind === "dynamic" ? "לפי כללים" : "רשימה ידנית"} ·{" "}
+                      {ids.length} נמענים כשירים
+                      {g.memberCount > ids.length
+                        ? ` מתוך ${g.memberCount}`
+                        : ""}
+                      {inSelection > 0 ? ` · ${inSelection} נבחרו` : ""}
+                    </span>
+                  </span>
+                  {inSelection > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveGroup(g.id)}
+                      aria-label={`הסרת חברי הקבוצה ${g.name} מהבחירה`}
+                      className="h-8 shrink-0 rounded-lg px-2.5 text-[12.5px] font-medium text-[#B3261E] transition-colors hover:bg-[#FFE0E2]"
+                    >
+                      הסרה
+                    </button>
+                  )}
+                  {!allIn && (
+                    <button
+                      type="button"
+                      onClick={() => onAddGroup(g.id)}
+                      disabled={ids.length === 0}
+                      aria-label={`הוספת חברי הקבוצה ${g.name} לבחירה`}
+                      className="h-8 shrink-0 rounded-lg border border-[var(--color-primary)] px-2.5 text-[12.5px] font-semibold text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-primary-bg)] disabled:cursor-not-allowed disabled:border-[var(--color-border)] disabled:text-[var(--color-fg-subtle)] disabled:hover:bg-transparent"
+                    >
+                      הוספה
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
-        <div className="w-[150px] shrink-0">
+      {/* Filters — visible labels (Spec 8 §18). `Dropdown`'s trigger is
+          `w-full`, so each one is boxed: two columns on a phone, fixed
+          widths from `sm` up. */}
+      <div className="grid grid-cols-2 items-end gap-2 sm:flex sm:flex-wrap">
+        <label className="block min-w-0 sm:w-[170px]">
+          <span className="mb-1 block text-[12px] font-semibold text-[var(--color-fg-muted)]">
+            סוג איש קשר
+          </span>
           <Dropdown
             size="sm"
-            ariaLabel="סנן לפי סוג"
+            ariaLabel="סוג איש קשר"
             value={typeFilter}
             onChange={onTypeFilter}
             options={[
@@ -1138,12 +1373,15 @@ function StepRecipients({
               ...CONTACT_TYPES.map((t) => ({ value: t.value, label: t.label })),
             ]}
           />
-        </div>
+        </label>
 
-        <div className="w-[150px] shrink-0">
+        <label className="block min-w-0 sm:w-[170px]">
+          <span className="mb-1 block text-[12px] font-semibold text-[var(--color-fg-muted)]">
+            סטטוס
+          </span>
           <Dropdown
             size="sm"
-            ariaLabel="סנן לפי סטטוס"
+            ariaLabel="סטטוס"
             value={statusFilter}
             onChange={onStatusFilter}
             options={[
@@ -1151,7 +1389,7 @@ function StepRecipients({
               ...statusOptions.map((s) => ({ value: s, label: s })),
             ]}
           />
-        </div>
+        </label>
 
         {filtersActive && (
           <button
@@ -1160,7 +1398,7 @@ function StepRecipients({
               onTypeFilter("");
               onStatusFilter("");
             }}
-            className="rounded-full px-3 py-1.5 text-[12px] font-medium text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-primary-bg)]"
+            className="col-span-2 justify-self-start rounded-full px-3 py-1.5 text-[12px] font-medium text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-primary-bg)]"
           >
             נקה סינון
           </button>
@@ -1191,7 +1429,10 @@ function StepRecipients({
           </span>
         </button>
 
-        <div className="scrollbar-modern max-h-[340px] overflow-y-auto">
+        <div
+          onScroll={onListScroll}
+          className="scrollbar-modern max-h-[340px] overflow-y-auto"
+        >
           {contacts.length === 0 ? (
             <div className="px-4 py-10 text-center">
               <p className="text-[13px] font-medium text-[var(--color-fg)]">
@@ -1204,7 +1445,7 @@ function StepRecipients({
               </p>
             </div>
           ) : (
-            contacts.map((c) => {
+            visibleContacts.map((c) => {
               const eligible = isEligible(c);
               const handle = channel === "whatsapp" ? c.phone : c.email;
               const isChecked = eligible && selected.has(c.id);
@@ -1260,11 +1501,20 @@ function StepRecipients({
               );
             })
           )}
+          {limit < contacts.length && (
+            <button
+              type="button"
+              onClick={showMore}
+              className="w-full py-3 text-[12.5px] font-medium text-[var(--color-primary-accessible)] transition-colors hover:bg-[var(--color-bg-soft)]"
+            >
+              הצגת עוד ({contacts.length - limit})
+            </button>
+          )}
         </div>
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[14px] text-[var(--color-fg)]">
+        <p className="text-[14px] text-[var(--color-fg)]" aria-live="polite">
           נבחרו{" "}
           <span className="font-semibold text-[var(--color-primary-accessible)]">
             {selectedCount}
@@ -1557,7 +1807,7 @@ function StepBatchAndSend({
         <div className="rounded-xl bg-[#FFF7E5] px-4 py-3 text-[13px] leading-relaxed text-[#92600A]">
           <p className="font-bold">שימו לב — API לא רשמי</p>
           <p>
-            השליחה מתבצעת דרך API לא רשמי של WhatsApp. שליחת כמויות גדולות של
+            השליחה מתבצעת דרך API לא רשמי של וואטסאפ. שליחת כמויות גדולות של
             הודעות מהר מדי עלולה לגרום לחסימת המספר שלך. מומלץ להשתמש במנות
             קטנות ובהשהיות ארוכות בין המנות.
           </p>
@@ -1650,7 +1900,7 @@ function ActiveBroadcastPanel({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
-            תפוצת {b.channel === "whatsapp" ? "WhatsApp" : "אימייל"}
+            תפוצת {b.channel === "whatsapp" ? "וואטסאפ" : "אימייל"}
           </h2>
           <span
             className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${chip.cls}`}
@@ -1740,9 +1990,8 @@ function ActiveBroadcastPanel({
  * already loaded with the list (`message`, `recipients`); it just was not
  * rendered anywhere.
  */
-/** Sentinel for the "create a group" row inside the groups dropdown. Prefixed
- *  so it can never collide with a real group's uuid. */
-const NEW_GROUP_OPTION = "__new_group__";
+/** Spec 8 §18 — recipient rows mounted per scroll step. */
+const RECIPIENT_STEP = 150;
 
 /** Matches the shape `useToast` exposes. */
 type ShowToast = (arg: string | { message: string; variant?: "error" }) => void;

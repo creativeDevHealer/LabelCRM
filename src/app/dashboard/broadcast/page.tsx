@@ -1,5 +1,4 @@
 import { BroadcastView } from "@/components/dashboard/BroadcastView";
-import { billingReadAllowed } from "@/lib/billing/access";
 import { listUserIntegrations } from "@/lib/db/integrations";
 import { hasFeature } from "@/lib/entitlements/server";
 import { FeatureUpgradeState } from "@/components/dashboard/FeatureUpgradeState";
@@ -13,10 +12,19 @@ import { FeatureUpgradeState } from "@/components/dashboard/FeatureUpgradeState"
  * server actions, which do their own billing gating.
  */
 export default async function BroadcastPage() {
+  // Spec 8 §21 — the plan check and the Gmail lookup are independent; they
+  // used to run back to back (plan → billing check → integrations). The
+  // integrations read gates itself (empty without read access) and is simply
+  // unused on the upgrade screen.
+  const [included, integrations] = await Promise.all([
+    hasFeature("broadcasts"),
+    listUserIntegrations(),
+  ]);
+
   // §8.5 — "Broadcasts unavailable" on בסיסי. Same upgrade state the projects
   // screen uses, for the same reason: an empty composer would invite the user
   // to build a campaign the plan will refuse to send.
-  if (!(await hasFeature("broadcasts"))) {
+  if (!included) {
     return (
       <FeatureUpgradeState
         featureName="תפוצות"
@@ -31,8 +39,6 @@ export default async function BroadcastPage() {
     );
   }
 
-  const canRead = await billingReadAllowed();
-  const integrations = canRead ? await listUserIntegrations() : [];
   const gmail = integrations.find((i) => i.integrationId === "gmail");
   const gmailEmail =
     typeof gmail?.config?.email === "string" ? gmail.config.email : "";

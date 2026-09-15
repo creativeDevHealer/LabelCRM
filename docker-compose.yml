@@ -4,7 +4,7 @@
 #   npm run waha:logs     follow logs (watch the QR pairing here if needed)
 #   npm run waha:down     stop it (sessions survive — they're in a volume)
 #
-# Values come from .env. Only the two variables below are passed in: the
+# Values come from .env. Only the variables below are passed in: the
 # container must NOT see the app's Supabase / payment / OpenAI secrets, so this
 # deliberately does not use `env_file: .env`, which would hand it everything.
 #
@@ -39,12 +39,48 @@ services:
       WAHA_DASHBOARD_ENABLED: "${WAHA_DASHBOARD_ENABLED:-false}"
       WAHA_DASHBOARD_USERNAME: "${WAHA_DASHBOARD_USERNAME:-admin}"
       WAHA_DASHBOARD_PASSWORD: "${WAHA_DASHBOARD_PASSWORD:-}"
+
+      # --- Media: voice notes, images, files (Spec 8 §13.2) -----------------
+      #
+      # WAHA writes this into the `media.url` of every webhook event. Unset, it
+      # is http://localhost:3000 — an address only the container itself can
+      # reach. The app no longer depends on it (it keeps the /api/files/ path
+      # and re-bases it onto its own WAHA_BASE_URL), but set it anyway to the
+      # address the app uses to reach WAHA, so the URLs WAHA hands out are true.
+      # It is the same variable the app reads, hence passed straight through;
+      # on the VPS set WAHA_BASE_URL=https://waha.uselabel.io in this .env.
+      WAHA_BASE_URL: "${WAHA_BASE_URL:-http://localhost:3001}"
+      # Download attachments into webhook events and for API calls (the media
+      # proxy re-downloads through the API when a file has aged off). Defaults
+      # to true in this image — pinned so an upgrade cannot silently turn it
+      # off. Checked against gows-2026.7.2's code: this is the only
+      # download-media switch it reads (there is no WAHA_EVENTS_/WAHA_API_
+      # variant). WHATSAPP_FILES_MIMETYPES would limit which types download.
+      WHATSAPP_DOWNLOAD_MEDIA: "true"
+      # The app copies each file into Supabase Storage seconds after the
+      # webhook, so WAHA only has to hold it long enough to cover a webhook
+      # outage. The default is 180 seconds; a day is a comfortable margin
+      # without letting the disk grow forever (0 would keep files forever).
+      WHATSAPP_FILES_FOLDER: /app/.media
+      WHATSAPP_FILES_LIFETIME: "${WAHA_FILES_LIFETIME:-86400}"
     volumes:
       # CRITICAL: without this, a container restart wipes every session and
       # every connected customer has to re-scan their QR code.
       - waha-sessions:/app/.sessions
+      # Received files. Without a volume they sit in /tmp inside the container
+      # and a restart deletes any the app has not copied yet.
+      - waha-media:/app/.media
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/health"]
+      # The image has no wget (the old check failed forever and the container
+      # always read "unhealthy"), and /health needs the API key. /ping is open,
+      # and node is what WAHA itself runs on.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://localhost:3000/ping').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
       interval: 30s
       timeout: 5s
       retries: 5
@@ -52,3 +88,4 @@ services:
 
 volumes:
   waha-sessions:
+  waha-media:

@@ -13,6 +13,11 @@ import {
   AssistantRevenueChart,
   type RevenueChartPoint,
 } from "@/components/dashboard/assistant/AssistantRevenueChart";
+import { AiOrb } from "@/components/dashboard/assistant/AiOrb";
+import {
+  ASSISTANT_QUICK_ACTIONS,
+  type AssistantQuickActionIcon,
+} from "@/components/dashboard/assistant/quick-actions";
 
 /**
  * Message shape. `kind` controls how the bubble renders:
@@ -140,15 +145,6 @@ function turnsFromToolResults(turns: ChatTurn[]): Message[] {
 /** Window event the assistant sidebar fires to prefill the composer
  *  (e.g. the per-task "עזרה מה-AI" wand). detail = the prompt string. */
 export const ASSISTANT_PREFILL_EVENT = "labelcrm:assistant-prefill";
-
-/** Quick-action pills along the empty state. Each `seed` is the user
- *  prompt that gets inserted into the chat when the chip is clicked. */
-const QUICK_ACTIONS: { label: string; seed: string; icon: "calendar" | "mail" | "plus" | "sparkle" }[] = [
-  { label: "סיכום הכנסות", seed: "סכם את ההכנסות של הרבעון האחרון", icon: "sparkle" },
-  { label: "טופס ליד מהיר", seed: "צור לי טופס ליד מהיר", icon: "plus" },
-  { label: "כתיבת מייל", seed: "עזור לי לכתוב מייל ללקוח", icon: "mail" },
-  { label: "לוז יומי", seed: "סכם לי את הלוז של היום", icon: "calendar" },
-];
 
 export function AssistantChat({
   firstName,
@@ -299,6 +295,14 @@ export function AssistantChat({
         )}
       </div>
 
+      {/* Spec 8 §4.3 — the quick actions used to live only in the empty
+          state, and history is shared with the widget, so anyone who had
+          ever asked anything never saw them again. Once a conversation
+          exists they sit as a strip above the composer instead. */}
+      {!empty && (
+        <QuickActionStrip onPick={(seed) => void send(seed)} disabled={sending} />
+      )}
+
       <ChatInput
         value={input}
         onChange={setInput}
@@ -329,7 +333,7 @@ function EmptyState({
   const greeting = greetingForNow();
   return (
     <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center sm:px-6 sm:py-10">
-      <OrbHero />
+      <AiOrb size={128} />
       <h2 className="mt-6 text-[22px] sm:text-[28px] font-bold leading-tight text-[var(--color-fg)]">
         {greeting} {firstName ? `${firstName},` : ""}
         <br />
@@ -341,7 +345,7 @@ function EmptyState({
       </p>
 
       <div className="mt-8 flex flex-wrap items-center justify-center gap-2.5">
-        {QUICK_ACTIONS.map((q) => (
+        {ASSISTANT_QUICK_ACTIONS.map((q) => (
           <button
             key={q.label}
             type="button"
@@ -353,6 +357,37 @@ function EmptyState({
           </button>
         ))}
       </div>
+    </div>
+  );
+}
+
+/** The same four actions as the empty state, as a single scrollable row so
+ *  they cost one line of height in the widget's small panel. */
+function QuickActionStrip({
+  onPick,
+  disabled,
+}: {
+  onPick: (seed: string) => void;
+  disabled: boolean;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="פעולות מהירות"
+      className="-mx-1 flex shrink-0 gap-2 overflow-x-auto px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    >
+      {ASSISTANT_QUICK_ACTIONS.map((q) => (
+        <button
+          key={q.label}
+          type="button"
+          onClick={() => onPick(q.seed)}
+          disabled={disabled}
+          className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--color-border-soft)] bg-white px-3 text-[12px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+        >
+          <QuickActionIcon kind={q.icon} />
+          <span>{q.label}</span>
+        </button>
+      ))}
     </div>
   );
 }
@@ -830,30 +865,6 @@ function ToolChipIcon({ mutated }: { mutated: boolean }) {
  * Glyphs
  * ========================================================================= */
 
-function OrbHero() {
-  // Iridescent sphere that anchors the empty state. Pure CSS gradient
-  // shell with a soft white highlight — no inner glyph, the orb is the
-  // whole brand mark on this surface.
-  return (
-    <div className="relative h-32 w-32">
-      <span
-        aria-hidden="true"
-        className="absolute inset-0 rounded-full"
-        style={{
-          background:
-            "radial-gradient(circle at 30% 30%, #C7B8FF, #91A4FF 40%, #FFB6C1 75%, #B6E0FF 100%)",
-          boxShadow:
-            "0 24px 60px -10px rgba(140, 120, 255, 0.45), inset 0 -10px 20px rgba(255,255,255,0.5)",
-        }}
-      />
-      <span
-        aria-hidden="true"
-        className="absolute left-3 top-3 h-8 w-8 rounded-full bg-white/70 blur-md"
-      />
-    </div>
-  );
-}
-
 /**
  * Label.AI sparkle ring next to every assistant bubble.
  *
@@ -878,11 +889,7 @@ function SparkleRing({ pulse }: { pulse?: boolean }) {
   );
 }
 
-function QuickActionIcon({
-  kind,
-}: {
-  kind: "calendar" | "mail" | "plus" | "sparkle";
-}) {
+function QuickActionIcon({ kind }: { kind: AssistantQuickActionIcon }) {
   const p = {
     width: 14,
     height: 14,
@@ -903,11 +910,17 @@ function QuickActionIcon({
           <path d="M3 10h18M8 3v4M16 3v4" />
         </svg>
       );
-    case "mail":
+    case "tasks":
       return (
         <svg {...p}>
-          <rect x="3" y="5" width="18" height="14" rx="2" />
-          <path d="m3 7 9 6 9-6" />
+          <path d="m4 7 2 2 4-4M4 16l2 2 4-4M14 7h6M14 17h6" />
+        </svg>
+      );
+    case "leads":
+      return (
+        <svg {...p}>
+          <circle cx="10" cy="8" r="4" />
+          <path d="M3 20a7 7 0 0 1 14 0M19 8v6M16 11h6" />
         </svg>
       );
     case "plus":
@@ -915,18 +928,6 @@ function QuickActionIcon({
         <svg {...p}>
           <path d="M12 5v14M5 12h14" />
         </svg>
-      );
-    case "sparkle":
-      // Use the same Label.AI mark as the SparkleRing so the assistant
-      // surface speaks one visual language end-to-end.
-      return (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src="/assets/ai-icon.svg"
-          alt=""
-          aria-hidden="true"
-          className="h-3.5 w-3.5"
-        />
       );
   }
 }

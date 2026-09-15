@@ -32,8 +32,16 @@ import {
   normaliseWahaMessage,
   resolveLidPhone,
 } from "@/lib/waha/client";
-import { phoneFromChatId, pushNameFrom } from "@/lib/waha/messages";
+import {
+  fillMissingMedia,
+  phoneFromChatId,
+  pushNameFrom,
+} from "@/lib/waha/messages";
 import { repairChatIdentities } from "@/lib/waha/chat-identity";
+import {
+  isMissingMediaColumnError,
+  messagePreviewText,
+} from "@/lib/whatsapp/media";
 
 /**
  * How much to bring over.
@@ -132,9 +140,14 @@ export async function importWhatsAppHistory(opts: {
       continue;
     }
 
+    // Spec 8 §13.2 — the type is now derived from the engine data (see
+    // lib/whatsapp/media), so a voice note arrives as "ptt" rather than as a
+    // bodiless "chat". The old filter (`body !== null || type !== "chat"`)
+    // dropped those outright, or kept them as empty text when GOWS sent "".
+    // An empty text message is protocol noise and is still skipped.
     const messages = raw
       .map(normaliseWahaMessage)
-      .filter((m) => m.id && (m.body !== null || m.type !== "chat"));
+      .filter((m) => m.id && (m.body || m.type !== "chat"));
     if (messages.length === 0) continue;
 
     // Same LID problem as the live webhook path: a `@lid` conversation carries
@@ -202,29 +215,66 @@ export async function importWhatsAppHistory(opts: {
       external_id: m.id,
       chat_id: chat.chatId,
       direction: m.fromMe ? "out" : "in",
-      body: m.body,
+      body: m.body || null,
       message_type: m.type,
+      // Spec 8 §13.2 — WAHA's file address when there is one. With
+      // `downloadMedia=false` there usually is not; the media proxy asks WAHA
+      // for the file the first time someone opens the message, then keeps a
+      // copy of its own.
+      media_url: m.mediaUrl,
       // Group threads need per-line attribution; a 1:1 thread does not, and
       // storing the counterparty's name on every row would be noise.
       sender_name: isGroup && !m.fromMe ? m.senderName : null,
       sent_at: toIso(m.timestamp),
       raw: m as unknown as Record<string, unknown>,
     }));
+    const rowsWithMedia = rows.map((r, i) => ({
+      ...r,
+      media_mimetype: messages[i].mediaMimetype,
+      media_filename: messages[i].mediaFilename,
+    }));
 
     // One statement per chat, ignoring anything already present. The webhook
     // may have stored some of these already; those rows win and are untouched.
-    const { data: inserted, error: msgErr } = await admin
+    const upsertOpts = {
+      onConflict: "workspace_user_id,external_id",
+      ignoreDuplicates: true,
+    };
+    let result = await admin
       .from("whatsapp_messages")
-      .upsert(rows, {
-        onConflict: "workspace_user_id,external_id",
-        ignoreDuplicates: true,
-      })
+      .upsert(rowsWithMedia, upsertOpts)
       .select("id");
+    if (result.error && isMissingMediaColumnError(result.error)) {
+      // §13.2 migration not applied yet — import without the new columns.
+      result = await admin
+        .from("whatsapp_messages")
+        .upsert(rows, upsertOpts)
+        .select("id");
+    }
+    const { data: inserted, error: msgErr } = result;
     if (msgErr) {
       console.error("[waha-history] message upsert failed", msgErr.message);
       continue;
     }
     importedMessages += inserted?.length ?? 0;
+
+    // "Untouched" with one exception — Spec 8 §13.2. A voice note an earlier
+    // build stored as text gets its real type and media fields filled in, so
+    // re-syncing repairs an inbox imported before the fix. Only when some
+    // rows already existed: a first import has nothing to repair.
+    if ((inserted?.length ?? 0) < rows.length) {
+      await fillMissingMedia(
+        admin,
+        opts.workspaceUserId,
+        messages.map((m) => ({
+          externalId: m.id,
+          messageType: m.type,
+          mediaUrl: m.mediaUrl,
+          mimetype: m.mediaMimetype,
+          filename: m.mediaFilename,
+        })),
+      );
+    }
 
     // Advance the conversation preview only if history is genuinely newer than
     // whatever the webhook already recorded — importing an old thread must not
@@ -235,7 +285,7 @@ export async function importWhatsAppHistory(opts: {
       .from("whatsapp_chats")
       .update({
         last_message_at: newestIso,
-        last_message_text: last?.body ?? null,
+        last_message_text: last ? messagePreviewText(last.type, last.body) : null,
         updated_at: new Date().toISOString(),
       })
       .eq("id", chatRow.id)

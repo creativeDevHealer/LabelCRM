@@ -25,9 +25,10 @@ import { processLeadgenChange } from "@/lib/facebook/lead-processor";
 type Captured = { table: string; op: string; payload: unknown };
 
 function mockAdmin(opts: {
-  contactStatuses?: { name: string; system_type: string }[];
+  contactStatuses?: { name: string; position?: number; system_type?: string }[];
   pageTeamId?: string | null;
   existingContact?: { id: string } | null;
+  stages?: { key: string; type?: string }[];
 }) {
   const captured: Captured[] = [];
 
@@ -64,7 +65,7 @@ function mockAdmin(opts: {
           data: [
             {
               id: "pipeline-1",
-              stages: [{ key: "new_lead", type: "start" }],
+              stages: opts.stages ?? [{ key: "new_lead", type: "start" }],
             },
           ],
           error: null,
@@ -144,11 +145,11 @@ beforeEach(() => {
 });
 
 describe("Facebook lead → contact status resolution", () => {
-  it("uses the team's start status", async () => {
+  it("uses the first status in the team's list", async () => {
     const { captured } = mockAdmin({
       contactStatuses: [
-        { name: "חדש", system_type: "start" },
-        { name: "בטיפול", system_type: "in_progress" },
+        { name: "חדש", position: 0 },
+        { name: "בטיפול", position: 1 },
       ],
     });
     await processLeadgenChange(CHANGE);
@@ -158,21 +159,32 @@ describe("Facebook lead → contact status resolution", () => {
   it("prefers a status literally named 'ליד חדש' when the team has one", async () => {
     const { captured } = mockAdmin({
       contactStatuses: [
-        { name: "חדש", system_type: "start" },
-        { name: "ליד חדש", system_type: "in_progress" },
+        { name: "חדש", position: 0 },
+        { name: "ליד חדש", position: 1 },
       ],
     });
     await processLeadgenChange(CHANGE);
     expect(contactInsert(captured)?.status).toBe("ליד חדש");
   });
 
-  it("falls back to a real configured status when no start status exists", async () => {
-    // A team may delete its 'start' status. Landing the lead on the first
-    // configured column beats inventing a name the team never set up.
+  it("ignores the hidden category — list order decides (Spec 8 §10)", async () => {
+    // The old rule hunted for the status tagged 'start', so a team whose
+    // first column carried another category saw leads land mid-list.
     const { captured } = mockAdmin({
       contactStatuses: [
-        { name: "פוטנציאלי", system_type: "in_progress" },
-        { name: "בטיפול", system_type: "in_progress" },
+        { name: "פוטנציאלי", position: 0, system_type: "in_progress" },
+        { name: "חדש", position: 1, system_type: "start" },
+      ],
+    });
+    await processLeadgenChange(CHANGE);
+    expect(contactInsert(captured)?.status).toBe("פוטנציאלי");
+  });
+
+  it("orders by position even if the rows arrive out of order", async () => {
+    const { captured } = mockAdmin({
+      contactStatuses: [
+        { name: "בטיפול", position: 1 },
+        { name: "פוטנציאלי", position: 0 },
       ],
     });
     await processLeadgenChange(CHANGE);
@@ -198,10 +210,25 @@ describe("Facebook lead → contact status resolution", () => {
   });
 });
 
+describe("Facebook lead → pipeline item", () => {
+  it("starts in the board's first status, not the first 'start'-tagged one", async () => {
+    const { captured } = mockAdmin({
+      contactStatuses: [{ name: "חדש", position: 0 }],
+      stages: [
+        { key: "inbox", type: "process" },
+        { key: "new_lead", type: "start" },
+      ],
+    });
+    await processLeadgenChange(CHANGE);
+    const item = captured.find((c) => c.table === "pipeline_items");
+    expect((item?.payload as Record<string, unknown>).stage_key).toBe("inbox");
+  });
+});
+
 describe("Facebook lead → contact mapping", () => {
   it("creates the contact as a lead with the mapped fields", async () => {
     const { captured } = mockAdmin({
-      contactStatuses: [{ name: "חדש", system_type: "start" }],
+      contactStatuses: [{ name: "חדש", position: 0 }],
     });
     await processLeadgenChange(CHANGE);
     const row = contactInsert(captured)!;
@@ -214,7 +241,7 @@ describe("Facebook lead → contact mapping", () => {
 
   it("does not create a second contact when one already matches", async () => {
     const { captured } = mockAdmin({
-      contactStatuses: [{ name: "חדש", system_type: "start" }],
+      contactStatuses: [{ name: "חדש", position: 0 }],
       existingContact: { id: "existing-contact" },
     });
     await processLeadgenChange(CHANGE);

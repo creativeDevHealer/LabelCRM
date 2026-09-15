@@ -19,6 +19,13 @@
  * Docs: https://waha.devlike.pro/docs/how-to/sessions/
  */
 
+import {
+  deriveMessageType,
+  isMediaType,
+  mediaFilenameFrom,
+  mediaMimetypeFrom,
+} from "@/lib/whatsapp/media";
+
 const SESSION_PREFIX = "w-";
 
 /** Session lifecycle states reported by WAHA. */
@@ -104,10 +111,13 @@ async function waha<T>(path: string, opts: RequestOpts = {}): Promise<T | null> 
 
 /* -------------------- Session lifecycle -------------------- */
 
+type WebhookConfig = { url?: string; events?: string[] } & Record<string, unknown>;
+
 type SessionResponse = {
   name: string;
   status: WahaSessionStatus;
   me?: { id?: string; pushName?: string } | null;
+  config?: ({ webhooks?: WebhookConfig[] | null } & Record<string, unknown>) | null;
 };
 
 /**
@@ -130,6 +140,15 @@ export async function ensureSession(session: string): Promise<WahaSessionStatus>
     return "STARTING";
   }
 
+  // Spec 8 §13.2 — config is only written when a session is CREATED, so every
+  // session made before an events change keeps the old list forever. Bring it
+  // up to date here (a connect click) as well as from the health cron.
+  try {
+    await syncSessionWebhook(session, existing);
+  } catch (err) {
+    console.warn("[waha] webhook config sync failed", err);
+  }
+
   // A stopped or failed session needs an explicit start before a QR appears.
   if (existing.status === "STOPPED" || existing.status === "FAILED") {
     await waha(`/api/sessions/${encodeURIComponent(session)}/start`, { method: "POST" });
@@ -137,6 +156,17 @@ export async function ensureSession(session: string): Promise<WahaSessionStatus>
   }
   return existing.status;
 }
+
+/**
+ * The events the CRM consumes — fewer events, less noise, less load.
+ *
+ * Spec 8 §13.2: `message.any` rather than `message`. `message` is inbound
+ * only, so a voice note recorded on the phone itself — or any reply typed
+ * there — never reached the inbox. `message.any` is the same payload plus
+ * the account's own messages (`fromMe: true`), which the webhook stores as
+ * outgoing and never counts as unread.
+ */
+export const WEBHOOK_EVENTS = ["message.any", "session.status", "message.ack"];
 
 /** Webhook block attached to every session we create. */
 function sessionConfig(): Record<string, unknown> {
@@ -147,13 +177,78 @@ function sessionConfig(): Record<string, unknown> {
     webhooks: [
       {
         url,
-        // Only what the CRM consumes — fewer events, less noise, less load.
-        events: ["message", "session.status", "message.ack"],
+        events: [...WEBHOOK_EVENTS],
         ...(hmacKey ? { hmac: { key: hmacKey } } : {}),
         retries: { policy: "exponential", delaySeconds: 2, attempts: 5 },
       },
     ],
   };
+}
+
+/**
+ * Does a session's stored webhook config miss our URL or any of our events?
+ *
+ * Deliberately blind to the HMAC key and retry policy: WAHA may not echo a
+ * secret back, and comparing it would mark every session outdated on every
+ * check — and each update restarts the session.
+ */
+export function webhookNeedsUpdate(
+  current: WebhookConfig[] | null | undefined,
+  wantedUrl: string,
+  wantedEvents: readonly string[] = WEBHOOK_EVENTS,
+): boolean {
+  const hook = (current ?? []).find((w) => w?.url === wantedUrl);
+  if (!hook) return true;
+  const events = new Set(hook.events ?? []);
+  return wantedEvents.some((e) => !events.has(e));
+}
+
+/** States in which a restart would cost the user something they are doing. */
+const DO_NOT_RESTART: WahaSessionStatus[] = [
+  "STARTING",
+  "SCAN_QR_CODE",
+  "PASSKEY_REQUIRED",
+  "PASSKEY_CONFIRMATION_REQUIRED",
+];
+
+/**
+ * Bring an existing session's webhook config up to date — Spec 8 §13.2.
+ *
+ * `PUT /api/sessions/{name}` replaces the config, and WAHA stops and starts a
+ * running session to apply it: a few seconds' reconnect, no QR re-scan (the
+ * pairing lives in the sessions volume). That is why this only acts when the
+ * config is actually outdated, and never mid-pairing, where a restart would
+ * invalidate the QR the user is looking at.
+ *
+ * Other config (proxy, engine options) is carried over untouched.
+ */
+export async function syncSessionWebhook(
+  session: string,
+  known?: SessionResponse | null,
+): Promise<"updated" | "current" | "skipped"> {
+  const wanted = (sessionConfig().webhooks as WebhookConfig[] | undefined)?.[0];
+  if (!wanted?.url) return "skipped";
+
+  const current =
+    known ??
+    (await waha<SessionResponse>(`/api/sessions/${encodeURIComponent(session)}`, {
+      tolerate: [404],
+    }));
+  if (!current) return "skipped";
+  if (!webhookNeedsUpdate(current.config?.webhooks, wanted.url)) return "current";
+  if (DO_NOT_RESTART.includes(current.status)) return "skipped";
+
+  await waha(`/api/sessions/${encodeURIComponent(session)}`, {
+    method: "PUT",
+    body: {
+      name: session,
+      // Replaces every webhook, not just ours: an old URL of ours left in
+      // place would double-deliver every event.
+      config: { ...(current.config ?? {}), webhooks: [wanted] },
+    },
+  });
+  console.info("[waha] webhook config updated", session);
+  return "updated";
 }
 
 export async function getSessionStatus(
@@ -434,6 +529,51 @@ export async function sendMedia(
 }
 
 /**
+ * The address to fetch a WAHA media URL from — Spec 8 §13.2.
+ *
+ * WAHA builds `media.url` from ITS OWN idea of its address (its own
+ * WAHA_BASE_URL, default http://localhost:3000). The check this replaces
+ * required the URL to start with the APP's WAHA_BASE_URL, which it only did if
+ * both sides happened to be configured identically — so in practice every
+ * inbound attachment, voice notes included, was refused and 404'd.
+ *
+ * So only the path is taken from the URL, and only an `/api/files/` path; the
+ * host is always the configured WAHA server. `media_url` comes from a webhook
+ * payload, which is attacker-influenced input, and this stays the SSRF guard
+ * it was: a forged URL can at most name another file on our own WAHA, never
+ * another host.
+ */
+export function rebaseWahaFileUrl(url: string, base: string): string | null {
+  if (!base) return null;
+  let parsed: URL;
+  try {
+    // Absolute and relative ("/api/files/…") URLs both resolve.
+    parsed = new URL(url, `${base}/`);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  // `URL` has already collapsed "." and ".." segments, so a plain traversal
+  // cannot climb out of /api/files/ and still pass this prefix check…
+  const path = parsed.pathname;
+  if (!path.startsWith("/api/files/")) return null;
+  // …but one hidden behind an encoded slash survives until WAHA decodes it.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+  if (
+    decoded.includes("\\") ||
+    decoded.split("/").some((s) => s === ".." || s === ".")
+  ) {
+    return null;
+  }
+  return `${base}${path}`;
+}
+
+/**
  * Fetch a media file from the WAHA server on the browser's behalf.
  *
  * WAHA serves media from its own host behind the admin `X-Api-Key`, which is a
@@ -452,19 +592,19 @@ export async function fetchMedia(
   const base = baseUrl();
   if (!key || !base) return null;
 
-  // Only ever fetch from the configured WAHA server. `media_url` comes from a
-  // webhook payload, and a payload is attacker-influenced input: without this
-  // check the proxy would fetch any URL a forged webhook chose to store, with
-  // our credentials attached — an SSRF straight out of the CRM.
-  if (!url.startsWith(`${base}/`)) {
-    console.warn("[waha] refusing to proxy off-server media", url);
+  // Only ever fetch from the configured WAHA server, and only its files —
+  // see `rebaseWahaFileUrl`. Without this the proxy would fetch any URL a
+  // forged webhook chose to store, with our credentials attached.
+  const target = rebaseWahaFileUrl(url, base);
+  if (!target) {
+    console.warn("[waha] refusing to proxy non-file media URL", url);
     return null;
   }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 20_000);
   try {
-    const resp = await fetch(url, {
+    const resp = await fetch(target, {
       headers: { "X-Api-Key": key },
       cache: "no-store",
       signal: controller.signal,
@@ -540,11 +680,34 @@ export async function listWahaChats(
 }
 
 /**
+ * One message, with its media downloaded — Spec 8 §13.2.
+ *
+ * WAHA fetches the file from WhatsApp's servers again, which is how the media
+ * proxy recovers an attachment that aged off WAHA, or that history import
+ * never asked for. WhatsApp itself keeps media only for a limited time, so a
+ * very old message can come back without a file.
+ *
+ * `tolerate`: an engine without the endpoint, or a message WhatsApp no longer
+ * knows, means "no file", not an error.
+ */
+export async function fetchWahaMessage(
+  session: string,
+  chatId: string,
+  messageId: string,
+): Promise<Record<string, unknown> | null> {
+  return waha<Record<string, unknown>>(
+    `/api/${encodeURIComponent(session)}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}?downloadMedia=true`,
+    { tolerate: [400, 404, 501] },
+  );
+}
+
+/**
  * Recent messages in one conversation, newest-first as WAHA returns them.
  *
  * `downloadMedia=false` on purpose: history import would otherwise pull every
- * image and file on the phone through the WAHA server on connect. Media stays
- * reachable through the live webhook path.
+ * image and file on the phone through the WAHA server on connect. Spec 8
+ * §13.2: each file is fetched instead the first time someone opens it, by the
+ * media proxy (see `fetchWahaMessage`), and kept in our own storage from then.
  */
 export async function fetchWahaChatMessages(
   session: string,
@@ -596,18 +759,29 @@ export function normaliseWahaMessage(raw: Record<string, unknown>): {
   senderName: string | null;
   /** WAHA-hosted media address, when the message carries an attachment. */
   mediaUrl: string | null;
+  /** Spec 8 §13.2 — an attachment, whether or not WAHA downloaded it. */
+  hasMedia: boolean;
+  mediaMimetype: string | null;
+  mediaFilename: string | null;
 } {
-  const media = raw.media as { url?: unknown } | undefined;
+  const media = raw.media as { url?: unknown } | null | undefined;
+  // Spec 8 §13.2 — not `raw.type ?? "chat"`: GOWS leaves a voice note
+  // untyped. See lib/whatsapp/media for where the real type is read from.
+  const type = deriveMessageType(raw);
+  const hasMedia = isMediaType(type);
   return {
     id: serialisedId(raw.id),
     body: typeof raw.body === "string" ? raw.body : null,
     fromMe: raw.fromMe === true,
     timestamp: typeof raw.timestamp === "number" ? raw.timestamp : undefined,
-    type: typeof raw.type === "string" ? raw.type : "chat",
+    type,
     from: serialisedId(raw.from),
     to: serialisedId(raw.to),
     senderName:
       pushNameFrom(raw as { notifyName?: unknown; _data?: unknown }) || null,
-    mediaUrl: typeof media?.url === "string" ? media.url : null,
+    mediaUrl: typeof media?.url === "string" && media.url ? media.url : null,
+    hasMedia,
+    mediaMimetype: hasMedia ? mediaMimetypeFrom(raw, type) : null,
+    mediaFilename: hasMedia ? mediaFilenameFrom(raw) : null,
   };
 }

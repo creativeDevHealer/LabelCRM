@@ -9,6 +9,8 @@ import type {
   CalendarInput,
 } from "@/lib/db/calendar-types";
 import { parseCustomRecurrenceRule } from "@/lib/reminders/occurrence";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
+import { postgrestQuote } from "@/lib/db/postgrest-filter";
 
 export type {
   Calendar,
@@ -168,7 +170,7 @@ function rowToCalendar(r: CalRow): Calendar {
   };
 }
 
-function rowToEvent(r: EventRow): CalendarEvent {
+export function rowToEvent(r: EventRow): CalendarEvent {
   // Coerce unknown legacy values into "none" so a row written before the
   // CHECK constraint can't break consumers that switch on the preset.
   const recurrence = (
@@ -345,68 +347,136 @@ export async function deleteCalendar(
 // Events
 // ---------------------------------------------------------------------------
 
-export async function listCalendarEvents(): Promise<CalendarEvent[]> {
-  if (!(await crmReadAllowed())) return [];
-  const teamId = await getCurrentTeamId();
-  if (!teamId) return [];
+/**
+ * The team's events (optionally narrowed by a PostgREST `or` filter), read
+ * with the column fallbacks below.
+ *
+ * Spec 8 §21 — range-paged: one unpaged select is capped at PostgREST's
+ * max_rows (1,000 on hosted Supabase), and a team with a synced Google
+ * calendar passes that quickly — the calendar silently lost its latest
+ * events. `id` breaks starts_at ties so offset paging can't skip or repeat a
+ * row. A missing column fails the FIRST page, so the fallbacks still trigger
+ * before any row is kept.
+ */
+async function readTeamEvents(
+  teamId: string,
+  orFilter?: string,
+): Promise<CalendarEvent[]> {
   const supabase = await createClient();
+  const run = (select: string) =>
+    fetchAllRows<EventRow>((from, to, withCount) => {
+      let q = supabase
+        .from("calendar_events")
+        .select(select, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId);
+      if (orFilter) q = q.or(orFilter);
+      return q
+        .order("starts_at", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<EventRow>>;
+    });
+  const failure = (r: { error: string | null }) =>
+    r.error ? { message: r.error } : null;
+
   // Try FULL select first. Two-tier fallback: missing source_calendar_id
   // drops only that column (keeps external_id/source intact — they're
   // critical for sync dedup); missing external_id/source drops the
   // rest. Splitting these used to be a single combined flag — and a
   // missing source_calendar_id was silently disabling external_id
   // writes, causing every sync to multiply duplicates.
-  let res = await supabase
-    .from("calendar_events")
-    .select(EVENT_SELECT())
-    .eq("team_id", teamId)
-    .order("starts_at", { ascending: true });
+  let res = await run(EVENT_SELECT());
   if (
     res.error &&
     eventSelectHasParticipants &&
-    isMissingParticipantsError(res.error)
+    isMissingParticipantsError(failure(res))
   ) {
     eventSelectHasParticipants = false;
-    res = await supabase
-      .from("calendar_events")
-      .select(EVENT_SELECT())
-      .eq("team_id", teamId)
-      .order("starts_at", { ascending: true });
+    res = await run(EVENT_SELECT());
   }
-  if (res.error && eventSelectHasMeetLink && isMissingMeetLinkError(res.error)) {
+  if (
+    res.error &&
+    eventSelectHasMeetLink &&
+    isMissingMeetLinkError(failure(res))
+  ) {
     eventSelectHasMeetLink = false;
-    res = await supabase
-      .from("calendar_events")
-      .select(EVENT_SELECT())
-      .eq("team_id", teamId)
-      .order("starts_at", { ascending: true });
+    res = await run(EVENT_SELECT());
   }
   if (
     res.error &&
     eventSelectHasSourceCalendar &&
-    isMissingSourceCalendarError(res.error)
+    isMissingSourceCalendarError(failure(res))
   ) {
     eventSelectHasSourceCalendar = false;
-    res = await supabase
-      .from("calendar_events")
-      .select(EVENT_SELECT())
-      .eq("team_id", teamId)
-      .order("starts_at", { ascending: true });
+    res = await run(EVENT_SELECT());
   }
   if (
     res.error &&
     eventSelectHasSpec91 &&
-    isMissingSpec91ColumnError(res.error)
+    isMissingSpec91ColumnError(failure(res))
   ) {
     eventSelectHasSpec91 = false;
-    res = (await supabase
-      .from("calendar_events")
-      .select(EVENT_SELECT_BASE)
-      .eq("team_id", teamId)
-      .order("starts_at", { ascending: true })) as unknown as typeof res;
+    res = await run(EVENT_SELECT_BASE);
   }
-  if (res.error || !res.data) return [];
-  return (res.data as unknown as EventRow[]).map(rowToEvent);
+  if (res.error) return [];
+  return res.rows.map(rowToEvent);
+}
+
+export async function listCalendarEvents(): Promise<CalendarEvent[]> {
+  if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  return readTeamEvents(teamId);
+}
+
+/**
+ * Spec 8 §21 — the events linked to one contact (`linked_entity` holds the
+ * contact's display name, exactly as the contact drawer matches it), for the
+ * drawer's meetings section. The drawer used to read the team's whole
+ * calendar on every open to show these few.
+ */
+export async function listCalendarEventsLinkedTo(
+  entity: string,
+): Promise<CalendarEvent[]> {
+  if (!entity.trim() || !(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  return readTeamEvents(teamId, `linked_entity.eq.${postgrestQuote(entity)}`);
+}
+
+/**
+ * Spec 8 §21 — the events a single-day view can need, instead of the team's
+ * whole calendar history (the assistant page read every event it had ever
+ * synced to show today's handful).
+ *
+ * A SUPERSET of what `eventsOnDay(events, day)` returns — callers still run
+ * that for the exact answer:
+ *   - any event whose interval overlaps a window of `day` ±1 day (the margin
+ *     absorbs the server/viewer timezone gap and the all-day rule, which
+ *     compares UTC date strings), and
+ *   - any recurring event that started before the window ends — a weekly
+ *     meeting created last year still has an occurrence today.
+ */
+export async function listCalendarEventsAround(
+  day: Date,
+): Promise<CalendarEvent[]> {
+  if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const from = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate() - 1,
+  ).toISOString();
+  const until = new Date(
+    day.getFullYear(),
+    day.getMonth(),
+    day.getDate() + 2,
+  ).toISOString();
+  return readTeamEvents(
+    teamId,
+    `and(starts_at.lt."${until}",ends_at.gt."${from}"),` +
+      `and(recurrence.neq.none,starts_at.lt."${until}")`,
+  );
 }
 
 export async function createCalendarEvent(

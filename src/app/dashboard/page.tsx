@@ -2,7 +2,15 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { billingReadAllowed } from "@/lib/billing/access";
 import { getCurrentProfile } from "@/lib/db/profile";
-import { getDashboardSnapshot, defaultDashboardRange } from "@/lib/db/dashboard";
+import {
+  defaultDashboardRange,
+  emptyDashboardSnapshot,
+  getDashboardSnapshot,
+} from "@/lib/db/dashboard";
+import {
+  EMPTY_DASHBOARD_SETUP,
+  getDashboardSetup,
+} from "@/lib/db/dashboard-setup";
 import { getDashboardLayout } from "@/lib/db/dashboard-layout";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 
@@ -35,23 +43,28 @@ export default async function DashboardPage() {
   }
 
   const userEmail = (claims.email as string | undefined) ?? "";
-  const profile = await getCurrentProfile();
-  const canRead = await billingReadAllowed();
-  // Read with the snapshot, not from the client after mount: a layout that
-  // arrives later means hidden widgets render on every reload and then vanish.
-  const layout = canRead ? await getDashboardLayout() : null;
+  // Spec 8 §21 — everything below is independent, so it runs at once
+  // instead of profile → billing → layout → snapshot in sequence. Each
+  // data read gates itself (crmReadAllowed, memoized with the billing read
+  // gate), and `canRead` still decides what is handed to the view, so a
+  // gated team gets exactly the empty dashboard it got before.
+  //
+  // The layout is read with the snapshot, not from the client after mount:
+  // a layout that arrives later means hidden widgets render on every reload
+  // and then vanish.
+  const [profile, canRead, savedLayout, liveSnapshot, liveSetup] =
+    await Promise.all([
+      getCurrentProfile(),
+      billingReadAllowed(),
+      getDashboardLayout(),
+      getDashboardSnapshot(),
+      getDashboardSetup(),
+    ]);
+  const layout = canRead ? savedLayout : null;
   const snapshot = canRead
-    ? await getDashboardSnapshot()
-    : {
-        kpis: [],
-        leadSources: [],
-        monthlyRevenue: [],
-        urgentTasks: [],
-        upcomingMeetings: [],
-        activePipelineItems: [],
-        aiInsights: [],
-        range: defaultDashboardRange(),
-      };
+    ? liveSnapshot
+    : emptyDashboardSnapshot(defaultDashboardRange());
+  const setup = canRead ? liveSetup : EMPTY_DASHBOARD_SETUP;
 
   // Greeting uses the profile's first name when set, otherwise falls
   // back to the email's local part. Avoids "Hello, undefined!" on
@@ -62,8 +75,10 @@ export default async function DashboardPage() {
   return (
     <DashboardView
       greetingName={greetingName}
+      currentUserName={profile?.full_name?.trim() || "אני"}
       snapshot={snapshot}
       initialLayout={layout}
+      setup={setup}
     />
   );
 }

@@ -119,23 +119,110 @@ disabled and broadcasts on that channel refuse to start with a clear message.
 
 ### Inbound messages
 
-The webhook persists `message` and `message.ack` events into
+The webhook persists `message.any` and `message.ack` events into
 `whatsapp_chats` / `whatsapp_messages` (migration
 `20260731120000_whatsapp_messages.sql`). Notes:
 
+- **`message.any`, not `message`** (Spec 8 §13.2). `message` is inbound only,
+  so anything typed or *recorded* on the phone itself never reached the inbox.
+  `message.any` adds the account's own messages; they render as outgoing and
+  never count as unread. Messages sent through the API (`source: "api"`) are
+  stored only in conversations that already exist — otherwise a broadcast
+  would open a conversation per recipient. Existing sessions move over on
+  their own: a connect click and the 15-minute health cron `PUT` the new
+  webhook config onto any session that still has the old one. WAHA restarts
+  the session to apply it — a few seconds, no QR re-scan — and never while a
+  QR is on screen.
 - **Idempotent.** WAHA retries a failed webhook up to 5 times; writes are keyed
   on the WhatsApp message id, so a redelivery is a no-op and never duplicates a
   line or double-counts unread.
 - **Service-role writes only.** RLS grants SELECT to the workspace's team and
   no INSERT to anyone — nothing in the UI can forge an inbound message.
-- **Group chats are skipped** (`@g.us`). The CRM maps a conversation to a
-  contact, and a group has no single counterparty.
+- **Group chats are stored** with `is_group` and no phone number (QA 31/08 §14).
 - `team_id` is filled by a dedicated trigger that derives it from
   `workspace_user_id`. The shared `fill_team_id()` uses `auth.uid()`, which is
   absent on a service-role webhook write — using it here would leave `team_id`
   null and make every row invisible to RLS.
 
 Run `supabase db push` to apply the migration before deploying.
+
+### Media — voice notes, images, files (Spec 8 §13.2)
+
+How an attachment reaches the bubble:
+
+1. WAHA downloads it and puts `media.url` (`<WAHA's own WAHA_BASE_URL>/api/files/…`)
+   in the webhook event.
+2. The webhook stores the message with its real type and mimetype. A GOWS
+   voice note has **no top-level `type`** — it is read from
+   `_data.Info.MediaType = "ptt"` / `_data.Message.audioMessage.PTT` (see
+   `src/lib/whatsapp/media.ts`). Before this, every voice note was stored as an
+   empty `chat` message, which is why the demo showed none.
+3. After answering WAHA, the webhook copies the file into the private Supabase
+   Storage bucket `whatsapp-media` (`<team_id>/<message id>.<ext>`).
+4. `/api/whatsapp/media/[id]` checks the caller's team, then serves our copy;
+   failing that WAHA's file; failing that it asks WAHA to download it from
+   WhatsApp again (`GET /api/{session}/chats/{chatId}/messages/{id}?downloadMedia=true`)
+   and keeps a copy. It honours `Range` (Safari will not play audio without
+   it) and serves audio/video/images inline.
+
+Imported history has no files at first — the import passes
+`downloadMedia=false` so connecting does not pull every file on the phone.
+Step 4 fetches each one the first time it is opened.
+
+**Required, once:**
+
+- **Supabase:** `supabase db push` for
+  `20260915150000_whatsapp_media_storage.sql`. It adds
+  `media_path / media_mimetype / media_filename`, creates the `whatsapp-media`
+  bucket (private, no policies — only the service role reads it, through the
+  proxy), and re-types voice notes already stored as text. Without it the
+  inbox keeps working, but nothing is copied and files play only while WAHA
+  still has them.
+- **WAHA server** (already in `docker-compose.yml`; on the VPS add
+  `WAHA_BASE_URL` to its `.env`, then `docker compose up -d` — the container is
+  recreated, sessions survive in their volume):
+
+  ```
+  WAHA_BASE_URL=https://waha.uselabel.io   # what WAHA writes into media.url
+  WHATSAPP_DOWNLOAD_MEDIA=true             # default true; pinned
+  WHATSAPP_FILES_FOLDER=/app/.media        # on the waha-media volume
+  WHATSAPP_FILES_LIFETIME=86400            # default is 180s
+  ```
+
+  (Checked against the `gows-2026.7.2` image's code: `WHATSAPP_DOWNLOAD_MEDIA`
+  is the only download switch it reads — `WAHA_EVENTS_DOWNLOAD_MEDIA` /
+  `WAHA_API_DOWNLOAD_MEDIA` do not exist in this version.)
+
+  The app itself no longer depends on WAHA's `WAHA_BASE_URL`: it keeps only
+  the `/api/files/…` path of a media URL and re-bases it onto the app's own
+  `WAHA_BASE_URL`, and refuses anything else, so a forged payload still
+  cannot point the proxy at another host. Anything else reading the webhook
+  would depend on it, though. To download only some types, set
+  `WHATSAPP_FILES_MIMETYPES` — the rest arrive with `media.url: null` and are
+  fetched on demand.
+
+**Playback.** A voice note is OGG/Opus. Chrome, Firefox, Edge and Android
+play it; older Safari / iOS versions do not. Where the browser cannot, the
+bubble says so and offers a download instead of a dead player. Playing
+everywhere would need transcoding (ffmpeg next to WAHA), which is a
+deployment change.
+
+**Verify on live** after a voice note arrives:
+
+```sql
+select sent_at, direction, message_type, media_mimetype, media_path, media_url,
+       raw->'media' as media, raw->'_data'->'Info' as info
+  from whatsapp_messages
+ where raw->>'hasMedia' = 'true'
+ order by sent_at desc
+ limit 10;
+```
+
+A voice note received after the deploy should read `ptt`,
+`audio/ogg; codecs=opus`, and have a `media_path`. If `media_path` stays null,
+check the function logs for `[waha-media]`. To confirm a session got the new
+events: `GET /api/sessions/w-<workspace id>` on WAHA and look for
+`message.any` in `config.webhooks[0].events`.
 
 ### Health + auto-recovery
 

@@ -20,6 +20,9 @@ import {
   SkeletonDrawerBody,
 } from "@/components/ui/Skeleton";
 import { ContactDrawer } from "@/components/dashboard/ContactsView";
+import { useContactCustomFields } from "@/lib/use-contact-custom-fields";
+import { fmtDate as sharedFmtDate } from "@/lib/dashboard-utils";
+import { DISPLAY_TIME_ZONE } from "@/lib/grouping";
 import {
   DrawerResizeHandle,
   useDrawerResize,
@@ -81,17 +84,10 @@ type Props = {
   mentionOptions?: MentionOption[];
 };
 
+/** Accepts "YYYY-MM-DD" or a full ISO. Spec 8 §23 — the shared day rule: a
+ *  timestamp shows its Israel day, not the UTC date its ISO string starts with. */
 function fmtDate(iso: string | null): string {
-  if (!iso) return "—";
-  // Accept either "YYYY-MM-DD" or a full ISO; only parse the date portion.
-  const [datePart] = iso.split("T");
-  const d = new Date(datePart);
-  if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("he-IL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
+  return sharedFmtDate(iso);
 }
 
 /** Show "DD/MM/YYYY HH:MM" when the value carries a time, "DD/MM/YYYY" when
@@ -104,11 +100,26 @@ function fmtDateWithTime(value: string | null): string {
   return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
 }
 
+const DOC_DATE_TIME_FMT = new Intl.DateTimeFormat("en-GB", {
+  timeZone: DISPLAY_TIME_ZONE,
+  day: "2-digit",
+  month: "2-digit",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+/** "DD/MM/YYYY HH:MM" in Israel time on every machine — the same day
+ *  `fmtDate` shows beside it. The delivery audit entries built from this used
+ *  to carry whatever zone the sender's browser was in. Format unchanged. */
 function fmtDateTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const p = Object.fromEntries(
+    DOC_DATE_TIME_FMT.formatToParts(d).map((x) => [x.type, x.value]),
+  );
+  return `${p.day}/${p.month}/${p.year} ${p.hour}:${p.minute}`;
 }
 
 /**
@@ -249,6 +260,9 @@ export function DocumentDrawerPanel({
   const [openLinkedContact, setOpenLinkedContact] =
     React.useState<Contact | null>(null);
   const contactUndoRef = React.useRef<(() => void) | null>(null);
+  // Spec 8 §14 — the same custom fields the contacts page shows, loaded only
+  // once a linked contact is actually opened.
+  const contactCustomFields = useContactCustomFields(openLinkedContact !== null);
   const handleContactSave = (patch: Partial<ContactInput>) => {
     if (!openLinkedContact) return;
     const id = openLinkedContact.id;
@@ -566,7 +580,8 @@ export function DocumentDrawerPanel({
         dir="rtl"
         onClick={(e) => e.stopPropagation()}
         style={{ width: drawerWidth }}
-        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+        // Spec 8 §22 — safe-area padding on the edges the drawer touches.
+        className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
       >
         <DrawerResizeHandle onPointerDown={startResize} />
         {/* Header — copy of Tasks' drawer header: brand icon, editable title
@@ -1343,6 +1358,7 @@ export function DocumentDrawerPanel({
         <ContactDrawer
           contact={openLinkedContact}
           allContacts={linkableContacts}
+          customFields={contactCustomFields}
           onClose={() => setOpenLinkedContact(null)}
           onDelete={handleContactDelete}
           onSave={handleContactSave}

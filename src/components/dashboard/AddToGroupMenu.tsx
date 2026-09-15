@@ -15,11 +15,15 @@ export function AddToGroupMenu({
   busy,
   onAdd,
   onManage,
+  placement = "up",
 }: {
   groups: ContactGroup[];
   busy: boolean;
   onAdd: (groupId: string) => void;
   onManage: () => void;
+  /** Spec 8 §17 — the broadcast recipient step sits near the top of the
+   *  page, so it opens the menu downward instead. */
+  placement?: "up" | "down";
 }) {
   const [open, setOpen] = React.useState(false);
   const btnRef = React.useRef<HTMLButtonElement>(null);
@@ -63,7 +67,7 @@ export function AddToGroupMenu({
         <div
           ref={menuRef}
           role="menu"
-          className="absolute bottom-full right-0 mb-2 w-[220px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+          className={`absolute right-0 ${placement === "down" ? "top-full mt-2" : "bottom-full mb-2"} z-30 w-[220px] overflow-hidden rounded-2xl bg-white py-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]`}
         >
           {staticGroups.length === 0 ? (
             <p className="px-4 py-3 text-right text-[13px] text-[var(--color-fg-muted)]">

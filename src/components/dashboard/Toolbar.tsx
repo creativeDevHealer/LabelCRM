@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { CheckIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 
@@ -12,7 +13,10 @@ import { Dropdown } from "@/components/ui/Dropdown";
  *
  * What lives here:
  *   - `ToolbarPopover` — the plain text + icon trigger that opens a panel
- *     (filter / hide-columns / sort / group affordances).
+ *     (hide-columns / sort / group affordances).
+ *   - `AdvancedFiltersButton` / `AdvancedFiltersSlot` / `useAdvancedFilters`
+ *     — the labelled "סינונים מתקדמים" toggle and the inline filter area it
+ *     expands under the toolbar (Spec 8 §6).
  *   - `PanelHeader` — title + optional right-side action link, used as the
  *     panel's top row.
  *   - `PanelItem` — a single selectable row inside a panel (with active
@@ -207,6 +211,131 @@ export function PanelSelect({
       size="sm"
       className="border border-[var(--color-border-soft)] !bg-white"
     />
+  );
+}
+
+/* ===========================================================================
+ * "סינונים מתקדמים" — Spec 8 §6
+ * =========================================================================
+ *
+ * Every table screen used to hide its WHOLE toolbar row behind an unlabelled
+ * chevron next to the search box. Now the toolbar (selection mode, sort,
+ * "סדר לפי עמודה", columns, wrap, Excel…) is always visible and only the
+ * filter builder sits behind a labelled toggle — collapsed by default on
+ * every visit (deliberately not persisted), click to expand, click again to
+ * collapse, identical on every screen that uses it.
+ *
+ * `AdvancedFiltersButton` is a drop-in replacement for the old filter
+ * `ToolbarPopover`: the filter panel stays declared as its child, next to
+ * the trigger, and is portaled into `AdvancedFiltersSlot` — rendered once
+ * under the toolbar row — so the expanded area spans the page width instead
+ * of floating over the table.
+ * ========================================================================= */
+
+/** True inside the inline filter area — lets `FilterChainPanel` lay its
+ *  conditions out in a row instead of the narrow popover column. */
+export const AdvancedFiltersInlineContext = React.createContext(false);
+
+export function useAdvancedFilters() {
+  const [open, setOpen] = React.useState(false);
+  const [slot, setSlot] = React.useState<HTMLDivElement | null>(null);
+  const panelId = React.useId();
+  const toggle = React.useCallback(() => setOpen((o) => !o), []);
+  return { open, setOpen, toggle, slot, slotRef: setSlot, panelId };
+}
+
+export type AdvancedFiltersState = ReturnType<typeof useAdvancedFilters>;
+
+export function AdvancedFiltersButton({
+  state,
+  count,
+  children,
+}: {
+  state: AdvancedFiltersState;
+  /** Active filter conditions — shown as a badge so applied filters stay
+   *  discoverable while the area is collapsed. */
+  count: number;
+  /** The filter panel (normally `FilterChainPanel`). */
+  children: React.ReactNode;
+}) {
+  const { open, toggle, slot, panelId } = state;
+  const active = count > 0;
+  return (
+    <>
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        className={[
+          "inline-flex items-center gap-2 text-[13px] font-medium transition-colors",
+          open || active
+            ? "text-[var(--color-primary-strong)]"
+            : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+        ].join(" ")}
+      >
+        <span
+          className={
+            open || active
+              ? "text-[var(--color-primary-strong)]"
+              : "text-[var(--color-fg-subtle)]"
+          }
+        >
+          <FilterGlyph />
+        </span>
+        <span>סינונים מתקדמים</span>
+        {active && (
+          <span className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[10px] font-bold text-white">
+            <span aria-hidden="true">{count}</span>
+            <span className="sr-only">{`(${count} פעילים)`}</span>
+          </span>
+        )}
+        <ChevronGlyph open={open} />
+      </button>
+
+      {open &&
+        slot &&
+        createPortal(
+          <div
+            id={panelId}
+            role="region"
+            aria-label="סינונים מתקדמים"
+            className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 px-4 py-3 sm:px-8"
+          >
+            <div className="w-full max-w-[860px] overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgba(15,17,21,0.06)] ring-1 ring-[var(--color-border-soft)]">
+              <AdvancedFiltersInlineContext.Provider value={true}>
+                {children}
+              </AdvancedFiltersInlineContext.Provider>
+            </div>
+          </div>,
+          slot,
+        )}
+    </>
+  );
+}
+
+/** Where the expanded filter area renders. Place it directly under the
+ *  toolbar row, above `ActiveFiltersBar`; it is empty while collapsed. */
+export function AdvancedFiltersSlot({ state }: { state: AdvancedFiltersState }) {
+  return <div ref={state.slotRef} />;
+}
+
+function ChevronGlyph({ open }: { open: boolean }) {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={["transition-transform", open ? "rotate-180" : ""].join(" ")}
+    >
+      <path d="m6 9 6 6 6-6" />
+    </svg>
   );
 }
 

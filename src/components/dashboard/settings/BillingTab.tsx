@@ -647,7 +647,7 @@ function UpgradePlanDialog({
         type="button"
         onClick={onClose}
         aria-label="סגור"
-        className="fixed left-6 top-6 z-10 grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-white"
+        className="fixed left-[max(1.5rem,env(safe-area-inset-left))] top-[max(1.5rem,env(safe-area-inset-top))] z-10 grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-white"
       >
         <span aria-hidden="true" className="text-[18px]">✕</span>
       </button>

@@ -6,15 +6,25 @@ import { BulkActionBar } from "@/components/ui/BulkActionBar";
 import {
   ToolbarPopover,
   PanelHeader,
-  FilterGlyph,
   SortGlyph,
   HideColumnsGlyph,
+  AdvancedFiltersButton,
+  AdvancedFiltersSlot,
+  useAdvancedFilters,
   type OpenTool as SharedOpenTool,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
+import {
+  categoryBucket,
+  dateBucket,
+  groupOptionsFromColumns,
+  groupRows,
+  resolveGroupKey,
+  type GroupColumnKind,
+} from "@/lib/grouping";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
-import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { Th, Td, useDefaultColumnWidth } from "@/components/dashboard/DataTableCells";
 import {
   addConditionToGroup,
   addGroupToGroup,
@@ -79,7 +89,33 @@ const USER_COLUMN_TYPES: Record<UserColKey, FilterColumnType> = {
 const userColumnType = (key: string): FilterColumnType =>
   USER_COLUMN_TYPES[key as UserColKey] ?? "text";
 
-const GROUPABLE: UserColKey[] = ["roleName", "status", "createdAt"];
+// Spec 8 §7 + §23 — "סדר לפי עמודה" options come from the Users table's own
+// columns, classified by the shared rule in lib/grouping: categories + dates,
+// never names / contact details / the derived permissions list. Exhaustive so
+// a new column has to be classified.
+const USER_GROUP_KIND: Record<UserColKey, GroupColumnKind> = {
+  fullName: "none",
+  email: "none",
+  phone: "none",
+  roleName: "category",
+  permissions: "none",
+  lastLoginAt: "date",
+  status: "category",
+  emailVerified: "category",
+  createdAt: "date",
+  removedAt: "date",
+};
+const USER_GROUP_OPTIONS = groupOptionsFromColumns(
+  USER_COLUMNS.map((c) => ({ ...c, kind: USER_GROUP_KIND[c.key] })),
+);
+
+/** Raw value behind a date column (grouping buckets the day, not the text). */
+function userDateValue(m: TeamMember, key: UserColKey): string | null {
+  if (key === "lastLoginAt") return m.lastLoginAt;
+  if (key === "removedAt") return m.removedAt;
+  if (key === "createdAt") return m.createdAt;
+  return null;
+}
 
 const DEFAULT_COL_WIDTH: Record<UserColKey, number> = {
   fullName: 240,
@@ -478,10 +514,18 @@ export function UsersView({
   const labelOf = (key: string) =>
     COLUMN_LABEL[key as UserColKey] ?? key;
 
+  // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
+  const advancedFilters = useAdvancedFilters();
+
+  // Spec 8 §12 — an unresized column is at least as wide as its header.
+  const defaultWidth = useDefaultColumnWidth();
   const widthOf = (key: UserColKey): number =>
     colWidths[key] ??
-    DEFAULT_COL_WIDTH[key] ??
-    FALLBACK_COL_WIDTH;
+    defaultWidth(
+      labelOf(key),
+      DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH,
+      MAX_COL_WIDTH,
+    );
 
   const persistColWidths = (next: Record<string, number>) => {
     try {
@@ -610,21 +654,32 @@ export function UsersView({
     return rows;
   }, [members, query, filters, sortKey, sortDir, filterValueFor]);
 
+  // Spec 8 §23 — same grouping behaviour as every other module: groups in the
+  // column's own order (statuses / roles as configured, dates chronological),
+  // empty last, header "<column>: <value>".
   const grouped = React.useMemo(() => {
-    if (!groupKey) return [{ key: "", label: "", rows: filtered }];
-    const map = new Map<string, TeamMember[]>();
-    for (const m of filtered) {
-      const k = filterValueFor(m, groupKey) || "—";
-      const list = map.get(k) ?? [];
-      list.push(m);
-      map.set(k, list);
-    }
-    return Array.from(map.entries()).map(([key, rows]) => ({
-      key,
-      label: key,
-      rows,
-    }));
-  }, [filtered, groupKey, filterValueFor]);
+    const key = resolveGroupKey(groupKey, USER_GROUP_OPTIONS);
+    if (!key) return [{ key: "", label: "", rows: filtered }];
+    const kind = USER_GROUP_KIND[key];
+    const order =
+      key === "status"
+        ? TEAM_MEMBER_STATUS_OPTIONS.map((o) => o.label)
+        : key === "roleName"
+          ? roles.map((r) => r.name)
+          : key === "emailVerified"
+            ? ["התקבלה", "ממתינה"]
+            : undefined;
+    const columnLabel = COLUMN_LABEL[key];
+    return groupRows(
+      filtered,
+      (m) =>
+        kind === "date"
+          ? dateBucket(userDateValue(m, key), fmtDate)
+          : categoryBucket(filterValueFor(m, key)),
+      kind,
+      order,
+    ).map((g) => ({ ...g, label: `${columnLabel}: ${g.label}` }));
+  }, [filtered, groupKey, filterValueFor, roles]);
 
   /* ---------------- visible columns ---------------- */
   const orderedColumns = React.useMemo(
@@ -773,14 +828,10 @@ export function UsersView({
             </button>
           )}
 
-          <ToolbarPopover
-            id="filter"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<FilterGlyph />}
-            label="סינון נתונים"
-            width={280}
-            active={countConditions(filters) > 0}
+          {/* Spec 8 §6 — filters expand inline under the toolbar. */}
+          <AdvancedFiltersButton
+            state={advancedFilters}
+            count={countConditions(filters)}
           >
             <FilterChainPanel<UserColKey>
               tree={filters}
@@ -809,7 +860,7 @@ export function UsersView({
               onRemoveNode={handleRemoveNode}
               onClear={() => setFilters(emptyTree<UserColKey>())}
             />
-          </ToolbarPopover>
+          </AdvancedFiltersButton>
 
           <ToolbarPopover
             id="sort"
@@ -839,16 +890,13 @@ export function UsersView({
             openTool={openTool}
             setOpenTool={setOpenTool}
             icon={<LayersIcon size={16} />}
-            label="קיבוץ שורות"
+            label="סדר לפי עמודה"
             width={220}
             scrollable
             active={!!groupKey}
           >
             <GroupPanel
-              options={GROUPABLE.map((key) => ({
-                key,
-                label: COLUMN_LABEL[key],
-              }))}
+              options={USER_GROUP_OPTIONS}
               value={groupKey}
               onChange={(k) => setGroupKey(k as typeof groupKey)}
               onClose={() => setOpenTool(null)}
@@ -961,6 +1009,9 @@ export function UsersView({
           </label>
         </div>
       </div>
+
+      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
+      <AdvancedFiltersSlot state={advancedFilters} />
 
       <ActiveFiltersBar<UserColKey>
         tree={filters}

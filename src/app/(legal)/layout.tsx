@@ -22,7 +22,8 @@ export default function LegalLayout({
 }) {
   return (
     <div className="flex min-h-screen flex-col bg-[#f8f9fc] text-[var(--color-fg)]">
-      <header className="border-b border-[var(--color-border-soft)] bg-white/70">
+      {/* Spec 8 §22 — clears the status bar when iOS reports a top inset. */}
+      <header className="border-b border-[var(--color-border-soft)] bg-white/70 pt-[env(safe-area-inset-top)]">
         <Container className="flex h-[72px] items-center justify-between">
           <Link href="/" aria-label={`${COMPANY.brand} — לעמוד הבית`}>
             <Logo size={26} />
@@ -46,7 +47,8 @@ export default function LegalLayout({
         </Container>
       </main>
 
-      <footer className="border-t border-[var(--color-border-soft)] py-8">
+      {/* Spec 8 §22 — 32px is a floor; the links clear the home indicator. */}
+      <footer className="border-t border-[var(--color-border-soft)] pb-[max(2rem,env(safe-area-inset-bottom))] pt-8">
         {/* fg-muted, not fg-subtle: #9ca3af is 2.54:1 on white and fails AA. */}
         <Container className="flex flex-col items-center justify-between gap-4 text-[13px] text-[var(--color-fg-muted)] sm:flex-row">
           <p>© 2026 {COMPANY.brand}. כל הזכויות שמורות.</p>

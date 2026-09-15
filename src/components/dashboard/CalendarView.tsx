@@ -120,6 +120,9 @@ export function CalendarView({
   }>({ connected: false });
   const [gcalLoading, setGcalLoading] = React.useState(false);
   const [gcalMessage, setGcalMessage] = React.useState<string | null>(null);
+  // Spec 8 §22 — the phone connect strip waits for the first answer, so a
+  // connected user's grid does not jump down and back up on every load.
+  const [gcalChecked, setGcalChecked] = React.useState(false);
 
   const refreshGcalStatus = React.useCallback(async () => {
     try {
@@ -127,6 +130,8 @@ export function CalendarView({
       setGcalStatus(s);
     } catch {
       /* surface nothing — UI just stays in "not connected" */
+    } finally {
+      setGcalChecked(true);
     }
   }, []);
 
@@ -860,6 +865,7 @@ export function CalendarView({
             <button
               type="button"
               onClick={handleGcalConnect}
+              data-tour="calendar-google"
               className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
               <span>חבר Google</span>
@@ -982,7 +988,7 @@ export function CalendarView({
             </button>
           </div>
 
-          <div className="inline-flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
+          <div data-tour="calendar-views" className="inline-flex items-center gap-1 rounded-xl bg-[var(--color-bg-soft)] p-1">
             {(
               [
                 { v: "month", label: "חודש" },
@@ -1007,6 +1013,33 @@ export function CalendarView({
             ))}
           </div>
         </div>
+
+        {/* Spec 8 §22 — the Google connect control lives in the right rail,
+            which is desktop-only (`hidden lg:block`), so a phone had no way to
+            connect Google Calendar from this screen, nor to see the result of
+            the OAuth round-trip. Same connect route as the rail button; below
+            lg only, and only while not connected. Spec 8 §1 — the calendar
+            tour's anchor on phones ("calendar-google-mobile"). */}
+        {gcalChecked && (!gcalStatus.connected || gcalMessage) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[var(--color-border-soft)] bg-white px-4 py-2.5 lg:hidden">
+            {!gcalStatus.connected && (
+              <button
+                type="button"
+                onClick={handleGcalConnect}
+                data-tour="calendar-google-mobile"
+                className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <span>חיבור Google Calendar</span>
+                <GoogleGlyph />
+              </button>
+            )}
+            {gcalMessage && (
+              <p className="min-w-0 text-[11.5px] text-[var(--color-fg-muted)]">
+                {gcalMessage}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Grid + side panel. Flex-row in RTL: first child (grid) lands
             on the right (next to the mini-calendar sidebar), second child
@@ -2170,7 +2203,7 @@ export function EventQuickView({
   const asideClass =
     presentation === "modal"
       ? "dialog-anim-card relative z-[101] flex max-h-[85vh] w-full max-w-[440px] flex-col overflow-y-auto rounded-3xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
-      : "dialog-anim-card fixed inset-x-4 bottom-4 z-[80] flex max-h-[70vh] flex-col overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.18)] lg:static lg:inset-auto lg:z-auto lg:m-4 lg:ms-0 lg:max-h-none lg:w-[400px] lg:shrink-0 lg:p-7";
+      : "dialog-anim-card fixed left-[max(1rem,env(safe-area-inset-left))] right-[max(1rem,env(safe-area-inset-right))] bottom-[max(1rem,calc(env(safe-area-inset-bottom)+0.5rem))] z-[80] flex max-h-[70vh] flex-col overflow-y-auto rounded-3xl bg-white p-5 shadow-[0_20px_60px_rgba(15,17,21,0.18)] lg:static lg:inset-auto lg:z-auto lg:m-4 lg:ms-0 lg:max-h-none lg:w-[400px] lg:shrink-0 lg:p-7";
 
   const body = (
     <aside

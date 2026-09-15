@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { XIcon } from "@/components/icons";
+import { MOBILE_NAV_EVENT, type MobileNavDetail } from "@/lib/walkthrough/events";
 
 type DashboardShellProps = {
   sidebar: React.ReactNode;
@@ -52,6 +53,18 @@ export function DashboardShell({
     return () => document.removeEventListener("keydown", onKey);
   }, [drawerOpen]);
 
+  // Spec 8 §1.4 — the initial walkthrough spotlights sidebar items. Below lg
+  // those only exist inside this drawer, so the tour opens it for its nav
+  // steps and closes it again afterwards. No-op on desktop (the drawer markup
+  // is `lg:hidden`).
+  React.useEffect(() => {
+    const onNav = (e: Event) => {
+      setDrawerOpen((e as CustomEvent<MobileNavDetail>).detail?.open === true);
+    };
+    window.addEventListener(MOBILE_NAV_EVENT, onNav);
+    return () => window.removeEventListener(MOBILE_NAV_EVENT, onNav);
+  }, []);
+
   const closeDrawer = React.useCallback(() => setDrawerOpen(false), []);
 
   return (
@@ -62,8 +75,12 @@ export function DashboardShell({
       <div className="flex flex-1 flex-col overflow-hidden">
         {/* Header row: hamburger (mobile only) + the existing header. The
             hamburger cell is self-stretch with its own border-b so the
-            header's bottom border reads as one continuous line. */}
-        <div className="flex shrink-0 items-stretch">
+            header's bottom border reads as one continuous line.
+            Spec 8 §22 — the row drops below the status bar when iOS reports a
+            top inset (standalone); white so the inset reads as header. The
+            header and hamburger cell are white already, so with a 0 inset
+            (everything else) nothing changes. */}
+        <div className="flex shrink-0 items-stretch bg-white pt-[env(safe-area-inset-top)]">
           <div className="flex items-center border-b border-[var(--color-border-soft)] bg-white ps-3 lg:hidden">
             <button
               type="button"
@@ -107,7 +124,12 @@ export function DashboardShell({
           />
 
           {/* Panel — right-anchored (RTL start side), slides in from the
-              right. Any click that lands inside an <a> closes the drawer. */}
+              right. Any click that lands inside an <a> closes the drawer.
+              Spec 8 §22 — padded by the safe area on the three edges it
+              touches (status bar, home indicator, landscape notch). The
+              sidebar is `h-dvh` on its own, which would push its footer back
+              under the home indicator, so it is sized to the padded panel
+              instead (`[&>aside]:h-full`). */}
           <div
             role="dialog"
             aria-modal="true"
@@ -116,7 +138,7 @@ export function DashboardShell({
               if ((e.target as HTMLElement).closest("a")) closeDrawer();
             }}
             className={[
-              "fixed inset-y-0 right-0 z-[71] w-fit max-w-[85vw] transition-transform duration-200 ease-out",
+              "fixed inset-y-0 right-0 z-[71] w-fit max-w-[85vw] bg-white pb-[env(safe-area-inset-bottom)] pr-[env(safe-area-inset-right)] pt-[env(safe-area-inset-top)] transition-transform duration-200 ease-out [&>aside]:h-full",
               entered ? "translate-x-0" : "translate-x-full",
             ].join(" ")}
           >
@@ -124,7 +146,7 @@ export function DashboardShell({
               type="button"
               onClick={closeDrawer}
               aria-label="סגור תפריט"
-              className="absolute left-3 top-3 z-40 grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+              className="absolute left-3 top-[calc(0.75rem+env(safe-area-inset-top))] z-40 grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
             >
               <XIcon size={18} />
             </button>

@@ -1,5 +1,4 @@
 import { IntegrationsView } from "@/components/dashboard/IntegrationsView";
-import { billingReadAllowed } from "@/lib/billing/access";
 import { listUserIntegrations } from "@/lib/db/integrations";
 import {
   leadWebhooksState,
@@ -8,10 +7,12 @@ import {
 import { listLeadWebhooks } from "@/lib/db/lead-webhooks";
 
 export default async function IntegrationsPage() {
-  const canRead = await billingReadAllowed();
-  const [states, webhooks] = canRead
-    ? await Promise.all([listUserIntegrations(), listLeadWebhooks()])
-    : [[], []];
+  // Spec 8 §21 — one round. Both reads gate themselves (empty without read
+  // access, as the page used to substitute), so the billing await is gone.
+  const [states, webhooks] = await Promise.all([
+    listUserIntegrations(),
+    listLeadWebhooks(),
+  ]);
   // The landing-page webhooks card has no user_integrations row; its state
   // comes from the team's webhooks. Appended last so it wins the merge.
   const integrations = mergeCatalogWithState([

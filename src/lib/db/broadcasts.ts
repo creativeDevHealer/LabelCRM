@@ -144,7 +144,8 @@ export async function createBroadcast(input: {
   if (locked) return { error: locked.message };
 
   const teamId = await getCurrentTeamId();
-  if (!input.recipients.length) return { error: "לא נבחרו נמענים" };
+  // Spec 8 §18 — same wording as the recipient step's inline message.
+  if (!input.recipients.length) return { error: "יש לבחור לפחות איש קשר אחד" };
   if (!input.message.trim() && !input.isHtml)
     return { error: "יש להזין תוכן הודעה" };
 

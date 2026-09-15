@@ -73,15 +73,27 @@ describe("autoMapColumns header tolerance", () => {
 
   it("still maps the Hebrew labels the app itself exports", () => {
     const mapping = autoMapColumns(
-      ["שם מלא", "שם העסק/החברה/ארגון", "טלפון", "מייל"],
+      ["שם מלא", "שם העסק", "טלפון", "מייל"],
       CONTACT_COLUMNS,
     );
     expect(mapping).toMatchObject({
       fullName: "שם מלא",
-      company: "שם העסק/החברה/ארגון",
+      company: "שם העסק",
       phone: "טלפון",
       email: "מייל",
     });
+  });
+
+  it("maps the company label that older exports used", () => {
+    // Spec 8 §11 renamed "שם העסק/החברה/ארגון" to "שם העסק"; files exported
+    // before the rename must keep landing on the same field.
+    for (const header of [
+      "שם העסק/החברה/ארגון",
+      "שם העסק / החברה",
+      "שם העסק / חברה",
+    ]) {
+      expect(autoMapColumns([header], CONTACT_COLUMNS).company).toBe(header);
+    }
   });
 
   it("prefers an exact match on a later column over a fuzzy one on an earlier column", () => {
@@ -145,17 +157,74 @@ describe("importedRowToContactInput", () => {
     ).toBe("לקוח");
   });
 
-  it("drops an unrecognised status so the default applies", () => {
-    // The export's Status column holds "Lead"/"Customer", which are not this
-    // CRM's statuses. Leaving it undefined is what lets createContacts fall
-    // back to a valid one instead of writing an invalid value.
+  it("passes the written status through for the server to settle", () => {
+    // Statuses are per-team (Spec 8 §10), so only the server can tell whether
+    // "Customer" is one of them. createContacts matches it (ignoring case and
+    // spacing) or swaps it for the new-lead status and counts it — dropping it
+    // here would make that count impossible and the rewrite silent.
     expect(
-      importedRowToContactInput({ fullName: "A", status: "Customer" })?.status,
+      importedRowToContactInput({ fullName: "A", status: "  Customer " })
+        ?.status,
+    ).toBe("Customer");
+    expect(
+      importedRowToContactInput({ fullName: "A", status: "   " })?.status,
     ).toBeUndefined();
   });
 
   it("skips rows with nothing identifying in them", () => {
     expect(importedRowToContactInput({ status: "Lead" })).toBeNull();
     expect(importedRowToContactInput({ email: "a@b.com" })).not.toBeNull();
+  });
+});
+
+describe("marketing (UTM) labels — Spec 8 §8", () => {
+  it("are Hebrew only", () => {
+    for (const c of CONTACT_UTM_COLUMNS) {
+      expect(c.label).not.toMatch(/[A-Za-z()]/);
+    }
+  });
+
+  it("still maps a file exported with the old English + Hebrew labels", () => {
+    const oldHeaders = {
+      utm_platform: "Platform (פלטפורמה)",
+      utm_source: "Source (מקור)",
+      utm_medium: "Medium (מדיום)",
+      utm_adset: "Adset",
+      utm_ad: "Ad (קריאייטיב/פרסומת)",
+      utm_creative: "Creative",
+      utm_leadId: "Lead ID",
+      utm_landingUrl: "כתובת דף נחיתה / URL",
+    };
+    const mapping = autoMapColumns(Object.values(oldHeaders), CONTACT_COLUMNS);
+    expect(mapping).toMatchObject(oldHeaders);
+  });
+
+  it("maps the current Hebrew labels onto their own fields", () => {
+    const mapping = autoMapColumns(
+      CONTACT_UTM_COLUMNS.map((c) => c.label),
+      CONTACT_COLUMNS,
+    );
+    for (const c of CONTACT_UTM_COLUMNS) {
+      expect(mapping[c.key]).toBe(c.label);
+    }
+  });
+
+  it("never files the old Ad header under the new creative field", () => {
+    // "Ad (קריאייטיב/פרסומת)" contains the new creative label "קריאייטיב".
+    // With the Ad column already claimed by another header, the fuzzy pass
+    // must leave it unmapped rather than write ad names into creative.
+    const mapping = autoMapColumns(
+      ["Ad", "Ad (קריאייטיב/פרסומת)"],
+      CONTACT_COLUMNS,
+    );
+    expect(mapping.utm_ad).toBe("Ad");
+    expect(mapping.utm_creative).toBeUndefined();
+  });
+
+  it("does not let a short generic header be swallowed by a longer label", () => {
+    // "מזהה ליד" contains "מזהה" and "ליד"; neither means the lead id.
+    for (const header of ["מזהה", "ID", "ליד"]) {
+      expect(autoMapColumns([header], CONTACT_COLUMNS).utm_leadId).toBeUndefined();
+    }
   });
 });

@@ -15,13 +15,11 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
-  CheckIcon,
   LayersIcon,
   SearchIcon,
   SpinnerIcon,
 } from "@/components/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
-import { Dropdown } from "@/components/ui/Dropdown";
 import { BulkActionBar } from "@/components/ui/BulkActionBar";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import {
@@ -42,6 +40,7 @@ import { TASK_STATUSES } from "@/lib/db/task-types";
 import {
   createTaskAction,
   importTasksAction,
+  listTasksAction,
   updateTaskAction,
   deleteTasksAction,
   setTasksStatusAction,
@@ -52,10 +51,28 @@ import {
 } from "@/app/dashboard/tasks/actions";
 import { ActivityComposer } from "@/components/dashboard/ActivityComposer";
 import { renderActivityBody } from "@/lib/render-mentions";
+import {
+  lazyContacts,
+  lazyProjectItems,
+  lazyTasks,
+} from "@/lib/crm-lazy-lists";
+import { useLazyList, useStaleOnMount } from "@/lib/lazy-list";
+import {
+  HE_COLLATOR,
+  KANBAN_WINDOW_STEP,
+  sortByPrecomputed,
+  useIncrementalRows,
+  windowGroups,
+} from "@/lib/incremental-rows";
+import {
+  MoreCardsButton,
+  MoreRowsRow,
+} from "@/components/dashboard/WindowedListMore";
 // Aliased because this file has its own (copy-pasted from ContactsView)
 // local component called `ContactDrawer` which is actually the TASK
 // drawer. The real contact drawer needs a distinct name to avoid clash.
 import { ContactDrawer as ContactOverlayDrawer } from "@/components/dashboard/ContactsView";
+import { useContactCustomFields } from "@/lib/use-contact-custom-fields";
 import {
   updateContactAction,
   deleteContactsAction,
@@ -76,18 +93,31 @@ import {
   type OpenTool as SharedOpenTool,
   ToolbarPopover,
   PanelHeader,
-  PanelItem,
-  FilterGlyph,
   SortGlyph,
   HideColumnsGlyph,
   UploadGlyph,
+  AdvancedFiltersButton,
+  AdvancedFiltersSlot,
+  useAdvancedFilters,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
-import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { Th, Td, useDefaultColumnWidth } from "@/components/dashboard/DataTableCells";
 import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
+import {
+  categoryBucket,
+  compareGroupKeys,
+  customFieldGroupKind,
+  dateBucket,
+  groupOptionsFromColumns,
+  groupRows,
+  resolveGroupKey,
+  type GroupableColumn,
+  type GroupBucket,
+  type GroupColumnKind,
+} from "@/lib/grouping";
 import { useCanEdit, usePermissions } from "@/lib/permissions/PermissionsProvider";
 import {
   addConditionToGroup,
@@ -117,7 +147,6 @@ import {
   buildMentionOptions,
   buildTaskMentionOptions,
   taskMatchesTextSearch,
-  TASK_ASSIGNEE_OPTIONS,
 } from "@/lib/task-mentions";
 import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
 import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
@@ -210,7 +239,6 @@ const DEFAULT_COLUMN_ORDER = COLUMNS.map((c) => c.key);
 const COLWIDTHS_STORAGE_KEY = "labelcrm-task-colwidths";
 const WRAP_STORAGE_KEY = "labelcrm-task-wrap";
 const VIEW_STORAGE_KEY = "labelcrm-task-view";
-const TOOLBAR_STORAGE_KEY = "labelcrm-task-toolbar-collapsed";
 const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-task-segments-collapsed";
 // Custom-column definitions are user-global (not per-segment), cached locally.
 const CUSTOM_FIELDS_STORAGE_KEY = "labelcrm-task-custom-fields";
@@ -282,9 +310,31 @@ const MIN_COL_WIDTH = 64;
 const MAX_COL_WIDTH = 640;
 
 /** Wrap each case-insensitive occurrence of `query` with a highlight mark. */
-// Columns offered for grouping (subset that makes sense to group by).
-// Only logical groupings: status + date fields. Not every field.
-const GROUPABLE: ColKey[] = ["status", "dueDate", "reminderAt", "createdAt"];
+// Spec 8 §7 + §23 — "סדר לפי עמודה" options come from the Tasks table's own
+// columns (then the user's custom fields), classified by the shared rule in
+// lib/grouping: status, priority, assignee, the linked record and every date.
+// Never the free-text title / description. Exhaustive so a new column has to
+// be classified.
+const TASK_GROUP_KIND: Record<ColKey, GroupColumnKind> = {
+  title: "none",
+  description: "none",
+  dueDate: "date",
+  reminderAt: "date",
+  createdAt: "date",
+  status: "category",
+  priority: "category",
+  assignee: "category",
+  linkedEntity: "category",
+};
+
+/** Raw value behind a task date column (grouping buckets the day, so two
+ *  reminders on the same day share a group whatever their time). */
+function taskDateValue(t: Task, key: string): unknown {
+  if (key === "dueDate") return t.dueDate;
+  if (key === "reminderAt") return t.reminderAt;
+  if (key === "createdAt") return t.createdAt;
+  return t.customFields?.[key];
+}
 
 function isOverdue(t: Task): boolean {
   if (!t.dueDate || t.status === "הושלם") return false;
@@ -382,20 +432,20 @@ const EMPTY_ROWS_STEP = 20;
 // Distance (px) from the bottom at which we append the next batch.
 const SCROLL_THRESHOLD = 280;
 
+const NO_CRM_CONTACTS: CrmContact[] = [];
+const NO_PROJECT_ITEMS: PipelineItem[] = [];
+
 export function TasksView({
   initialTasks = [],
-  linkableContacts = [],
-  pipelines = [],
-  opportunities = [],
+  linkableContacts = NO_CRM_CONTACTS,
   currentUser = "אני",
   assigneeAvatars = {},
 }: {
   initialTasks?: Task[];
   linkableContacts?: CrmContact[];
-  /** Pipelines available for filter dropdowns + entity-link fields. */
-  pipelines?: Pipeline[];
-  /** Real PipelineItem rows surfaced as @-mention candidates. */
-  opportunities?: PipelineItem[];
+  // Spec 8 §21 — no `pipelines` / `opportunities` any more: only the task
+  // drawer's @-mentions used them, and TaskDrawer now loads the project list
+  // itself the first time it opens.
   currentUser?: string;
   /** Team-roster full name → avatar public URL. Drives the small round
    *  avatar next to the assignee name on kanban cards (Lee §5). Tasks
@@ -413,6 +463,17 @@ export function TasksView({
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [contacts, setContacts] = React.useState<Contact[]>(initialContacts);
+  // Spec 8 §21 — drawers opened from here (a task's, a mentioned contact's)
+  // draw on the shared browser cache (lib/crm-lazy-lists). This screen holds
+  // the team's full task and contact lists, so it hands them over; the
+  // project list loads the first time a task drawer opens, once per visit.
+  useStaleOnMount(lazyProjectItems);
+  React.useEffect(() => {
+    lazyTasks.prime(contacts);
+  }, [contacts]);
+  React.useEffect(() => {
+    lazyContacts.prime(linkableContacts);
+  }, [linkableContacts]);
   const [emptyRows, setEmptyRows] = React.useState(INITIAL_EMPTY_ROWS);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const tableRef = React.useRef<HTMLTableElement>(null);
@@ -442,10 +503,18 @@ export function TasksView({
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
   const [wrapText, setWrapText] = React.useState(false);
   const [view, setView] = React.useState<ViewMode>("list");
-  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
+  const advancedFilters = useAdvancedFilters();
   const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
+  // Spec 8 §12 — an unresized column is at least as wide as its header.
+  const defaultWidth = useDefaultColumnWidth();
   const widthOf = (key: string) =>
-    colWidths[key] ?? DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH;
+    colWidths[key] ??
+    defaultWidth(
+      labelOf(key),
+      DEFAULT_COL_WIDTH[key] ?? FALLBACK_COL_WIDTH,
+      MAX_COL_WIDTH,
+    );
 
   React.useEffect(() => {
     try {
@@ -454,7 +523,6 @@ export function TasksView({
       const v = localStorage.getItem(VIEW_STORAGE_KEY);
       if (v === "list" || v === "kanban") setView(v);
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
-      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
         localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
       );
@@ -462,17 +530,6 @@ export function TasksView({
       /* ignore */
     }
   }, []);
-
-  const toggleToolbar = () =>
-    setToolbarCollapsed((on) => {
-      const next = !on;
-      try {
-        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
 
   const toggleSegments = () =>
     setSegmentsCollapsed((on) => {
@@ -1199,16 +1256,6 @@ export function TasksView({
     setFilters((prev) => updateConditionInTree(prev, conditionId, patch));
   };
 
-  const handleScroll = React.useCallback(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const distanceFromBottom =
-      el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < SCROLL_THRESHOLD) {
-      setEmptyRows((n) => n + EMPTY_ROWS_STEP);
-    }
-  }, []);
-
   const setContactStatus = (id: string, status: ContactStatus) => {
     const before = contacts.find((c) => c.id === id)?.status;
     setContacts((prev) =>
@@ -1259,29 +1306,71 @@ export function TasksView({
     });
   };
 
-  const taskValueOf = (c: Contact, key: string): string => {
-    if (key === "dueDate") return fmtDate(c.dueDate);
-    if (key === "reminderAt") return fmtDateTime(c.reminderAt);
-    if (key === "createdAt") return fmtDate(c.createdAt);
-    const cf = customFields.find((f) => f.id === key);
-    if (cf) {
-      const v = c.customFields?.[cf.id];
-      if (v === null || v === undefined || v === "") return "";
-      return cf.type === "date" ? fmtDateWithTime(String(v)) : String(v);
-    }
-    return String((c as Record<string, unknown>)[key] ?? "");
-  };
+  const taskValueOf = React.useCallback(
+    (c: Contact, key: string): string => {
+      if (key === "dueDate") return fmtDate(c.dueDate);
+      if (key === "reminderAt") return fmtDateTime(c.reminderAt);
+      if (key === "createdAt") return fmtDate(c.createdAt);
+      const cf = customFields.find((f) => f.id === key);
+      if (cf) {
+        const v = c.customFields?.[cf.id];
+        if (v === null || v === undefined || v === "") return "";
+        return cf.type === "date" ? fmtDateWithTime(String(v)) : String(v);
+      }
+      return String((c as Record<string, unknown>)[key] ?? "");
+    },
+    [customFields],
+  );
 
-  const matchesAllFilters = (c: Contact): boolean =>
-    evaluateFilterTree(
-      filters,
-      c,
-      (item, col) => taskValueOf(item, col),
-      currentUser,
-    );
+  const matchesAllFilters = React.useCallback(
+    (c: Contact): boolean =>
+      evaluateFilterTree(
+        filters,
+        c,
+        (item, col) => taskValueOf(item, col),
+        currentUser,
+      ),
+    [filters, taskValueOf, currentUser],
+  );
 
-  const filtered = contacts
-    .filter((c) => {
+  // Spec 8 §7 + §23 — grouping options derived from this table's columns
+  // (see TASK_GROUP_KIND); a saved key whose column is gone → ungrouped.
+  const groupColumns: GroupableColumn[] = [
+    ...COLUMNS.map((c) => ({ ...c, kind: TASK_GROUP_KIND[c.key] })),
+    ...customFields.map((cf) => ({
+      key: cf.id,
+      label: cf.label,
+      kind: customFieldGroupKind(cf.type),
+    })),
+  ];
+  const groupOptions = groupOptionsFromColumns(groupColumns);
+  const activeGroupKey = resolveGroupKey(groupKey, groupOptions);
+  const groupKind =
+    groupColumns.find((c) => c.key === activeGroupKey)?.kind ?? "none";
+  const groupOrder = React.useMemo<string[] | undefined>(
+    () =>
+      activeGroupKey === "status"
+        ? STATUS_MENU.map((s) => s.value)
+        : activeGroupKey === "priority"
+          ? PRIORITIES
+          : undefined,
+    [activeGroupKey],
+  );
+  const groupBucketOf = React.useCallback(
+    (c: Contact): GroupBucket =>
+      groupKind === "date"
+        ? dateBucket(taskDateValue(c, activeGroupKey ?? ""), fmtDate)
+        : categoryBucket(taskValueOf(c, activeGroupKey ?? "")),
+    [groupKind, activeGroupKey, taskValueOf],
+  );
+
+  // Spec 8 §21 — search, filter, group and sort once per change of their
+  // inputs instead of on every render. The list follows the search box a
+  // beat behind (useDeferredValue) so typing stays responsive on a big list,
+  // and each row's sort / group key is read once, not on every comparison.
+  const searchQuery = React.useDeferredValue(query);
+  const filtered = React.useMemo(() => {
+    const rows = contacts.filter((c) => {
       // Date-based tabs: filter tasks by their due-date bucket.
       if (activeTab !== "הכל") {
         const want =
@@ -1299,21 +1388,70 @@ export function TasksView({
           return false;
         }
       }
-      if (!taskMatchesTextSearch(c, query, customFields, fmtDate)) return false;
+      if (!taskMatchesTextSearch(c, searchQuery, customFields, fmtDate))
+        return false;
       return matchesAllFilters(c);
-    })
-    .sort((a, b) => {
-      const field = (c: Contact, key: string) => taskValueOf(c, key);
-      if (groupKey) {
-        const g = field(a, groupKey).localeCompare(field(b, groupKey), "he");
-        if (g !== 0) return g;
-      }
-      if (sortKey) {
-        const cmp = field(a, sortKey).localeCompare(field(b, sortKey), "he");
-        return sortDir === "asc" ? cmp : -cmp;
-      }
-      return 0;
     });
+    const dir = sortDir === "asc" ? 1 : -1;
+    return sortByPrecomputed(
+      rows,
+      (c) => ({
+        group: activeGroupKey ? groupBucketOf(c).key : "",
+        sort: sortKey ? taskValueOf(c, sortKey) : "",
+      }),
+      activeGroupKey
+        ? (a, b) => compareGroupKeys(a, b, groupKind, groupOrder)
+        : null,
+      sortKey ? (a, b) => dir * HE_COLLATOR.compare(a, b) : null,
+    );
+  }, [
+    contacts,
+    activeTab,
+    searchQuery,
+    customFields,
+    matchesAllFilters,
+    activeGroupKey,
+    groupBucketOf,
+    groupKind,
+    groupOrder,
+    sortKey,
+    sortDir,
+    taskValueOf,
+  ]);
+
+  // Groups over the full filtered list (header counts are the real ones);
+  // the table mounts them a window at a time.
+  const tableGroups = React.useMemo(
+    () =>
+      activeGroupKey
+        ? groupRows(filtered, groupBucketOf, groupKind, groupOrder)
+        : [{ key: "", label: "", rows: filtered }],
+    [filtered, activeGroupKey, groupBucketOf, groupKind, groupOrder],
+  );
+  const { limit: rowLimit, showMore: showMoreRows } = useIncrementalRows(
+    [
+      activeTab,
+      searchQuery,
+      sortKey ?? "",
+      sortDir,
+      activeGroupKey ?? "",
+      JSON.stringify(filters),
+    ].join("|"),
+  );
+  const rowsTruncated = filtered.length > rowLimit;
+
+  // Near the bottom: mount the next window of rows; once every row is on
+  // screen, append spreadsheet-style empty rows as before.
+  const handleScroll = React.useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom =
+      el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < SCROLL_THRESHOLD) {
+      if (rowsTruncated) showMoreRows();
+      else setEmptyRows((n) => n + EMPTY_ROWS_STEP);
+    }
+  }, [rowsTruncated, showMoreRows]);
 
   const allSelected =
     filtered.length > 0 && filtered.every((c) => selected.has(c.id));
@@ -1424,32 +1562,6 @@ export function TasksView({
               <ListGlyph />
             </button>
           </div>
-          <button
-            type="button"
-            onClick={toggleToolbar}
-            aria-expanded={!toolbarCollapsed}
-            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="17"
-              height="17"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className={[
-                "transition-transform",
-                toolbarCollapsed ? "" : "rotate-180",
-              ].join(" ")}
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
           <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px]">
             <SearchIcon
               size={16}
@@ -1467,14 +1579,9 @@ export function TasksView({
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — collapses entirely via the toggle next to the search. */}
-      <div
-        className={
-          toolbarCollapsed
-            ? "hidden"
-            : "flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8"
-        }
-      >
+      {/* Toolbar — always visible (Spec 8 §6); only the filter builder sits
+          behind the "סינונים מתקדמים" toggle. */}
+      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
         <div className="flex flex-wrap items-center gap-5 gap-y-2">
           {canEdit && view === "list" && (
           <button
@@ -1500,14 +1607,10 @@ export function TasksView({
           </button>
           )}
           <div className="flex flex-wrap items-center gap-5 gap-y-2">
-          {/* Filter */}
-          <ToolbarPopover
-            id="filter"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<FilterGlyph />}
-            label="סינון נתונים"
-            width={280}
+          {/* Filter — Spec 8 §6: expands inline under the toolbar. */}
+          <AdvancedFiltersButton
+            state={advancedFilters}
+            count={countConditions(filters)}
           >
             <FilterChainPanel<ColKey>
               tree={filters}
@@ -1542,7 +1645,7 @@ export function TasksView({
               onRemoveNode={handleRemoveNode}
               onClear={() => setFilters(emptyTree<ColKey>())}
             />
-          </ToolbarPopover>
+          </AdvancedFiltersButton>
 
           {/* Sort */}
           <ToolbarPopover
@@ -1575,22 +1678,14 @@ export function TasksView({
             openTool={openTool}
             setOpenTool={setOpenTool}
             icon={<LayersIcon size={16} />}
-            label="קיבוץ שורות"
+            label="סדר לפי עמודה"
             width={220}
             scrollable
-            active={!!groupKey}
+            active={!!activeGroupKey}
           >
             <GroupPanel
-              options={[
-                ...GROUPABLE.map((key) => {
-                  const col = COLUMNS.find((c) => c.key === key)!;
-                  return { key, label: col.label };
-                }),
-                ...customFields
-                  .filter((cf) => cf.type === "date")
-                  .map((cf) => ({ key: cf.id, label: cf.label })),
-              ]}
-              value={groupKey}
+              options={groupOptions}
+              value={activeGroupKey}
               onChange={(k) => setGroupKey(k as typeof groupKey)}
               onClose={() => setOpenTool(null)}
             />
@@ -1727,6 +1822,9 @@ export function TasksView({
         )}
         </div>
       </div>
+
+      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
+      <AdvancedFiltersSlot state={advancedFilters} />
 
       {/* Active filters bar — only when there are filter conditions. */}
       <ActiveFiltersBar<ColKey>
@@ -1925,25 +2023,24 @@ export function TasksView({
                         onEditStart={() => cellEdit.start(c, col.key)}
                         onEditCommit={(raw) => cellEdit.commit(c, col.key, raw)}
                         onEditCancel={cellEdit.cancel}
-                        query={query}
+                        query={searchQuery}
                       />
                     ))}
                   </tr>
                 );
               };
+              // Spec 8 §21 — only the first `rowLimit` rows are mounted; the
+              // next window mounts as the user scrolls near the end (or
+              // presses "הצג עוד"). Group headers keep their full counts.
               let i = 0;
-              if (groupKey) {
-                const groups = new Map<string, Contact[]>();
-                for (const c of filtered) {
-                  const k = taskValueOf(c, groupKey) || "—";
-                  const arr = groups.get(k) ?? [];
-                  arr.push(c);
-                  groups.set(k, arr);
-                }
-                for (const [name, items] of groups) {
+              for (const { group, rows } of windowGroups(
+                tableGroups,
+                rowLimit,
+              )) {
+                if (activeGroupKey) {
                   out.push(
                     <tr
-                      key={`g-${name}`}
+                      key={`g-${group.key}`}
                       className="bg-[var(--color-bg-soft)] text-[13px]"
                     >
                       <td
@@ -1951,18 +2048,27 @@ export function TasksView({
                         className="border border-[var(--color-border)] px-4 py-2 text-right"
                       >
                         <span className="font-bold text-[var(--color-fg)]">
-                          {labelOf(groupKey)}: {name}
+                          {labelOf(activeGroupKey)}: {group.label}
                         </span>
                         <span className="mx-2 text-[var(--color-fg-muted)]">
-                          ({items.length})
+                          ({group.rows.length})
                         </span>
                       </td>
                     </tr>,
                   );
-                  for (const c of items) out.push(renderRow(c, i++));
                 }
-              } else {
-                for (const c of filtered) out.push(renderRow(c, i++));
+                for (const c of rows) out.push(renderRow(c, i++));
+              }
+              if (rowsTruncated) {
+                out.push(
+                  <MoreRowsRow
+                    key="more-rows"
+                    colSpan={colSpan}
+                    shown={rowLimit}
+                    total={filtered.length}
+                    onMore={showMoreRows}
+                  />,
+                );
               }
               return out;
             })()}
@@ -1988,8 +2094,9 @@ export function TasksView({
               </tr>
             )}
 
-            {/* Empty spreadsheet rows */}
-            {Array.from({ length: emptyRowCount }).map((_, i) => (
+            {/* Empty spreadsheet rows — once every real row is mounted. */}
+            {!rowsTruncated &&
+              Array.from({ length: emptyRowCount }).map((_, i) => (
               <tr
                 key={`empty-${i}`}
                 className="text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
@@ -2187,7 +2294,11 @@ export function TasksView({
                     customFields.map((f) => ({ id: f.id })),
                   );
                   if (!res.error && res.created > 0) {
-                    setTimeout(() => window.location.reload(), 900);
+                    // Spec 8 §21 — pull the fresh list in place rather than
+                    // reloading the page (the dialog stays on its summary).
+                    void listTasksAction().then((fresh) => {
+                      if (fresh.length > 0) setContacts(fresh);
+                    });
                   }
                   return res;
                 }
@@ -2240,8 +2351,6 @@ export function TasksView({
           contact={openContact}
           linkableContacts={linkableContacts}
           allTasks={contacts}
-          pipelines={pipelines}
-          opportunities={opportunities}
           currentUser={currentUser}
           undoRef={undoRef}
           onSuccessToast={showToast}
@@ -2970,7 +3079,7 @@ export function TaskDrawer({
   linkableContacts = [],
   allTasks = [],
   pipelines = [],
-  opportunities = [],
+  opportunities,
   currentUser = "אני",
   undoRef,
   onSuccessToast,
@@ -2993,6 +3102,15 @@ export function TaskDrawer({
   onSave: (patch: ContactInput) => void;
 }) {
   const canEdit = useCanEdit("tasks");
+  // Spec 8 §21 — no project list handed in (the Tasks screen, the dashboard,
+  // the assistant): load the team's projects once, shared with every other
+  // drawer (lib/crm-lazy-lists), so they're @-mentionable here too.
+  const lazyOpportunities = useLazyList(
+    lazyProjectItems,
+    opportunities === undefined,
+  );
+  const mentionOpportunities =
+    opportunities ?? lazyOpportunities ?? NO_PROJECT_ITEMS;
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [acts, setActs] = React.useState<TaskActivity[] | null>(null);
   const [draft, setDraft] = React.useState("");
@@ -3038,6 +3156,8 @@ export function TaskDrawer({
   // on the tasks page instead of navigating to /dashboard/contacts.
   const [openLinkedContact, setOpenLinkedContact] =
     React.useState<CrmContact | null>(null);
+  // Spec 8 §14 — same custom-field section as the contacts page's drawer.
+  const contactCustomFields = useContactCustomFields(openLinkedContact !== null);
   const contactUndoRef = React.useRef<(() => void) | null>(null);
   const handleContactSave = (patch: Partial<CrmContactInput>) => {
     if (!openLinkedContact) return;
@@ -3131,16 +3251,16 @@ export function TaskDrawer({
       // /dashboard/pipeline?openItem=<id>). Fall back to the task-derived
       // synthetic entries when no opportunity list is in scope. Either
       // path includes tasks themselves so a task can @-mention another.
-      if (opportunities.length > 0) {
+      if (mentionOpportunities.length > 0) {
         return buildMentionOptions({
           contacts: linkableContacts,
-          opportunities,
+          opportunities: mentionOpportunities,
           tasks: allTasks,
         });
       }
       return buildTaskMentionOptions(linkableContacts, allTasks);
     },
-    [linkableContacts, allTasks, opportunities],
+    [linkableContacts, allTasks, mentionOpportunities],
   );
 
   const linkedContact = React.useMemo(
@@ -3301,7 +3421,8 @@ export function TaskDrawer({
           dir="rtl"
           onClick={(e) => e.stopPropagation()}
           style={{ width: drawerWidth }}
-          className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
+          // Spec 8 §22 — safe-area padding on the edges the drawer touches.
+          className="drawer-anim-left absolute left-0 top-0 flex h-full max-w-full flex-col overflow-hidden bg-[var(--color-bg-soft)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pt-[env(safe-area-inset-top)] shadow-[8px_0_40px_rgba(15,17,21,0.25)]"
         >
           <DrawerResizeHandle onPointerDown={startResize} />
           {/* Header */}
@@ -3915,6 +4036,7 @@ export function TaskDrawer({
         <ContactOverlayDrawer
           contact={openLinkedContact}
           allContacts={linkableContacts}
+          customFields={contactCustomFields}
           onClose={() => setOpenLinkedContact(null)}
           onDelete={handleContactDelete}
           onSave={handleContactSave}
@@ -5465,6 +5587,11 @@ function TaskKanbanColumn({
   const [over, setOver] = React.useState(false);
   // Per-column collapse — same affordance as the projects board.
   const [collapsed, setCollapsed] = React.useState(false);
+  // Spec 8 §21 — a big column mounts its cards a step at a time.
+  const { limit: cardLimit, showMore: showMoreCards } = useIncrementalRows(
+    status,
+    KANBAN_WINDOW_STEP,
+  );
   const cfg = STATUS_CONFIG[status as ContactStatus] ?? UNKNOWN_STATUS_STYLE;
 
   return (
@@ -5554,7 +5681,7 @@ function TaskKanbanColumn({
       </div>
 
       <div className="scrollbar-modern flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-1 pb-1">
-        {tasks.map((t) => (
+        {tasks.slice(0, cardLimit).map((t) => (
           <TaskKanbanCard
             key={t.id}
             task={t}
@@ -5563,6 +5690,12 @@ function TaskKanbanColumn({
             avatarUrl={assigneeAvatars[t.assignee]}
           />
         ))}
+        {tasks.length > cardLimit && (
+          <MoreCardsButton
+            hidden={tasks.length - cardLimit}
+            onMore={showMoreCards}
+          />
+        )}
         {tasks.length === 0 && !canEdit && (
           <p className="rounded-xl border border-dashed border-[var(--color-border)] py-6 text-center text-[12px] text-[var(--color-fg-subtle)]">
             אין משימות

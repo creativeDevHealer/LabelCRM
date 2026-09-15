@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
+import { clampPopoverLeft, popoverBounds } from "@/lib/safe-area";
 
 export type DropdownOption = {
   value: string;
@@ -64,10 +65,13 @@ export function Dropdown({
   const openMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
+      const width = menuWidth ?? Math.max(rect.width, 200);
       setCoords({
         top: rect.bottom + 6,
-        left: rect.left,
-        width: menuWidth ?? Math.max(rect.width, 200),
+        // Spec 8 §22 — a trigger near the edge used to open its menu off
+        // screen (or under the notch in landscape); keep it inside.
+        left: clampPopoverLeft(rect.left, width, popoverBounds(8)),
+        width,
       });
     }
     setOpen(true);

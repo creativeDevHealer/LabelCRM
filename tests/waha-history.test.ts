@@ -30,13 +30,19 @@ vi.mock("@/lib/waha/client", async () => {
 
 /** Records every table operation so assertions can inspect the writes. */
 const ops: { table: string; op: string; payload: unknown; opts?: unknown }[] = [];
+/** When set, every message upsert behaves as "all already present". */
+let duplicateAll = false;
+/** What a plain SELECT on the fake table returns. */
+let existingRows: unknown[] = [];
 
 vi.mock("@/lib/supabase/admin", () => ({
   tryCreateAdminClient: () => ({
     from(table: string) {
       const builder: Record<string, unknown> = {};
       const chain = () => builder;
-      for (const m of ["eq", "or", "select"]) builder[m] = chain;
+      for (const m of ["eq", "or", "select", "in", "gte", "order", "limit"]) {
+        builder[m] = chain;
+      }
       builder.upsert = (payload: unknown, opts: unknown) => {
         ops.push({ table, op: "upsert", payload, opts });
         return {
@@ -46,7 +52,10 @@ vi.mock("@/lib/supabase/admin", () => ({
               // Message upserts resolve to the rows "inserted"; duplicates
               // would come back empty, which is how the caller counts.
               r({
-                data: Array.isArray(payload) ? payload.map(() => ({ id: "m" })) : [],
+                data:
+                  Array.isArray(payload) && !duplicateAll
+                    ? payload.map(() => ({ id: "m" }))
+                    : [],
                 error: null,
               }),
           }),
@@ -56,7 +65,8 @@ vi.mock("@/lib/supabase/admin", () => ({
         ops.push({ table, op: "update", payload });
         return builder;
       };
-      builder.then = (r: (v: unknown) => void) => r({ data: null, error: null });
+      builder.then = (r: (v: unknown) => void) =>
+        r({ data: existingRows, error: null });
       return builder;
     },
     rpc: (name: string) => {
@@ -79,6 +89,22 @@ const msg = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** A GOWS voice note from the history endpoint: no body, `downloadMedia=false`
+ *  so no file, and the engine's generic `chat` type on top. */
+const voiceNote = () =>
+  msg({
+    id: "false_972501234567@c.us_3EB0VOICE0001",
+    body: null,
+    hasMedia: true,
+    media: null,
+    _data: {
+      Info: { MediaType: "ptt" },
+      Message: {
+        audioMessage: { mimetype: "audio/ogg; codecs=opus", PTT: true },
+      },
+    },
+  });
+
 const run = () =>
   importWhatsAppHistory({
     session: "w-1",
@@ -88,6 +114,8 @@ const run = () =>
 
 beforeEach(() => {
   ops.length = 0;
+  duplicateAll = false;
+  existingRows = [];
   listWahaChats.mockReset();
   fetchWahaChatMessages.mockReset();
 });
@@ -232,5 +260,66 @@ describe("importWhatsAppHistory", () => {
 
     expect(res.error).toBeTruthy();
     expect(res.unsupported).toBe(false);
+  });
+
+  /* ---------------------------------------------------------------------
+   * Spec 8 §13.2 — voice notes in synced conversations.
+   * ------------------------------------------------------------------- */
+
+  it("keeps a bodiless voice note and stores it as a voice note", async () => {
+    // The old filter dropped it (null body, type "chat"), so a synced
+    // conversation simply had no voice notes in it.
+    listWahaChats.mockResolvedValue([
+      { chatId: "972501234567@c.us", name: "דנה" },
+    ]);
+    fetchWahaChatMessages.mockResolvedValue([voiceNote()]);
+
+    const res = await run();
+
+    expect(res.messages).toBe(1);
+    const write = ops.find(
+      (o) => o.table === "whatsapp_messages" && o.op === "upsert",
+    );
+    expect((write?.payload as Record<string, unknown>[])[0]).toMatchObject({
+      message_type: "ptt",
+      media_mimetype: "audio/ogg; codecs=opus",
+      body: null,
+    });
+    const preview = ops.find(
+      (o) => o.table === "whatsapp_chats" && o.op === "update",
+    );
+    expect(preview?.payload).toMatchObject({
+      last_message_text: "🎤 הודעה קולית",
+    });
+  });
+
+  it("re-types a voice note an earlier build stored as text", async () => {
+    // Re-sync must repair the inbox the client already has — `ignoreDuplicates`
+    // alone would leave the old "chat" row untouched forever.
+    listWahaChats.mockResolvedValue([
+      { chatId: "972501234567@c.us", name: "דנה" },
+    ]);
+    fetchWahaChatMessages.mockResolvedValue([voiceNote()]);
+    duplicateAll = true;
+    existingRows = [
+      {
+        id: "row-1",
+        external_id: "false_972501234567@c.us_3EB0VOICE0001",
+        message_type: "chat",
+        media_url: null,
+        media_mimetype: null,
+        media_filename: null,
+      },
+    ];
+
+    await run();
+
+    const fill = ops.find(
+      (o) => o.table === "whatsapp_messages" && o.op === "update",
+    );
+    expect(fill?.payload).toEqual({
+      message_type: "ptt",
+      media_mimetype: "audio/ogg; codecs=opus",
+    });
   });
 });

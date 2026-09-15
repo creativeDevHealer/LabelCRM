@@ -81,7 +81,9 @@ export function ConfirmDialog({
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      className="dialog-anim-backdrop fixed inset-0 z-[220] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+      // Spec 8 §22 — safe-area floors so the card never centres into the
+      // home indicator (landscape) or status bar (standalone).
+      className="dialog-anim-backdrop fixed inset-0 z-[220] flex items-center justify-center bg-black/40 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))] backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onCancel();
       }}

@@ -15,7 +15,6 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { LayersIcon, SearchIcon } from "@/components/icons";
-import { Dropdown } from "@/components/ui/Dropdown";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import type { Contact } from "@/lib/db/contact-types";
@@ -36,12 +35,15 @@ import {
   DEFAULT_PIPELINE_STAGES,
   DYNAMIC_FIELD_TYPE_LABEL,
   PIPELINE_COLUMNS,
-  PIPELINE_GROUP_KEYS,
   PIPELINE_PRIORITIES,
+  groupPipelineItems,
+  normalizePipelineGroupKey,
+  pipelineGroupOptions,
   PIPELINE_SORT_KEYS,
   PRIORITY_CONFIG,
   dynamicColLabel,
   followUpBucket,
+  pipelineColumnLabel,
   pipelineColumnValue,
   pipelineItemMatchesTextSearch,
   matchesSystemSegment,
@@ -51,13 +53,11 @@ import {
   SYSTEM_SEGMENT_ORDER,
   type SystemSegmentKey,
   stageColor,
-  stageLifecycleCategory,
   stageMatchesSystemSegment,
-  LIFECYCLE_CATEGORIES,
-  LIFECYCLE_CATEGORY_ORDER,
-  type LifecycleCategory,
 } from "@/lib/db/pipeline-types";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
+import { resolveGroupKey } from "@/lib/grouping";
+import { GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
 import {
@@ -67,9 +67,12 @@ import {
 } from "@/components/dashboard/InlineEditCell";
 import { ExcelImportExportDialog } from "@/components/dashboard/ExcelImportExportDialog";
 import {
-  FilterGlyph,
+  AdvancedFiltersButton,
+  AdvancedFiltersSlot,
   HideColumnsGlyph,
   SortGlyph,
+  useAdvancedFilters,
+  type AdvancedFiltersState,
 } from "@/components/dashboard/Toolbar";
 import {
   addConditionToGroup,
@@ -88,7 +91,7 @@ import {
   type FilterCondition as FilterConditionT,
   type FilterTree,
 } from "@/lib/dashboard-utils";
-import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { Th, Td, useDefaultColumnWidth } from "@/components/dashboard/DataTableCells";
 import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 
 const PIPELINE_COLUMN_TYPES: Record<string, FilterColumnType> = {
@@ -139,6 +142,21 @@ import {
 } from "@/app/dashboard/pipeline/actions";
 import { PipelineItemDrawer } from "@/components/dashboard/PipelineItemDrawer";
 import { buildMentionOptions } from "@/lib/task-mentions";
+import {
+  lazyContacts,
+  lazyProjectItems,
+  lazyTasks,
+} from "@/lib/crm-lazy-lists";
+import { useLazyList, useStaleOnMount } from "@/lib/lazy-list";
+import {
+  KANBAN_WINDOW_STEP,
+  useIncrementalRows,
+  windowGroups,
+} from "@/lib/incremental-rows";
+import {
+  MoreCardsButton,
+  MoreRowsRow,
+} from "@/components/dashboard/WindowedListMore";
 import { NewPipelineItemDialog } from "@/components/dashboard/NewPipelineItemDialog";
 import { PipelineConfigDialog } from "@/components/dashboard/PipelineConfigDialog";
 import { useCanEdit, usePermissions } from "@/lib/permissions/PermissionsProvider";
@@ -155,7 +173,6 @@ const FAST_TABS: { value: FastTab; label: string }[] = [
 type ViewMode = "kanban" | "list";
 
 const VIEW_STORAGE_KEY = "labelcrm-pipeline-view";
-const TOOLBAR_STORAGE_KEY = "labelcrm-pipeline-toolbar-collapsed";
 const SEGMENTS_STORAGE_KEY = "labelcrm-pipeline-segments";
 const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-pipeline-segments-collapsed";
 const HIDDEN_COLS_STORAGE_KEY = "labelcrm-pipeline-hidden-cols";
@@ -444,21 +461,28 @@ function avatarInitials(name: string): string {
   return name.trim().slice(0, 2) || "?";
 }
 
+const NO_CONTACTS: Contact[] = [];
+const NO_TASKS: Task[] = [];
+
 export function PipelinesView({
   initialPipelines = [],
   initialItems = [],
-  linkableContacts = [],
+  linkableContacts: linkableContactsProp,
   teamMembers = [],
-  tasks = [],
+  tasks: tasksProp,
   currentUser = "אני",
 }: {
   initialPipelines?: Pipeline[];
   initialItems?: PipelineItem[];
+  /** Spec 8 §21 — when not given (the page no longer loads them), the
+   *  team's contacts load in the browser the first time a picker, dialog or
+   *  drawer needs them. */
   linkableContacts?: Contact[];
   /** Roster for the "מטפל" (responsible) picker. Kept distinct from
    *  `linkableContacts`: a customer is never who works the project. */
   teamMembers?: TeamMember[];
-  /** Real Task rows surfaced as @-mention candidates. */
+  /** Real Task rows surfaced as @-mention candidates. Spec 8 §21 — loaded
+   *  lazily, when the drawer first opens, when not given. */
   tasks?: Task[];
   currentUser?: string;
 }) {
@@ -477,7 +501,8 @@ export function PipelinesView({
   const [activeTab, setActiveTab] = React.useState<FastTab>("all");
   const [view, setView] = React.useState<ViewMode>("kanban");
   const [query, setQuery] = React.useState("");
-  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
+  const advancedFilters = useAdvancedFilters();
   const [openItem, setOpenItem] = React.useState<PipelineItem | null>(null);
   // Auto-open the item drawer when arriving via an `@mention` link from
   // another view (URL carries `?openItem=<id>`). Strip the param after
@@ -665,7 +690,6 @@ export function PipelinesView({
       const v = localStorage.getItem(VIEW_STORAGE_KEY);
        
       if (v === "list" || v === "kanban") setView(v);
-      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
         localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
       );
@@ -717,7 +741,7 @@ export function PipelinesView({
         }
       }
       const groupRaw = localStorage.getItem(GROUP_STORAGE_KEY);
-      if (groupRaw) setGroupKey(groupRaw as PipelineGroupKey);
+      if (groupRaw) setGroupKey(normalizePipelineGroupKey(groupRaw));
       const hiddenStagesRaw = localStorage.getItem(HIDDEN_STAGES_STORAGE_KEY);
       if (hiddenStagesRaw) {
         try {
@@ -825,8 +849,16 @@ export function PipelinesView({
     }
   };
 
+  // Spec 8 §12 — an unresized column is at least as wide as its header
+  // (custom board fields included — they used to get a flat 160px).
+  const defaultWidth = useDefaultColumnWidth();
   const widthOf = (key: PipelineColKey): number =>
-    colWidths[key] ?? colWidth(key);
+    colWidths[key] ??
+    defaultWidth(
+      pipelineColumnLabel(key, activePipeline),
+      colWidth(key),
+      MAX_COL_WIDTH,
+    );
 
   // Drag-to-resize a column from its header's inline-end edge. Mirrors the
   // Contacts/Tasks implementation: RTL-aware delta, clamp, optimistic local
@@ -1049,8 +1081,11 @@ export function PipelinesView({
     setSortKey(state.sortKey);
     setSortDir(state.sortDir);
     persistSort(state.sortKey, state.sortDir);
-    setGroupKey(state.groupKey);
-    persistGroup(state.groupKey);
+    // Saved views predate Spec 8 §23's per-board options — normalise their
+    // key (old keys are column keys; the legacy "status" means the stage).
+    const group = normalizePipelineGroupKey(state.groupKey);
+    setGroupKey(group);
+    persistGroup(group);
     const hidden = new Set(state.hiddenCols);
     setHiddenCols(hidden);
     persistHiddenCols(hidden);
@@ -1283,17 +1318,6 @@ export function PipelinesView({
       return next;
     });
 
-  const toggleToolbar = () =>
-    setToolbarCollapsed((on) => {
-      const next = !on;
-      try {
-        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-
   const activePipeline =
     pipelines.find((p) => p.id === activePipelineId) ?? pipelines[0] ?? null;
 
@@ -1302,12 +1326,49 @@ export function PipelinesView({
     ? items.find((i) => i.id === openItem.id) ?? openItem
     : null;
 
+  // Spec 8 §21 — contacts and tasks only feed pickers, dialogs and the
+  // drawer's @-mentions, so they load in the browser when one of those first
+  // opens (lib/crm-lazy-lists) instead of with the page. The board itself
+  // shows each project's stored contact name. Refetched once per visit.
+  useStaleOnMount(lazyContacts, lazyTasks);
+  const lazyContactList = useLazyList(
+    lazyContacts,
+    linkableContactsProp === undefined && (!!openItemLive || newItemOpen),
+  );
+  const linkableContacts =
+    linkableContactsProp ?? lazyContactList ?? NO_CONTACTS;
+  const lazyTaskList = useLazyList(
+    lazyTasks,
+    tasksProp === undefined && !!openItemLive,
+  );
+  const tasks = tasksProp ?? lazyTaskList ?? NO_TASKS;
+  // The board holds every project — share it with drawers opened from here.
+  React.useEffect(() => {
+    lazyProjectItems.prime(items);
+  }, [items]);
+  // Every PipelineItem from every Pipeline is an @-mentionable opportunity
+  // in the drawer — `items` (the full set), not the filtered list, so
+  // mentions aren't constrained by the active tab / filters.
+  const drawerMentionOptions = React.useMemo(
+    () =>
+      buildMentionOptions({
+        contacts: linkableContacts,
+        opportunities: items,
+        tasks,
+      }),
+    [linkableContacts, items, tasks],
+  );
+
+  // Spec 8 §21 — the list follows the search box a beat behind, so typing
+  // stays responsive on a big board.
+  const searchQuery = React.useDeferredValue(query);
+
   const filtered = React.useMemo(() => {
     if (!activePipeline) return [] as PipelineItem[];
     let rows = items.filter((it) => it.pipelineId === activePipeline.id);
-    if (query.trim()) {
+    if (searchQuery.trim()) {
       rows = rows.filter((it) =>
-        pipelineItemMatchesTextSearch(it, query, activePipeline),
+        pipelineItemMatchesTextSearch(it, searchQuery, activePipeline),
       );
     }
     if (activeTab !== "all") {
@@ -1401,60 +1462,54 @@ export function PipelinesView({
   }, [
     items,
     activePipeline,
-    query,
+    searchQuery,
+    currentUser,
     activeTab,
     filters,
     sortKey,
     sortDir,
-    segments,
-    activeSegment,
-    // Derived from `segments` + `activeSegment` above, so listing it is
-    // currently redundant — but the memo reads it directly now, and relying on
-    // its inputs happening to be listed is how a stale filter creeps in later.
+    // Derived from `segments` + `activeSegment`; the memo reads it directly,
+    // so it — not its inputs — is what's listed (Spec 8 §21: exact deps).
     activeSystemSegment,
   ]);
 
-  // Build groups based on groupKey (list-view grouping).
+  // Spec 8 §7 + §23 — list-view grouping. The options are the ACTIVE board's
+  // own columns + custom fields (pipelineGroupOptions), grouped by the shared
+  // rule in lib/grouping. A key saved on another board (a `dyn:` field this
+  // board lacks) just shows this board ungrouped; the stored key is kept so
+  // switching back restores it.
+  const groupOptions = React.useMemo(
+    () => pipelineGroupOptions(activePipeline),
+    [activePipeline],
+  );
+  const activeGroupKey = resolveGroupKey(
+    groupKey === "none" ? null : groupKey,
+    groupOptions,
+  );
   const grouped = React.useMemo(() => {
-    if (groupKey === "none" || !activePipeline) {
+    if (!activeGroupKey || !activePipeline) {
       return [{ key: "", label: "", rows: filtered }];
     }
-    const keyer = (it: PipelineItem): { key: string; label: string } => {
-      switch (groupKey) {
-        case "stage": {
-          const s = activePipeline.stages.find(
-            (st) => st.key === it.stageKey,
-          );
-          return { key: it.stageKey, label: s?.label ?? it.stageKey };
-        }
-        // Spec 5.3 — `case "status":` was removed; the kanban stage
-        // is the only status concept. The legacy `PIPELINE_GROUP_KEYS`
-        // entry for "status" is filtered out at render time.
-        case "followUpAt": {
-          const k = it.followUpAt
-            ? it.followUpAt.split("T")[0]
-            : "—";
-          return { key: k, label: k === "—" ? "ללא תאריך" : fmtDate(k) };
-        }
-        case "createdAt": {
-          const k = it.createdAt.slice(0, 10);
-          return { key: k, label: fmtDate(k) };
-        }
-      }
-      return { key: "", label: "" };
-    };
-    const map = new Map<
-      string,
-      { key: string; label: string; rows: PipelineItem[] }
-    >();
-    for (const it of filtered) {
-      const g = keyer(it);
-      const existing = map.get(g.key);
-      if (existing) existing.rows.push(it);
-      else map.set(g.key, { key: g.key, label: g.label, rows: [it] });
-    }
-    return Array.from(map.values());
-  }, [filtered, groupKey, activePipeline]);
+    const columnLabel = pipelineColumnLabel(activeGroupKey, activePipeline);
+    return groupPipelineItems(
+      filtered,
+      activeGroupKey,
+      activePipeline,
+      fmtDate,
+    ).map((g) => ({ ...g, label: `${columnLabel}: ${g.label}` }));
+  }, [filtered, activeGroupKey, activePipeline]);
+  // Spec 8 §21 — the list view's row window starts over when any of these
+  // change (see ListBoard).
+  const listWindowKey = [
+    activePipeline?.id ?? "",
+    activeTab,
+    searchQuery,
+    sortKey,
+    sortDir,
+    activeGroupKey ?? "",
+    String(activeSegment),
+    JSON.stringify(filters),
+  ].join("|");
 
   // CRUD handlers ----------------------------------------------------------
 
@@ -1475,24 +1530,45 @@ export function PipelinesView({
 
   // Inline cell-edit lifecycle: track which (id, col) is editing and commit
   // a patch on blur/Enter via the existing item-update server action.
-  const commitCellEdit = (
+  const applyCellEdit = (
     item: PipelineItem,
     col: PipelineColKey,
     raw: string,
+    contactsForMatch: Contact[],
   ) => {
-    setEditingCell(null);
     const patch = buildPipelineItemPatch(
       item,
       col,
       raw,
       activePipeline,
-      linkableContacts,
+      contactsForMatch,
     );
     if (!patch) return;
     // Skip server round-trip when the value didn't change.
     const currentValue = pipelineColEditValue(item, col);
     if (currentValue === raw) return;
     void handleUpdateItem(item.id, patch);
+  };
+  const commitCellEdit = (
+    item: PipelineItem,
+    col: PipelineColKey,
+    raw: string,
+  ) => {
+    setEditingCell(null);
+    // A typed contact name is resolved against the contact list, which on
+    // this screen loads on demand (Spec 8 §21) — wait for it rather than
+    // clear a link the name would have matched.
+    if (
+      col === "contact" &&
+      linkableContactsProp === undefined &&
+      lazyContacts.get() === null
+    ) {
+      void lazyContacts
+        .load()
+        .then((list) => applyCellEdit(item, col, raw, list));
+      return;
+    }
+    applyCellEdit(item, col, raw, linkableContacts);
   };
   const cellEdit = {
     editingCell,
@@ -1762,32 +1838,6 @@ export function PipelinesView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleToolbar}
-            aria-expanded={!toolbarCollapsed}
-            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="17"
-              height="17"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className={[
-                "transition-transform",
-                toolbarCollapsed ? "" : "rotate-180",
-              ].join(" ")}
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
           <label className="flex h-10 w-full items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[260px]">
             <SearchIcon
               size={16}
@@ -1805,16 +1855,10 @@ export function PipelinesView({
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — collapsible. Matches the design: pipeline picker pill,
-          filter text-button, view-toggle pill, "תצוגה" pill — all on a
-          single row, right-aligned (RTL-start). */}
-      <div
-        className={
-          toolbarCollapsed
-            ? "hidden"
-            : "flex flex-wrap items-center justify-start gap-3 gap-y-2 px-4 py-3 sm:px-8"
-        }
-      >
+      {/* Toolbar — always visible (Spec 8 §6): pipeline picker pill,
+          "סינונים מתקדמים" toggle, sort / group / columns, view-toggle pill —
+          all on a single (wrapping) row, right-aligned (RTL-start). */}
+      <div className="flex flex-wrap items-center justify-start gap-3 gap-y-2 px-4 py-3 sm:px-8">
         {/* Pipeline picker on the RTL-start (right) side. */}
         <PipelinePicker
           pipelines={pipelines}
@@ -1836,8 +1880,7 @@ export function PipelinesView({
         {/* Filter → Sort → Group → Hide-columns — same order as Contacts /
             Tasks / Documents so the four views read identically. */}
         <FilterButton
-          open={openTool === "filter"}
-          onOpenChange={(o) => setOpenTool(o ? "filter" : null)}
+          state={advancedFilters}
           pipeline={activePipeline}
           tree={filters}
           currentUserName={currentUser}
@@ -1882,7 +1925,8 @@ export function PipelinesView({
           <GroupMenuButton
             open={openTool === "group"}
             onOpenChange={(o) => setOpenTool(o ? "group" : null)}
-            value={groupKey}
+            value={activeGroupKey}
+            options={groupOptions}
             onChange={setGroup}
           />
         )}
@@ -2008,6 +2052,9 @@ export function PipelinesView({
         </div>
       </div>
 
+      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
+      <AdvancedFiltersSlot state={advancedFilters} />
+
       {/* Active filters bar — shared chip layout with Tasks/Documents/Contacts. */}
       <ActiveFiltersBar<PipelineColKey>
         tree={filters}
@@ -2040,6 +2087,7 @@ export function PipelinesView({
           <ListBoard
             pipeline={activePipeline}
             groups={grouped}
+            windowKey={listWindowKey}
             hiddenCols={hiddenCols}
             columnOrder={columnOrder}
             widthOf={widthOf}
@@ -2276,7 +2324,7 @@ export function PipelinesView({
               שמור פילוח בשם
             </h2>
             <p className="mt-1 text-[13px] text-[var(--color-fg-muted)]">
-              שומר את התצוגה הנוכחית (סינון, מיון, קיבוץ, עמודות) כפילוח חדש.
+              שומר את התצוגה הנוכחית (סינון, מיון, סדר לפי עמודה, עמודות) כפילוח חדש.
             </p>
             <input
               autoFocus
@@ -2395,16 +2443,7 @@ export function PipelinesView({
           onUpdate={handleUpdateItem}
           onDelete={() => handleDeleteItem(openItemLive.id)}
           onToast={showToast}
-          mentionOptions={buildMentionOptions({
-            contacts: linkableContacts,
-            // Every PipelineItem from every Pipeline is an
-            // @-mentionable opportunity here. We pull from `items`
-            // (the full set the parent loaded) rather than the
-            // currently-filtered list so mentions aren't constrained
-            // by the active tab / filters.
-            opportunities: items,
-            tasks,
-          })}
+          mentionOptions={drawerMentionOptions}
         />
       )}
 
@@ -3487,11 +3526,15 @@ function GroupMenuButton({
   open,
   onOpenChange,
   value,
+  options,
   onChange,
 }: {
   open: boolean;
   onOpenChange: (next: boolean) => void;
-  value: PipelineGroupKey;
+  /** The group key in effect on this board (`null` = ungrouped). */
+  value: PipelineColKey | null;
+  /** Spec 8 §23 — the active board's groupable columns. */
+  options: { key: string; label: string }[];
   onChange: (k: PipelineGroupKey) => void;
 }) {
   const triggerRef = React.useRef<HTMLButtonElement>(null);
@@ -3504,7 +3547,12 @@ function GroupMenuButton({
   React.useEffect(() => {
     if (!open) return;
     const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
+    // Clamp so the 240px menu stays on-screen on a 375px phone.
+    if (rect)
+      setCoords({
+        top: rect.bottom + 6,
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 248)),
+      });
     const onPointer = (e: MouseEvent) => {
       const t = e.target as Node;
       if (triggerRef.current?.contains(t)) return;
@@ -3522,7 +3570,7 @@ function GroupMenuButton({
     };
   }, [open, onOpenChange]);
 
-  const active = value !== "none";
+  const active = value !== null;
 
   return (
     <>
@@ -3540,7 +3588,7 @@ function GroupMenuButton({
         ].join(" ")}
       >
         <LayersIcon size={16} />
-        <span>קיבוץ שורות</span>
+        <span>סדר לפי עמודה</span>
         {active && (
           <span
             aria-hidden="true"
@@ -3555,46 +3603,15 @@ function GroupMenuButton({
             dir="rtl"
             role="dialog"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[85] w-[240px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+            className="scrollbar-modern fixed z-[85] max-h-[min(70vh,480px)] w-[240px] max-w-[calc(100vw-2rem)] overflow-y-auto rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
           >
-            <div className="flex items-center justify-between border-b border-[var(--color-border-soft)] px-4 py-3">
-              <h4 className="text-[14px] font-bold text-[var(--color-fg)]">
-                קבץ לפי
-              </h4>
-              {active && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onChange("none");
-                    onOpenChange(false);
-                  }}
-                  className="text-[12px] font-medium text-[var(--color-primary-strong)] hover:underline"
-                >
-                  נקה
-                </button>
-              )}
-            </div>
-            <div className="py-1.5">
-              {PIPELINE_GROUP_KEYS.map((g) => (
-                <button
-                  key={g.key}
-                  type="button"
-                  onClick={() => {
-                    onChange(g.key);
-                    onOpenChange(false);
-                  }}
-                  className={[
-                    "flex w-full items-center justify-between px-4 py-2.5 text-right text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]",
-                    value === g.key
-                      ? "font-semibold text-[var(--color-primary-strong)]"
-                      : "text-[var(--color-fg)]",
-                  ].join(" ")}
-                >
-                  <span>{g.label}</span>
-                  {value === g.key && <CheckTinyGlyph />}
-                </button>
-              ))}
-            </div>
+            {/* Spec 8 §23 — the same GroupPanel every other module uses. */}
+            <GroupPanel
+              options={options}
+              value={value}
+              onChange={(k) => onChange((k ?? "none") as PipelineGroupKey)}
+              onClose={() => onOpenChange(false)}
+            />
           </div>,
           document.body,
         )}
@@ -3716,9 +3733,11 @@ function PipelineSortArrowsGlyph({
   );
 }
 
+/** Spec 8 §6 — the shared "סינונים מתקדמים" toggle; the filter builder
+ *  expands inline under the toolbar like on every other table screen. This
+ *  wrapper only derives the board-specific column definitions. */
 function FilterButton({
-  open,
-  onOpenChange,
+  state,
   pipeline,
   tree,
   currentUserName,
@@ -3729,8 +3748,7 @@ function FilterButton({
   onRemoveNode,
   onClear,
 }: {
-  open: boolean;
-  onOpenChange: (next: boolean) => void;
+  state: AdvancedFiltersState;
   pipeline: Pipeline | null;
   tree: FilterTree<PipelineColKey>;
   currentUserName: string;
@@ -3744,40 +3762,7 @@ function FilterButton({
   onRemoveNode: (nodeId: string) => void;
   onClear: () => void;
 }) {
-  const triggerRef = React.useRef<HTMLButtonElement>(null);
-  const menuRef = React.useRef<HTMLDivElement>(null);
-  const [coords, setCoords] = React.useState<{
-    top: number;
-    left: number;
-  } | null>(null);
-
-  React.useEffect(() => {
-    if (!open) {
-       
-      setCoords(null);
-      return;
-    }
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) setCoords({ top: rect.bottom + 6, left: rect.left });
-    const onPointer = (e: MouseEvent) => {
-      const t = e.target as Node;
-      if (triggerRef.current?.contains(t)) return;
-      if (menuRef.current?.contains(t)) return;
-      onOpenChange(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onOpenChange(false);
-    };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, onOpenChange]);
-
   const conditionCount = countConditions(tree);
-  const active = conditionCount > 0;
   const columnDefs: FilterColumnDef<PipelineColKey>[] = [
     ...PIPELINE_COLUMNS.map<FilterColumnDef<PipelineColKey>>((c) => ({
       value: c.key,
@@ -3807,59 +3792,22 @@ function FilterButton({
   ];
 
   return (
-    <>
-      <button
-        ref={triggerRef}
-        type="button"
-        onClick={() => onOpenChange(!open)}
-        aria-expanded={open}
-        className={[
-          "inline-flex items-center gap-2 px-2 text-[13px] font-medium transition-colors",
-          open || active
-            ? "text-[var(--color-primary-strong)]"
-            : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
-        ].join(" ")}
-      >
-        <FilterGlyph />
-        <span>סינון נתונים</span>
-        {active && (
-          <span
-            aria-hidden="true"
-            className="grid h-5 min-w-5 place-items-center rounded-full bg-[var(--color-primary)] px-1.5 text-[10px] font-bold text-white"
-          >
-            {conditionCount}
-          </span>
-        )}
-      </button>
-
-      {open && coords &&
-        createPortal(
-          <div
-            ref={menuRef}
-            dir="rtl"
-            role="dialog"
-            style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[80] w-[300px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
-          >
-            {/* All filter UI now lives in the shared FilterChainPanel —
-                operator catalog per column type, range / multi / dynamic-
-                date value editors, and recursive AND/OR groups. The
-                button here is just the trigger + portal positioning. */}
-            <FilterChainPanel<PipelineColKey>
-              tree={tree}
-              columnDefs={columnDefs}
-              currentUserName={currentUserName}
-              onAddCondition={(gid, col) => onAddCondition(gid, col as PipelineColKey)}
-              onAddGroup={onAddGroup}
-              onUpdateCondition={onUpdateCondition}
-              onUpdateGroupLogic={onUpdateGroupLogic}
-              onRemoveNode={onRemoveNode}
-              onClear={onClear}
-            />
-          </div>,
-          document.body,
-        )}
-    </>
+    <AdvancedFiltersButton state={state} count={conditionCount}>
+      {/* All filter UI lives in the shared FilterChainPanel — operator
+          catalog per column type, range / multi / dynamic-date value
+          editors, and recursive AND/OR groups. */}
+      <FilterChainPanel<PipelineColKey>
+        tree={tree}
+        columnDefs={columnDefs}
+        currentUserName={currentUserName}
+        onAddCondition={(gid, col) => onAddCondition(gid, col as PipelineColKey)}
+        onAddGroup={onAddGroup}
+        onUpdateCondition={onUpdateCondition}
+        onUpdateGroupLogic={onUpdateGroupLogic}
+        onRemoveNode={onRemoveNode}
+        onClear={onClear}
+      />
+    </AdvancedFiltersButton>
   );
 }
 
@@ -4064,66 +4012,26 @@ function KanbanBoard({
     [pipeline.stages, hiddenStages, segmentScope],
   );
 
-  // Spec 5.3 — group kanban columns under their lifecycle category
-  // banner ("Start" / "In Progress" / "On Hold" / "Success" /
-  // "Failure"). Order the groups by `LIFECYCLE_CATEGORY_ORDER` so the
-  // board reads left-to-right as the user expects (start → end). Each
-  // column inside a group keeps its own column behavior.
-  const groupedByLifecycle = React.useMemo(() => {
-    const groups = new Map<LifecycleCategory, PipelineStage[]>();
-    for (const stage of visibleStages) {
-      const cat = stageLifecycleCategory(stage);
-      const arr = groups.get(cat) ?? [];
-      arr.push(stage);
-      groups.set(cat, arr);
-    }
-    return LIFECYCLE_CATEGORY_ORDER.filter((cat) => groups.has(cat)).map(
-      (cat) => ({ category: cat, stages: groups.get(cat) ?? [] }),
-    );
-  }, [visibleStages]);
-
   return (
     <div className="scrollbar-modern h-full overflow-x-auto overflow-y-hidden bg-[var(--color-bg-soft)]/40">
       <div className="flex h-full gap-6 px-4 py-6 sm:px-8">
-        {groupedByLifecycle.map(({ category, stages }) => {
-          const cfg = LIFECYCLE_CATEGORIES[category];
-          return (
-            <div key={category} className="flex h-full shrink-0 flex-col gap-3">
-              {/* Lifecycle category banner — reads as a section header
-                  above the columns inside it. Colour mirrors the
-                  category palette so the eye finds Start/Success/etc
-                  at a glance. */}
-              <div
-                className="inline-flex items-center gap-2 self-end rounded-full px-3 py-1 text-[12px] font-semibold"
-                style={{
-                  backgroundColor: `${cfg.color}26`,
-                  color: cfg.color,
-                }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: cfg.color }}
-                />
-                {cfg.label}
-              </div>
-              <div className="flex min-h-0 flex-1 gap-4">
-                {stages.map((stage) => (
-                  <KanbanColumn
-                    key={stage.key}
-                    stage={stage}
-                    pipeline={pipeline}
-                    items={byStage.get(stage.key) ?? []}
-                    onOpen={onOpen}
-                    onAdd={() => onAdd(stage.key)}
-                    onDrop={(itemId) => onMove(itemId, stage.key)}
-                    onInlineUpdate={onInlineUpdate}
-                  />
-                ))}
-              </div>
-            </div>
-          );
-        })}
+        {/* Spec 8 §10 — plain status columns in their configured order. The
+            category banners that used to group them are gone: users work
+            with one concept, the status. */}
+        <div className="flex h-full min-h-0 shrink-0 gap-4">
+          {visibleStages.map((stage) => (
+            <KanbanColumn
+              key={stage.key}
+              stage={stage}
+              pipeline={pipeline}
+              items={byStage.get(stage.key) ?? []}
+              onOpen={onOpen}
+              onAdd={() => onAdd(stage.key)}
+              onDrop={(itemId) => onMove(itemId, stage.key)}
+              onInlineUpdate={onInlineUpdate}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -4163,6 +4071,11 @@ function KanbanColumn({
   >(null);
   const collapsed = collapseOverride ?? items.length === 0;
   const setCollapsed = (next: boolean) => setCollapseOverride(next);
+  // Spec 8 §21 — a big column mounts its cards a step at a time.
+  const { limit: cardLimit, showMore: showMoreCards } = useIncrementalRows(
+    stage.key,
+    KANBAN_WINDOW_STEP,
+  );
   const total = items.reduce((sum, it) => sum + (it.valueAmount ?? 0), 0);
 
   return (
@@ -4274,7 +4187,7 @@ function KanbanColumn({
           </div>
 
           <div className="scrollbar-modern flex flex-1 min-h-0 flex-col gap-3 overflow-y-auto px-1 pb-1">
-            {items.map((it) => (
+            {items.slice(0, cardLimit).map((it) => (
               <KanbanCard
                 key={it.id}
                 item={it}
@@ -4284,6 +4197,12 @@ function KanbanColumn({
                 onInlineUpdate={onInlineUpdate}
               />
             ))}
+            {items.length > cardLimit && (
+              <MoreCardsButton
+                hidden={items.length - cardLimit}
+                onMore={showMoreCards}
+              />
+            )}
             {/* Add-opportunity affordance — always rendered, regardless of
                 whether the column has cards. When the column is empty it
                 grows vertically with a friendly "+ icon + label" stack so
@@ -4389,8 +4308,7 @@ function KanbanCard({
       </div>
 
       {/* Spec 5.3 — the legacy separate "status" pill is removed. The
-          kanban column itself IS the status, surfaced via the
-          lifecycle category banner above the column. */}
+          kanban column itself IS the status. */}
 
       <CardRow icon={<PersonGlyph />} label="איש קשר">
         {item.contactName ? (
@@ -4545,9 +4463,13 @@ function ListBoard({
   onOpen,
   onAdd,
   onInlineUpdate,
+  windowKey,
 }: {
   pipeline: Pipeline;
   groups: ListGroup[];
+  /** Spec 8 §21 — changes whenever the list's search / filters / sort /
+   *  grouping / board change, so the row window starts over. */
+  windowKey: string;
   hiddenCols: Set<string>;
   columnOrder: PipelineColKey[];
   widthOf: (key: PipelineColKey) => number;
@@ -4569,6 +4491,9 @@ function ListBoard({
 }) {
   const canEdit = useCanEdit("pipeline");
   const EMPTY = 14;
+  // Spec 8 §21 — mount rows a window at a time (lib/incremental-rows).
+  const { limit: rowLimit, showMore: showMoreRows } =
+    useIncrementalRows(windowKey);
 
   // Pull built-in cols (kept in order) AND append any dyn:* fields defined on
   // the pipeline. Persisted columnOrder takes precedence; new defs land at the
@@ -4598,9 +4523,19 @@ function ListBoard({
   };
 
   const totalRows = groups.reduce((sum, g) => sum + g.rows.length, 0);
+  const rowsTruncated = totalRows > rowLimit;
 
   return (
-    <div className="scrollbar-modern h-full overflow-auto">
+    <div
+      className="scrollbar-modern h-full overflow-auto"
+      onScroll={(e) => {
+        if (!rowsTruncated) return;
+        const el = e.currentTarget;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight < 280) {
+          showMoreRows();
+        }
+      }}
+    >
       <table
         ref={tableRef}
         // See TasksView for full rationale: opting the table out of
@@ -4663,7 +4598,7 @@ function ListBoard({
           </tr>
         </thead>
         <tbody>
-          {groups.map((g, gi) => (
+          {windowGroups(groups, rowLimit).map(({ group: g, rows }, gi) => (
             <React.Fragment key={g.key || `g-${gi}`}>
               {g.label && (
                 <tr className="bg-[var(--color-bg-soft)]/60 text-[12px] font-semibold text-[var(--color-fg-muted)]">
@@ -4678,7 +4613,7 @@ function ListBoard({
                   </Td>
                 </tr>
               )}
-              {g.rows.map((it, idx) => (
+              {rows.map((it, idx) => (
                 <tr
                   key={it.id}
                   className="text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
@@ -4702,6 +4637,14 @@ function ListBoard({
               ))}
             </React.Fragment>
           ))}
+          {rowsTruncated && (
+            <MoreRowsRow
+              colSpan={visibleKeys.length + 1}
+              shown={rowLimit}
+              total={totalRows}
+              onMore={showMoreRows}
+            />
+          )}
           {canEdit && (
             <tr
               onClick={onAdd}
@@ -4720,7 +4663,8 @@ function ListBoard({
               ))}
             </tr>
           )}
-          {Array.from({ length: EMPTY }).map((_, i) => (
+          {!rowsTruncated &&
+            Array.from({ length: EMPTY }).map((_, i) => (
             <tr
               key={`empty-${i}`}
               className="text-[14px] transition-colors hover:bg-[var(--color-bg-soft)]/60"
@@ -4967,6 +4911,8 @@ function InlineContactCell({
   const hoverCompany = linked?.company ?? "";
 
   const openMenu = () => {
+    // Spec 8 §21 — on this screen the contact list loads on first use.
+    void lazyContacts.load();
     const rect = triggerRef.current?.getBoundingClientRect();
     if (rect) {
       setCoords({
@@ -5212,7 +5158,10 @@ function InlineContactCell({
             <div className="max-h-[260px] overflow-y-auto py-1">
               {filtered.length === 0 && (
                 <p className="px-3 py-4 text-center text-[12px] text-[var(--color-fg-muted)]">
-                  אין תוצאות
+                  {/* Spec 8 §21 — the list may still be on its way. */}
+                  {contacts.length === 0 && lazyContacts.get() === null
+                    ? "טוען אנשי קשר…"
+                    : "אין תוצאות"}
                 </p>
               )}
               {filtered.map((c) => {

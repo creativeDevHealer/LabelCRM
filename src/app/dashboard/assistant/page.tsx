@@ -1,52 +1,33 @@
 import { AssistantView } from "@/components/dashboard/AssistantView";
-import { billingReadAllowed } from "@/lib/billing/access";
-import { listCalendarEvents } from "@/lib/db/calendars";
-import { listTasks } from "@/lib/db/tasks";
+import { listCalendarEventsAround } from "@/lib/db/calendars";
+import { listOpenDatedTasks } from "@/lib/db/tasks";
 import { getCurrentProfile } from "@/lib/db/profile";
 import { loadAssistantChatHistory } from "@/lib/db/assistant-chat";
-import { eventsOnDay } from "@/lib/db/calendar-types";
+import { meetingsOnDay, urgentTasks } from "@/lib/assistant-sidebar";
 
 export default async function AssistantPage() {
-  const canRead = await billingReadAllowed();
-  const [events, tasks, profile, chatHistory] = canRead
-    ? await Promise.all([
-        listCalendarEvents(),
-        listTasks(),
-        getCurrentProfile(),
-        loadAssistantChatHistory(),
-      ])
-    : [[], [], await getCurrentProfile(), []];
-  // Today's meetings — feed through the calendar's `eventsOnDay` so
-  // recurring events expand naturally.
   const today = new Date();
-  const todayEvents = eventsOnDay(events, today)
-    .slice()
-    .sort(
-      (a, b) =>
-        new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime(),
-    );
-  // Urgent tasks = open + due soon. "Soon" = today or earlier (overdue),
-  // sorted by due date ascending so the most pressing items appear first.
-  const todayMidnight = new Date(today);
-  todayMidnight.setHours(23, 59, 59, 999);
-  const urgentTasks = tasks
-    .filter((t) => t.status !== "הושלם" && t.status !== "בוטל")
-    .filter((t) => {
-      if (!t.dueDate) return false;
-      return new Date(t.dueDate).getTime() <= todayMidnight.getTime();
-    })
-    .sort(
-      (a, b) =>
-        new Date(a.dueDate ?? 0).getTime() -
-        new Date(b.dueDate ?? 0).getTime(),
-    );
+  // Spec 8 §21 — the side rail shows today's meetings and the open tasks due
+  // by today, but this page used to read EVERY event and EVERY task the team
+  // has (paged, that is several requests on a large team) to find them. Both
+  // reads are now narrowed in SQL to a superset of what the rail can show; the
+  // exact rules below are unchanged. The billing await that used to run first
+  // is gone too — every read here gates itself.
+  const [events, tasks, profile, chatHistory] = await Promise.all([
+    listCalendarEventsAround(today),
+    listOpenDatedTasks(),
+    getCurrentProfile(),
+    loadAssistantChatHistory(),
+  ]);
 
   const firstName =
     profile?.full_name?.trim().split(/\s+/)[0] ?? "";
   return (
     <AssistantView
-      todayEvents={todayEvents}
-      urgentTasks={urgentTasks}
+      // Today's meetings, recurring events expanded, earliest first.
+      todayEvents={meetingsOnDay(events, today)}
+      // Open + due today or overdue, most pressing first.
+      urgentTasks={urgentTasks(tasks, today)}
       firstName={firstName}
       initialChatHistory={chatHistory}
     />

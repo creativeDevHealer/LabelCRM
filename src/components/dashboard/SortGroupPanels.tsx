@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { PanelHeader, PanelItem } from "@/components/dashboard/Toolbar";
+import { NO_GROUP_LABEL } from "@/lib/grouping";
 
 /**
  * Shared SortPanel / GroupPanel — drop-in bodies for the sort and group
@@ -135,18 +136,25 @@ export function GroupPanel({
   value,
   onChange,
   onClose,
-  title = "קבץ לפי",
-  clearLabel = "נקה קיבוץ",
+  title = "סדר לפי עמודה",
+  clearLabel = "נקה",
+  noneLabel = NO_GROUP_LABEL,
 }: {
+  /** The module's OWN groupable columns (Spec 8 §23) — build them with
+   *  `groupOptionsFromColumns` (lib/grouping) rather than a hand-kept list. */
   options: { key: string; label: string }[];
   value: string | null;
   onChange: (next: string | null) => void;
   onClose: () => void;
-  /** Overridable panel header — Tasks/Documents use "קבץ לפי", Pipelines
-   *  may want different copy. */
+  /** Overridable panel header. Spec 8 §7 — the affordance is called
+   *  "סדר לפי עמודה" everywhere (formerly "קיבוץ שורות" / "קבץ לפי"); the
+   *  behaviour — rows grouped under a header row per value — is unchanged. */
   title?: string;
   /** Label for the right-side header action shown when a value is set. */
   clearLabel?: string;
+  /** Spec 8 §23 — every module leads with the same explicit "no grouping"
+   *  option ("ללא"), checked while nothing is grouped. */
+  noneLabel?: string;
 }) {
   return (
     <>
@@ -163,6 +171,15 @@ export function GroupPanel({
         }
       />
       <div className="py-1.5">
+        <PanelItem
+          active={!value}
+          onClick={() => {
+            if (value) onChange(null);
+            onClose();
+          }}
+        >
+          {noneLabel}
+        </PanelItem>
         {options.map((opt) => (
           <PanelItem
             key={opt.key}

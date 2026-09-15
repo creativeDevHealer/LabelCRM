@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
+import { clampPopoverLeft, popoverBounds } from "@/lib/safe-area";
 
 /**
  * TimePickerField — time-only sibling of DatePickerField. Renders a
@@ -41,7 +42,12 @@ export function TimePickerField({
     if (disabled) return;
     const r = btnRef.current?.getBoundingClientRect();
     if (!r) return;
-    setCoords({ top: r.bottom + 4, left: r.left, width: r.width });
+    setCoords({
+      top: r.bottom + 4,
+      // Spec 8 §22 — stay inside the safe area (notch in landscape).
+      left: clampPopoverLeft(r.left, r.width, popoverBounds(8)),
+      width: r.width,
+    });
     setOpen(true);
   };
 

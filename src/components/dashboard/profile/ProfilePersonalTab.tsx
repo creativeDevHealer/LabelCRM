@@ -98,7 +98,7 @@ export function ProfilePersonalTab({
             <input
               value={draft.fullName}
               onChange={(e) => set({ fullName: e.target.value })}
-              placeholder="החברה שלי בע״מ"
+              placeholder="ישראל ישראלי"
               className={INPUT_CLS}
             />
           </Field>

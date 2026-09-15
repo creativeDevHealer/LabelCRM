@@ -3,6 +3,10 @@
 /**
  * Dev Corrections §6 — contact status management server actions.
  * Thin wrappers over the DAL with the billing gate + revalidation.
+ *
+ * Spec 8 §9.2 / §10 — rename and delete may also return a `warning`: the
+ * status change succeeded, but a follow-up step (renaming it on contacts,
+ * carrying it into group rules) did not. The dialog shows it.
  */
 
 import { revalidatePath } from "next/cache";
@@ -46,7 +50,7 @@ export async function updateContactStatusAction(
     color?: string;
     position?: number;
   },
-): Promise<{ data?: ContactStatusDef; error?: string }> {
+): Promise<{ data?: ContactStatusDef; error?: string; warning?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await updateContactStatus(id, patch);
@@ -56,7 +60,7 @@ export async function updateContactStatusAction(
 
 export async function deleteContactStatusAction(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; warning?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await deleteContactStatus(id);

@@ -66,9 +66,9 @@ export async function autoSyncWhatsAppHistory(opts: {
   session: string;
   workspaceUserId: string;
   teamId: string | null;
-  /** Bypass the throttle — the manual refresh button (§13 keeps one as an
-   *  escape hatch) means "I want this now", and honouring the throttle there
-   *  would make the button look broken. */
+  /** Bypass the throttle. The inbox no longer has a manual sync button
+   *  (Spec 8 §13.3 — sync stays automatic); this is for server-side callers
+   *  that genuinely need a fresh import regardless of the last run. */
   force?: boolean;
 }): Promise<AutoSyncResult> {
   const admin = tryCreateAdminClient();

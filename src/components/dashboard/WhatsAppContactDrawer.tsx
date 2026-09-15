@@ -1,199 +1,143 @@
 "use client";
 
 import * as React from "react";
-import { ContactDrawerPanel } from "@/components/dashboard/ContactDrawerPanel";
-import { getContactAction, updateContactAction } from "@/app/dashboard/contacts/actions";
+import { ContactDrawer } from "@/components/dashboard/ContactsView";
+import {
+  deleteContactsAction,
+  getContactAction,
+  updateContactAction,
+} from "@/app/dashboard/contacts/actions";
+import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
 import type { Contact, ContactInput } from "@/lib/db/contact-types";
-import { SpinnerIcon } from "@/components/icons";
+import type { ShowToastOpts } from "@/components/ui/Toast";
+import { useContactCustomFields } from "@/lib/use-contact-custom-fields";
+
+/** Which part of the contact the WhatsApp header asked for. */
+export type ContactFocus = "details" | "tasks";
 
 /**
  * The CRM contact drawer, opened from a WhatsApp conversation — QA 31/08 §20,
- * §22, §23.
+ * §22, §23, and Spec 8 §14.
  *
  * "Preferably, this should open the existing contact drawer/side panel from the
  *  left, using the same UI already used elsewhere in the CRM."
  *
- * So it is literally the same component: `ContactDrawerPanel` is what the
- * contacts page renders, and everything inside it — activity feed, linked
- * tasks, documents, meetings, inline editing — comes along unchanged. This file
- * is only the chrome around it: the slide-over frame, the fetch, and the save
- * handler, which the contacts page supplies from its own page-level state and
- * which does not exist here.
+ * It used to be half of that: the contacts page's inner panel inside a frame
+ * of its own — fixed width, a name-only header, no delete, no missing-fields
+ * banner, no WhatsApp/phone/email chips, no custom fields. Spec 8 §14 asks for
+ * the same experience as "אנשי קשר", so this renders the contacts page's
+ * `ContactDrawer` itself — the one Documents and Projects already reuse — and
+ * supplies only what that page supplies from its own state: the save, delete
+ * and upload handlers, the custom-field definitions, the undo slot.
  *
  * On §22 ("clicking the task count should open the existing tasks drawer"):
  * the CRM's `TaskDrawer` opens ONE task, and a contact with three tasks has no
- * single task to open. The contact drawer already contains that contact's task
- * list as one of its sections, so the task badge opens this drawer too and
- * scrolls to it. That keeps the promise of §22 — one click from the WhatsApp
- * header to the contact's tasks, in the CRM's own UI — without inventing a
- * second, WhatsApp-only task panel.
+ * single task to open. The contact drawer already lists that contact's tasks,
+ * so the badge opens this drawer on that section (`initialSection`).
  *
- * The panel slides from the LEFT: the app is RTL, the sidebar owns the right
- * edge, and this matches where every other drawer in the CRM appears.
+ * The contact arrives already fetched — WhatsAppView fetches it while the
+ * header button spins — so the drawer slides in once, populated.
  */
 export function WhatsAppContactDrawer({
-  contactId,
-  /** §22 — open with the tasks section scrolled into view. */
+  contact: initial,
   focus = "details",
   onClose,
   onChanged,
-  onErrorToast,
-  onSuccessToast,
+  onDeleted,
+  onToast,
 }: {
-  contactId: string;
-  focus?: "details" | "tasks";
+  contact: Contact;
+  /** §22 — open with the tasks section expanded and in view. */
+  focus?: ContactFocus;
   onClose: () => void;
   /** Fired after a successful save so the WhatsApp header can pick up a new
    *  name or status without a full reload. */
   onChanged: () => void;
-  onErrorToast: (message: string) => void;
-  onSuccessToast: (message: string, undoable?: boolean) => void;
+  /** Fired after a successful delete — the conversation is unsaved again. */
+  onDeleted: () => void;
+  onToast: (opts: ShowToastOpts) => void;
 }) {
-  const [contact, setContact] = React.useState<Contact | null>(null);
-  const [loadError, setLoadError] = React.useState(false);
-  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const [contact, setContact] = React.useState(initial);
+  const [childrenRefreshKey, setChildrenRefreshKey] = React.useState(0);
+  const customFields = useContactCustomFields();
 
-  // `ContactDrawerPanel` requires an undo slot — the contacts page shares one
-  // across the whole screen so a toast's "undo" can reach whatever performed
-  // the delete. Nothing here is undoable yet, but the panel's children use it,
-  // so it needs to be a real ref rather than null.
+  // The contacts page shares one undo slot across the screen so a toast's
+  // "ביטל הפעולה" can reach whatever performed the action; the drawer's
+  // children (activity deletes and the like) write into it.
   const undoRef = React.useRef<(() => void) | null>(null);
 
-  React.useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const res = await getContactAction(contactId);
-      if (cancelled) return;
-      if (!res) {
-        setLoadError(true);
-        return;
-      }
-      setContact(res);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [contactId]);
-
-  React.useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
-  // §22 — land on the tasks section rather than making the user hunt for it.
-  // Runs after the contact resolves, because the section does not exist until
-  // the panel has rendered.
-  React.useEffect(() => {
-    if (focus !== "tasks" || !contact) return;
-    const timer = window.setTimeout(() => {
-      const section = scrollRef.current?.querySelector<HTMLElement>(
-        "[data-section-key='tasks']",
-      );
-      section?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [focus, contact]);
-
-  const onSave = React.useCallback(
-    async (patch: Partial<ContactInput>) => {
-      if (!contact) return;
-      // Optimistic: the drawer's inline fields have already moved on, and
-      // waiting for the round trip would make every edit feel like it failed.
-      //
-      // `createdAt` is dropped from the merge on purpose. It only appears in a
-      // patch on the import path, where it is nullable — merging it here would
-      // widen `Contact.createdAt` to null for a field the drawer renders
-      // unconditionally, and an edit is never allowed to change it anyway.
-      setContact((prev) => {
-        if (!prev) return prev;
-        const { createdAt, ...editable } = patch;
-        void createdAt;
-        return { ...prev, ...editable };
-      });
-      const res = await updateContactAction(contact.id, patch);
-      if (res.error) {
-        onErrorToast(res.error);
-        const fresh = await getContactAction(contact.id);
-        if (fresh) setContact(fresh);
-        return;
-      }
-      onChanged();
-    },
-    [contact, onChanged, onErrorToast],
+  const onSuccessToast = React.useCallback(
+    (message: string, undoable?: boolean) =>
+      onToast(
+        undoable ? { message, onUndo: () => undoRef.current?.() } : message,
+      ),
+    [onToast],
+  );
+  const onErrorToast = React.useCallback(
+    (message: string) => onToast({ message, variant: "error" }),
+    [onToast],
   );
 
+  const onSave = async (patch: Partial<ContactInput>) => {
+    // Optimistic: the drawer's inline fields have already moved on, and
+    // waiting for the round trip would make every edit feel like it failed.
+    //
+    // `createdAt` is dropped from the merge on purpose. It only appears in a
+    // patch on the import path, where it is nullable — merging it here would
+    // widen `Contact.createdAt` to null for a field the drawer renders
+    // unconditionally, and an edit is never allowed to change it anyway.
+    setContact((prev) => {
+      const { createdAt, ...editable } = patch;
+      void createdAt;
+      return { ...prev, ...editable };
+    });
+    const res = await updateContactAction(contact.id, patch);
+    if (res.error) {
+      onErrorToast(res.error);
+      const fresh = await getContactAction(contact.id);
+      if (fresh) setContact(fresh);
+      return;
+    }
+    onChanged();
+  };
+
+  const onDelete = async () => {
+    const res = await deleteContactsAction([contact.id]);
+    if (res.error) {
+      onErrorToast(res.error);
+      return;
+    }
+    onSuccessToast("איש הקשר נמחק");
+    onDeleted();
+  };
+
+  const onUploadFiles = async (contactId: string, files: File[]) => {
+    let uploaded = 0;
+    for (const file of files) {
+      const fd = new FormData();
+      fd.set("file", file);
+      const res = await uploadContactDocumentAction(contactId, fd);
+      if (res.error) onErrorToast(res.error);
+      else uploaded++;
+    }
+    // New files belong in the drawer's documents section straight away.
+    if (uploaded) setChildrenRefreshKey((k) => k + 1);
+    return uploaded === files.length;
+  };
+
   return (
-    <div
-      dir="rtl"
-      className="fixed inset-0 z-[150] flex"
-      role="dialog"
-      aria-modal="true"
-      aria-label="פרטי איש קשר"
-    >
-      <button
-        type="button"
-        aria-label="סגירה"
-        onClick={onClose}
-        className="absolute inset-0 bg-black/30"
-      />
-
-      <aside className="dialog-anim-card relative z-10 ms-auto flex h-full w-[min(560px,100vw)] flex-col bg-white shadow-[0_0_60px_rgba(15,17,21,0.25)]">
-        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border-soft)] px-5 py-4">
-          <h2 className="truncate text-[16px] font-bold text-[var(--color-fg)]">
-            {contact?.fullName ?? "טוען…"}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="סגירת החלונית"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="18"
-              height="18"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              aria-hidden="true"
-            >
-              <path d="M6 6l12 12M18 6 6 18" />
-            </svg>
-          </button>
-        </header>
-
-        <div
-          ref={scrollRef}
-          className="scrollbar-modern flex min-h-0 flex-1 flex-col overflow-y-auto p-4"
-        >
-          {loadError ? (
-            <p className="py-10 text-center text-[13.5px] text-[var(--color-fg-muted)]">
-              איש הקשר לא נמצא.
-            </p>
-          ) : !contact ? (
-            <div className="grid flex-1 place-items-center py-10 text-[var(--color-fg-muted)]">
-              <SpinnerIcon size={20} />
-            </div>
-          ) : (
-            <ContactDrawerPanel
-              key={contact.id}
-              contact={contact}
-              onSave={onSave}
-              // Inline editing inside the panel covers everything this screen
-              // needs; the contacts page's separate full-form edit modal is
-              // page-level state that does not exist here.
-              onEdit={() => {}}
-              undoRef={undoRef}
-              onSuccessToast={onSuccessToast}
-              onErrorToast={onErrorToast}
-            />
-          )}
-        </div>
-      </aside>
-    </div>
+    <ContactDrawer
+      contact={contact}
+      customFields={customFields}
+      initialSection={focus === "tasks" ? "tasks" : undefined}
+      onClose={onClose}
+      onDelete={() => void onDelete()}
+      onSave={(patch) => void onSave(patch)}
+      onUploadFiles={onUploadFiles}
+      undoRef={undoRef}
+      onSuccessToast={onSuccessToast}
+      onErrorToast={onErrorToast}
+      childrenRefreshKey={childrenRefreshKey}
+    />
   );
 }

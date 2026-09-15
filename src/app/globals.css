@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* Spec 8 §22 — floating-panel vs phone-sheet layout. Width alone (`sm:`) put a
+   phone held sideways (e.g. 844×390) on the desktop-style panel, ~180px tall.
+   `panel` needs room in BOTH directions; `sheet` is its exact complement. */
+@custom-variant panel (@media (min-width: 40rem) and (min-height: 35rem));
+@custom-variant sheet (@media (max-width: 39.998rem), (max-height: 34.998rem));
+
 @theme {
   --font-sans: var(--font-talent), ui-sans-serif, system-ui, sans-serif;
 
@@ -45,6 +51,21 @@ body {
   -moz-osx-font-smoothing: grayscale;
   /* TalentFS ships only Light + Regular — synthesize bolder weights */
   font-synthesis-weight: auto;
+}
+
+/* Spec 8 §22 — iPhone safe areas. The root viewport opts into
+   `viewport-fit=cover` (src/app/layout.tsx), which is what makes
+   env(safe-area-inset-*) report real values — without it they are always 0.
+   The cost of cover is that the page now paints under the notch in landscape,
+   so the in-flow document is padded back in from the left/right edges here,
+   once, instead of in every layout. Portrait (and every screen without a
+   notch) reports 0, so nothing moves there. The strips this leaves show the
+   body background, exactly as Safari letterboxed the page before cover.
+   Fixed layers are positioned against the viewport, not <body>, so each of
+   those pads itself with max(<its spacing>, env(...)). */
+body {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 
 /* Force every element to inherit the project font, beating any

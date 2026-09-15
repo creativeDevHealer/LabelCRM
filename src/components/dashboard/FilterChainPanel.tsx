@@ -14,7 +14,10 @@ import {
   type FilterTree,
   type FilterValue,
 } from "@/lib/dashboard-utils";
-import { PanelHeader } from "@/components/dashboard/Toolbar";
+import {
+  AdvancedFiltersInlineContext,
+  PanelHeader,
+} from "@/components/dashboard/Toolbar";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { DatePickerField } from "@/components/ui/DatePickerField";
 
@@ -60,10 +63,19 @@ export function FilterChainPanel<C extends string>({
   onRemoveNode: (nodeId: string) => void;
   onClear: () => void;
 }) {
+  // Inline under the toolbar ("סינונים מתקדמים", Spec 8 §6) the area spans
+  // the page, so it caps lower to keep the table in view.
+  const inline = React.useContext(AdvancedFiltersInlineContext);
   return (
     <>
       <PanelHeader title="סינון נתונים" action="נקה הכל" onAction={onClear} />
-      <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto p-3">
+      <div
+        className={
+          inline
+            ? "flex max-h-[45vh] flex-col gap-3 overflow-y-auto p-3 sm:p-4"
+            : "flex max-h-[60vh] flex-col gap-3 overflow-y-auto p-3"
+        }
+      >
         <GroupEditor
           group={tree}
           depth={0}
@@ -245,6 +257,7 @@ function ConditionEditor<C extends string>({
   onChange: (patch: Partial<FilterCondition<C>>) => void;
   onRemove: () => void;
 }) {
+  const inline = React.useContext(AdvancedFiltersInlineContext);
   const colDef = columnDefs.find((c) => c.value === condition.column);
   const colType = colDef?.type ?? condition.type;
   const ops = OPS_BY_TYPE[colType];
@@ -289,7 +302,13 @@ function ConditionEditor<C extends string>({
           <XGlyph />
         </button>
       </div>
-      <div className="flex flex-col gap-2">
+      {/* Inline (full-width) the column / operator / value pickers share a
+          row from `sm` up; in a popover they stack. */}
+      <div
+        className={
+          inline ? "grid gap-2 sm:grid-cols-3" : "flex flex-col gap-2"
+        }
+      >
         <Dropdown
           value={condition.column}
           onChange={(v) => handleColumn(v as C)}

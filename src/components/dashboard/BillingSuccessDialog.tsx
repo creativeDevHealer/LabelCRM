@@ -60,6 +60,8 @@ export function BillingSuccessDialog({
       role="dialog"
       aria-modal="true"
       aria-label={title}
+      // Spec 8 §2 — the welcome popup and the first tour wait for this.
+      data-onboarding-blocker=""
       className="dialog-anim-backdrop fixed inset-0 z-[210] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();

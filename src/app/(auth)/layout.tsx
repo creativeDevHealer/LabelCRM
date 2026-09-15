@@ -8,7 +8,9 @@ export default function AuthLayout({
     <div className="min-h-screen flex">
       {/* Form panel — RTL start (right side of the page).
           Width is ~45% of the viewport to match the design's panel ratio. */}
-      <main className="relative z-10 flex w-full shrink-0 flex-col px-5 py-10 sm:px-14 lg:w-[45%] lg:min-w-[560px] lg:px-20">
+      {/* Spec 8 §22 — the 40px block padding is a floor under the iOS
+          status bar / home indicator insets. */}
+      <main className="relative z-10 flex w-full shrink-0 flex-col px-5 pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-[max(2.5rem,env(safe-area-inset-top))] sm:px-14 lg:w-[45%] lg:min-w-[560px] lg:px-20">
         {/* One shared column for logo + form + footer.
             `max-w-[440px]` caps the field width (client feedback: "too wide
             fields"); `mx-auto` centres that column in the panel instead of

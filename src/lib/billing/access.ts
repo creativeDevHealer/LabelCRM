@@ -24,6 +24,7 @@
  * Server-only.
  */
 
+import { cache } from "react";
 import { getCurrentSubscription, trialAvailable } from "@/lib/db/billing";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
@@ -100,8 +101,11 @@ export type BillingGate = {
  *
  * Order matters: a subscription is checked first and short-circuits, so the
  * grace lookup only costs a query for teams that have no other way in.
+ *
+ * Spec 8 §21 — memoized per request (React cache). It only reads, and a
+ * render never grants or spends access mid-flight.
  */
-export async function resolveBillingGate(): Promise<BillingGate> {
+export const resolveBillingGate = cache(async (): Promise<BillingGate> => {
   if (!billingEnforced() || (await adminSupportBypass())) {
     return {
       enforced: false,
@@ -134,7 +138,7 @@ export async function resolveBillingGate(): Promise<BillingGate> {
     canStartTrial: grace?.active === true ? false : await trialAvailable(),
     grace,
   };
-}
+});
 
 /**
  * Backstop for data-mutating server actions. Returns a localized error string
@@ -176,15 +180,20 @@ export async function billingGateError(
  * Deliberately NOT a call through to `billingGateError`: reading a list is not
  * a meaningful action, and charging for it would burn a grace team's budget
  * just for opening the app.
+ *
+ * Spec 8 §21 — memoized per request (React cache). Every DAL list/get helper
+ * gates through here (`crmReadAllowed`), so one dashboard render used to run
+ * this 7+ times. Only the read gate is memoized: `billingGateError` meters
+ * grace per call and must keep hitting the database every time.
  */
-export async function billingReadGateError(): Promise<string | null> {
+export const billingReadGateError = cache(async (): Promise<string | null> => {
   if (!billingEnforced() || (await adminSupportBypass())) return null;
   const subscription = await getCurrentSubscription();
   if (subscriptionGrantsAccess(subscription)) return null;
   const grace = await getCurrentGrace();
   if (grace?.active === true) return null;
   return grace ? BILLING_GRACE_SPENT_MESSAGE : BILLING_REQUIRED_MESSAGE;
-}
+});
 
 /** Whether this team had a grant and used it up — the difference between
  *  "add a card to carry on" and "you have no subscription". */

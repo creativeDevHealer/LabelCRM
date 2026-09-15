@@ -2,7 +2,11 @@ import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { checkAbsoluteQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { listContactStatuses } from "@/lib/db/contact-statuses";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
+import { CLOSED_TASK_STATUSES } from "@/lib/assistant-sidebar";
+import { resolveImportedStatuses } from "@/lib/contact-status-resolve";
 import {
   EMPTY_EXTENDED,
   EMPTY_UTM,
@@ -111,14 +115,24 @@ export async function listContacts(): Promise<Contact[]> {
   const teamId = await getCurrentTeamId();
   if (!teamId) return [];
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("contacts")
-    .select(SELECT)
-    .eq("team_id", teamId)
-    .order("created_at", { ascending: false });
+  // Paged: one unpaged select is capped at PostgREST's max_rows (1,000 on
+  // hosted Supabase), which silently cut large teams' contact books short.
+  // `id` breaks created_at ties so offset paging can't skip or repeat a row.
+  // Spec 8 §21 — counted paging: a book under 1,000 rows is ONE request (the
+  // tasks, documents and calendar pages wait on this list too).
+  const { rows, error } = await fetchAllRows<ContactRow>(
+    (from, to, withCount) =>
+      supabase
+        .from("contacts")
+        .select(SELECT, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to) as unknown as PromiseLike<CountedPage<ContactRow>>,
+  );
 
-  if (error || !data) return [];
-  return (data as ContactRow[]).map(rowToContact);
+  if (error) return [];
+  return rows.map(rowToContact);
 }
 
 /**
@@ -144,23 +158,105 @@ export async function getContact(id: string): Promise<Contact | null> {
   return data ? rowToContact(data) : null;
 }
 
-/** Lee brief §6 — meetings-per-contact counts for the kanban card
- *  indicators (tasks/projects counts derive client-side from data the
- *  contacts page already loads). */
+/** Tally one id column into per-id counts (blank ids skipped). */
+function countBy<K extends string>(
+  rows: readonly Record<K, string | null>[],
+  key: K,
+): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    const id = row[key];
+    if (id) counts[id] = (counts[id] ?? 0) + 1;
+  }
+  return counts;
+}
+
+/**
+ * Lee brief §6 — meetings-per-contact counts for the kanban card indicators.
+ *
+ * Spec 8 §21 — one id column, range-paged (the unpaged read stopped counting
+ * at PostgREST's 1,000-row cap). Open-task counts come from
+ * `getContactOpenTaskCounts`; project counts from the project links the page
+ * already loads for its "פרויקטים מקושרים" column.
+ */
 export async function getContactMeetingCounts(): Promise<Record<string, number>> {
   if (!(await crmReadAllowed())) return {};
   const teamId = await getCurrentTeamId();
   if (!teamId) return {};
   const supabase = await createClient();
-  const { data } = await supabase
-    .from("contact_meetings")
-    .select("contact_id")
-    .eq("team_id", teamId);
-  const counts: Record<string, number> = {};
-  for (const row of (data ?? []) as { contact_id: string }[]) {
-    counts[row.contact_id] = (counts[row.contact_id] ?? 0) + 1;
-  }
-  return counts;
+  type Row = { id: string; contact_id: string | null };
+  const { rows } = await fetchAllRows<Row>(
+    (from, to, withCount) =>
+      supabase
+        .from("contact_meetings")
+        .select("id, contact_id", withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
+  );
+  return countBy(rows, "contact_id");
+}
+
+/**
+ * Spec 8 §21 — open tasks per linked contact, for the kanban card chips.
+ *
+ * The contacts page used to load every task the team has (full rows) just to
+ * count these in the browser. Same rule as that count: a task linked to the
+ * contact whose status is not הושלם / בוטל. One id column, range-paged.
+ */
+export async function getContactOpenTaskCounts(): Promise<
+  Record<string, number>
+> {
+  if (!(await crmReadAllowed())) return {};
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return {};
+  const supabase = await createClient();
+  const closed = `(${CLOSED_TASK_STATUSES.map((s) => `"${s}"`).join(",")})`;
+  type Row = { id: string; linked_contact_id: string | null };
+  const { rows } = await fetchAllRows<Row>(
+    (from, to, withCount) =>
+      supabase
+        .from("tasks")
+        .select(
+          "id, linked_contact_id",
+          withCount ? { count: "exact" } : undefined,
+        )
+        .eq("team_id", teamId)
+        .not("linked_contact_id", "is", null)
+        .not("status", "in", closed)
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
+  );
+  return countBy(rows, "linked_contact_id");
+}
+
+/**
+ * Spec 8 §21 — the current status of every contact carrying one of
+ * `statuses` (id + status only). Used to re-sync the contacts table after a
+ * status rename whose contact cascade only partly landed, without reloading
+ * the whole contact book.
+ */
+export async function listContactStatusRows(
+  statuses: string[],
+): Promise<{ id: string; status: string }[]> {
+  const wanted = [...new Set(statuses.filter(Boolean))];
+  if (wanted.length === 0) return [];
+  if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const supabase = await createClient();
+  type Row = { id: string; status: string };
+  const { rows } = await fetchAllRows<Row>(
+    (from, to, withCount) =>
+      supabase
+        .from("contacts")
+        .select("id, status", withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .in("status", wanted)
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
+  );
+  return rows;
 }
 
 export async function createContact(
@@ -168,7 +264,14 @@ export async function createContact(
   /** Where this contact came from — stamped into `utm` so every contact
    *  carries its provenance, not just Facebook leads. */
   origin: ContactOrigin = "manual",
-): Promise<{ data?: Contact; error?: string }> {
+): Promise<{
+  data?: Contact;
+  error?: string;
+  /** Spec 8 §10 — set when the requested status is not one of the team's:
+   *  the text that was asked for. The contact got the new-lead status
+   *  (`data.status`) instead, so the caller can say so. */
+  unknownStatus?: string;
+}> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
 
@@ -181,6 +284,23 @@ export async function createContact(
 
   const teamId = await getCurrentTeamId();
 
+  // Spec 8 §10 — the status is settled against the team's list by the same
+  // rule as an imported row (`resolveImportedStatuses`): a known status, in
+  // any case or spacing, is stored in the team's spelling; no status gets the
+  // new-lead status ('ליד חדש', else the first in the list); and a status the
+  // team doesn't have gets the new-lead status too — the assistant or an
+  // integration can send any text, and a status with no column strands the
+  // contact outside every board.
+  const {
+    inputs: [settled],
+    unknownCount,
+    defaultStatus,
+  } = resolveImportedStatuses(
+    [{ status: input.status }],
+    await listContactStatuses(),
+  );
+  const status = settled?.status ?? defaultStatus;
+
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("contacts")
@@ -192,7 +312,7 @@ export async function createContact(
       type: input.type,
       email: input.email,
       phone: input.phone,
-      status: input.status ?? "חדש",
+      status,
       linked_processes: input.linkedProcesses ?? "-",
       has_whatsapp: input.hasWhatsapp ?? false,
       birthday: input.birthday ?? null,
@@ -213,7 +333,10 @@ export async function createContact(
     objectType: "contact",
     objectId: (data as ContactRow).id,
   });
-  return { data: rowToContact(data as ContactRow) };
+  return {
+    data: rowToContact(data as ContactRow),
+    ...(unknownCount > 0 ? { unknownStatus: input.status?.trim() } : {}),
+  };
 }
 
 /**
@@ -222,6 +345,11 @@ export async function createContact(
  * created; on a DB error it reports the error but still returns the count
  * of any rows written before the failure (Supabase inserts are atomic per
  * call, so on error `created` is 0).
+ *
+ * Spec 8 §10 — every row's status is settled against the team's list (see
+ * `resolveImportedStatuses`). Rows whose status matched nothing land in the
+ * new-lead status; `unknownStatuses` counts them and `defaultStatus` names
+ * where they went, so the caller can say so rather than rewrite silently.
  */
 export async function createContacts(
   inputs: ContactInput[],
@@ -229,7 +357,12 @@ export async function createContacts(
    *  onboarding migration. A sheet that carries its own UTM columns keeps
    *  them; the origin only fills the blanks. */
   origin: ContactOrigin = "import",
-): Promise<{ created: number; error?: string }> {
+): Promise<{
+  created: number;
+  error?: string;
+  unknownStatuses?: number;
+  defaultStatus?: string;
+}> {
   if (inputs.length === 0) return { created: 0 };
   const userId = await getUserId();
   if (!userId) return { created: 0, error: "לא מחובר" };
@@ -244,14 +377,20 @@ export async function createContacts(
 
   const teamId = await getCurrentTeamId();
 
+  const {
+    inputs: settled,
+    unknownCount,
+    defaultStatus,
+  } = resolveImportedStatuses(inputs, await listContactStatuses());
+
   const supabase = await createClient();
   // A bulk insert must send the same columns for every row: PostgREST derives
   // one column list for the batch, so a `created_at` present on only some rows
   // would be sent as NULL for the rest and trip the NOT NULL default. Decide
   // once for the whole batch, then give every row an explicit value.
-  const importsDates = inputs.some((i) => i.createdAt);
+  const importsDates = settled.some((i) => i.createdAt);
   const now = new Date().toISOString();
-  const rows = inputs.map((input) => ({
+  const rows = settled.map((input) => ({
     user_id: userId,
     team_id: teamId,
     full_name: input.fullName,
@@ -259,7 +398,7 @@ export async function createContacts(
     type: input.type,
     email: input.email,
     phone: input.phone,
-    status: input.status ?? "חדש",
+    status: input.status ?? defaultStatus,
     linked_processes: input.linkedProcesses ?? "-",
     has_whatsapp: input.hasWhatsapp ?? false,
     birthday: input.birthday ?? null,
@@ -284,7 +423,11 @@ export async function createContacts(
     objectType: "contact",
     metadata: { created: data?.length ?? 0 },
   });
-  return { created: data?.length ?? 0 };
+  return {
+    created: data?.length ?? 0,
+    unknownStatuses: unknownCount,
+    defaultStatus,
+  };
 }
 
 export async function updateContact(

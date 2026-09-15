@@ -43,11 +43,13 @@ export function ActiveFiltersBar<C extends string>({
 }) {
   if (countConditions(tree) === 0) return null;
   return (
-    <div className="flex items-center gap-3 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/50 px-8 py-3">
+    // Wraps on narrow screens: the chip strip keeps the rest of the first
+    // line (and scrolls sideways), the save / clear actions drop below it.
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/50 px-4 py-3 sm:px-8">
       <span className="shrink-0 text-[13px] font-medium text-[var(--color-fg-muted)]">
         סינונים פעילים:
       </span>
-      <div className="scrollbar-modern -my-1 flex min-w-0 items-center gap-2.5 overflow-x-auto py-2">
+      <div className="scrollbar-modern -my-1 flex min-w-0 flex-1 basis-60 items-center gap-2.5 overflow-x-auto py-2">
         <GroupChips
           group={tree}
           isRoot

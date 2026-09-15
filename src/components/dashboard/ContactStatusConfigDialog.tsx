@@ -15,52 +15,33 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { XIcon } from "@/components/icons";
 import { ButtonSpinner } from "@/components/ui/Spinner";
-import { Dropdown } from "@/components/ui/Dropdown";
 import {
   createContactStatusAction,
   deleteContactStatusAction,
   reorderContactStatusesAction,
   updateContactStatusAction,
   type ContactStatusDef,
-  type ContactStatusSystemType,
 } from "@/app/dashboard/contacts/status-actions";
+import {
+  NEW_LEAD_STATUS_NAME,
+  pickNewLeadStatus,
+  statusKey,
+} from "@/lib/contact-status-resolve";
 
 /**
  * Dev Corrections §6 — contact status management dialog.
  *
  * Mirrors the pipeline stage editor UX (see PipelineConfigDialog): drag to
- * reorder, inline rename, a fixed system-type picker per status, and a
- * two-click inline delete confirm. Unlike the pipeline dialog every change
- * here persists immediately via the status server actions — there is no
- * "save" button — and `onChanged` hands the parent the fresh list after
- * every successful mutation so the table + kanban react live.
+ * reorder, inline rename, and a two-click inline delete confirm. Unlike the
+ * pipeline dialog every change here persists immediately via the status
+ * server actions — there is no "save" button — and `onChanged` hands the
+ * parent the fresh list after every successful mutation so the table +
+ * kanban react live.
+ *
+ * Spec 8 §10 — a status is only a name in a list. The category picker that
+ * used to sit on every row is gone; the one rule that depended on it (where
+ * new leads land) now follows the list order, and the dialog says so.
  */
-
-// Local copy of SYSTEM_TYPE_LABELS from src/lib/db/contact-statuses.ts —
-// that module is server-only, so the map is duplicated here for the client.
-const SYSTEM_TYPE_LABELS: Record<ContactStatusSystemType, string> = {
-  start: "התחלה",
-  in_progress: "בתהליך",
-  on_hold: "השהיה",
-  success: "הצלחה",
-  failure: "כישלון",
-};
-
-const SYSTEM_TYPE_ORDER: ContactStatusSystemType[] = [
-  "start",
-  "in_progress",
-  "on_hold",
-  "success",
-  "failure",
-];
-
-const SYSTEM_TYPE_OPTIONS = SYSTEM_TYPE_ORDER.map((t) => ({
-  value: t,
-  label: SYSTEM_TYPE_LABELS[t],
-}));
-
-const isSystemType = (v: string): v is ContactStatusSystemType =>
-  (SYSTEM_TYPE_ORDER as string[]).includes(v);
 
 type Props = {
   /** Current list from the parent view — the dialog is conditionally
@@ -70,8 +51,15 @@ type Props = {
   /** Called with the fresh list after every successful mutation. */
   onChanged: (statuses: ContactStatusDef[]) => void;
   /** A rename cascades to contacts server-side; this lets the parent
-   *  mirror the cascade in its local contacts state. */
-  onRenamed?: (oldName: string, newName: string) => void;
+   *  mirror the cascade in its local contacts state. Spec 8 §21 —
+   *  `cascadeIncomplete` is true when the rename came back with a warning
+   *  (some contacts or rules kept the old name): the parent re-syncs the
+   *  affected rows rather than trusting its local mirror. */
+  onRenamed?: (
+    oldName: string,
+    newName: string,
+    cascadeIncomplete: boolean,
+  ) => void;
 };
 
 export function ContactStatusConfigDialog({
@@ -83,6 +71,9 @@ export function ContactStatusConfigDialog({
   const [statuses, setStatuses] =
     React.useState<ContactStatusDef[]>(initialStatuses);
   const [error, setError] = React.useState<string | null>(null);
+  // Spec 8 §9.2 — the change went through but a follow-up step (renaming it
+  // on contacts, carrying it into group rules) did not; not an error.
+  const [warning, setWarning] = React.useState<string | null>(null);
   // Ids currently awaiting a server round-trip (rename / retype / delete).
   const [busyIds, setBusyIds] = React.useState<Set<string>>(new Set());
   const [reordering, setReordering] = React.useState(false);
@@ -118,6 +109,7 @@ export function ContactStatusConfigDialog({
       return;
     }
     setError(null);
+    setWarning(null);
     markBusy(id, true);
     try {
       const res = await updateContactStatusAction(id, { name });
@@ -127,25 +119,8 @@ export function ContactStatusConfigDialog({
       }
       const updated = res.data;
       apply(statuses.map((s) => (s.id === id ? updated : s)));
-      onRenamed?.(status.name, updated.name);
-    } finally {
-      markBusy(id, false);
-    }
-  };
-
-  const retype = async (id: string, systemType: ContactStatusSystemType) => {
-    const status = statuses.find((s) => s.id === id);
-    if (!status || status.systemType === systemType) return;
-    setError(null);
-    markBusy(id, true);
-    try {
-      const res = await updateContactStatusAction(id, { systemType });
-      if (res.error || !res.data) {
-        setError(res.error ?? "עדכון הסטטוס נכשל");
-        return;
-      }
-      const updated = res.data;
-      apply(statuses.map((s) => (s.id === id ? updated : s)));
+      onRenamed?.(status.name, updated.name, !!res.warning);
+      setWarning(res.warning ?? null);
     } finally {
       markBusy(id, false);
     }
@@ -153,6 +128,7 @@ export function ContactStatusConfigDialog({
 
   const remove = async (id: string) => {
     setError(null);
+    setWarning(null);
     markBusy(id, true);
     try {
       const res = await deleteContactStatusAction(id);
@@ -161,6 +137,7 @@ export function ContactStatusConfigDialog({
         return;
       }
       apply(statuses.filter((s) => s.id !== id));
+      setWarning(res.warning ?? null);
     } finally {
       markBusy(id, false);
     }
@@ -195,9 +172,13 @@ export function ContactStatusConfigDialog({
 
   // "Add status" row state.
   const [newName, setNewName] = React.useState("");
-  const [newType, setNewType] =
-    React.useState<ContactStatusSystemType>("in_progress");
   const [adding, setAdding] = React.useState(false);
+
+  // Where new leads land (Spec 8 §10) — shown on the row and in the hint.
+  const newLeadStatus = pickNewLeadStatus(statuses);
+  const hasNamedNewLead = statuses.some(
+    (s) => statusKey(s.name) === statusKey(NEW_LEAD_STATUS_NAME),
+  );
 
   const add = async () => {
     if (adding) return;
@@ -211,11 +192,11 @@ export function ContactStatusConfigDialog({
       return;
     }
     setError(null);
+    setWarning(null);
     setAdding(true);
     try {
       const res = await createContactStatusAction({
         name,
-        systemType: newType,
         position: statuses.length,
       });
       if (res.error || !res.data) {
@@ -224,7 +205,6 @@ export function ContactStatusConfigDialog({
       }
       apply([...statuses, res.data]);
       setNewName("");
-      setNewType("in_progress");
     } finally {
       setAdding(false);
     }
@@ -279,8 +259,8 @@ export function ContactStatusConfigDialog({
                     index={idx}
                     busy={busyIds.has(s.id) || reordering}
                     canRemove={statuses.length > 1}
+                    isNewLeadDefault={s.name === newLeadStatus}
                     onRename={(name) => void rename(s.id, name)}
-                    onRetype={(t) => void retype(s.id, t)}
                     onRemove={() => void remove(s.id)}
                   />
                 ))}
@@ -292,6 +272,14 @@ export function ContactStatusConfigDialog({
               </div>
             </SortableContext>
           </DndContext>
+
+          {statuses.length > 0 && (
+            <p className="mt-3 text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+              {hasNamedNewLead
+                ? `לידים חדשים נכנסים לסטטוס "${NEW_LEAD_STATUS_NAME}".`
+                : "לידים חדשים נכנסים לסטטוס הראשון ברשימה — גררו כדי לשנות."}
+            </p>
+          )}
 
           {/* Add-status row */}
           <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)]/40 px-2 py-2">
@@ -305,18 +293,6 @@ export function ContactStatusConfigDialog({
               disabled={adding}
               className="h-9 min-w-[120px] flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)] disabled:opacity-60"
             />
-            <div className="w-[160px] shrink-0">
-              <Dropdown
-                size="sm"
-                ariaLabel="סוג מערכת"
-                value={newType}
-                options={SYSTEM_TYPE_OPTIONS}
-                onChange={(v) => {
-                  if (isSystemType(v)) setNewType(v);
-                }}
-                disabled={adding}
-              />
-            </div>
             <button
               type="button"
               onClick={() => void add()}
@@ -335,6 +311,14 @@ export function ContactStatusConfigDialog({
               className="mt-3 rounded-xl bg-[#FFF1F2] px-4 py-2.5 text-right text-[13px] font-medium text-[#C81E4E]"
             >
               {error}
+            </p>
+          )}
+          {warning && !error && (
+            <p
+              role="status"
+              className="mt-3 rounded-xl bg-[#FFF7E6] px-4 py-2.5 text-right text-[13px] font-medium text-[#92400E]"
+            >
+              {warning}
             </p>
           )}
         </div>
@@ -365,16 +349,17 @@ function SortableStatusRow({
   index,
   busy,
   canRemove,
+  isNewLeadDefault,
   onRename,
-  onRetype,
   onRemove,
 }: {
   status: ContactStatusDef;
   index: number;
   busy: boolean;
   canRemove: boolean;
+  /** This is the status new leads land in (Spec 8 §10). */
+  isNewLeadDefault: boolean;
   onRename: (name: string) => void;
-  onRetype: (t: ContactStatusSystemType) => void;
   onRemove: () => void;
 }) {
   const {
@@ -447,18 +432,11 @@ function SortableStatusRow({
         aria-label="שם הסטטוס"
         className="h-9 min-w-[120px] flex-1 rounded-lg border border-[var(--color-border-soft)] bg-white px-3 text-[13px] outline-none focus:border-[var(--color-primary)] disabled:opacity-60"
       />
-      <div className="w-[160px] shrink-0">
-        <Dropdown
-          size="sm"
-          ariaLabel="סוג מערכת"
-          value={status.systemType}
-          options={SYSTEM_TYPE_OPTIONS}
-          onChange={(v) => {
-            if (isSystemType(v)) onRetype(v);
-          }}
-          disabled={busy}
-        />
-      </div>
+      {isNewLeadDefault && (
+        <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--color-primary-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-primary-strong)]">
+          לידים חדשים
+        </span>
+      )}
       <div className="relative shrink-0">
         {confirmDelete && (
           <div className="absolute bottom-full left-0 z-20 mb-2 whitespace-nowrap">

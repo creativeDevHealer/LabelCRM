@@ -30,14 +30,16 @@ import {
   ToolbarPopover,
   PanelHeader,
   PanelItem,
-  FilterGlyph,
   SortGlyph,
   HideColumnsGlyph,
+  AdvancedFiltersButton,
+  AdvancedFiltersSlot,
+  useAdvancedFilters,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
 import { SortPanel, GroupPanel } from "@/components/dashboard/SortGroupPanels";
 import { ActiveFiltersBar } from "@/components/dashboard/ActiveFiltersBar";
-import { Th, Td } from "@/components/dashboard/DataTableCells";
+import { Th, Td, useDefaultColumnWidth } from "@/components/dashboard/DataTableCells";
 import { OpenItemIndicator } from "@/components/dashboard/OpenItemIndicator";
 import {
   addConditionToGroup,
@@ -74,6 +76,14 @@ import {
 } from "@/lib/db/document-types";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { saveSegments } from "@/lib/segments-storage";
+import {
+  categoryBucket,
+  dateBucket,
+  groupOptionsFromColumns,
+  groupRows,
+  resolveGroupKey,
+  type GroupColumnKind,
+} from "@/lib/grouping";
 
 const DOC_COLUMN_TYPES: Record<DocColKey, FilterColumnType> = {
   docNumber: "text",
@@ -91,8 +101,41 @@ const DOC_COLUMN_TYPES: Record<DocColKey, FilterColumnType> = {
 const docColumnType = (key: string): FilterColumnType =>
   DOC_COLUMN_TYPES[key as DocColKey] ?? "text";
 
-// Columns that group meaningfully. Everything else is too granular to bucket.
-const GROUPABLE: DocColKey[] = ["status", "expiresAt", "createdAt"];
+// Spec 8 §7 + §23 — "סדר לפי עמודה" options come from the Documents table's
+// own columns, classified by the shared rule in lib/grouping: categories +
+// dates, never the unique document number, the (multi-)recipient list or the
+// computed columns. Exhaustive so a new column has to be classified.
+const DOC_GROUP_KIND: Record<DocColKey, GroupColumnKind> = {
+  docNumber: "none",
+  status: "category",
+  recipient: "none",
+  linkedPipeline: "category",
+  expiresAt: "date",
+  sentAt: "date",
+  signedAt: "date",
+  signatureProgress: "none",
+  createdAt: "date",
+  actions: "none",
+};
+const DOC_GROUP_OPTIONS = groupOptionsFromColumns(
+  DOCUMENT_COLUMNS.map((c) => ({ ...c, kind: DOC_GROUP_KIND[c.key] })),
+);
+
+/** Raw value behind a date column (grouping buckets the day, not the text). */
+function docDateValue(d: CrmDocument, key: DocColKey): string | null {
+  switch (key) {
+    case "expiresAt":
+      return d.expiresAt;
+    case "sentAt":
+      return d.sentAt;
+    case "signedAt":
+      return d.signedAt;
+    case "createdAt":
+      return d.createdAt;
+    default:
+      return null;
+  }
+}
 import {
   createDocumentAction,
   updateDocumentAction,
@@ -135,7 +178,6 @@ const MAX_COL_WIDTH = 640;
 
 const COLWIDTHS_STORAGE_KEY = "labelcrm-doc-colwidths";
 const WRAP_STORAGE_KEY = "labelcrm-doc-wrap";
-const TOOLBAR_STORAGE_KEY = "labelcrm-doc-toolbar-collapsed";
 const SEGMENTS_STORAGE_KEY = "labelcrm-doc-segments";
 const SEGMENTS_COLLAPSED_STORAGE_KEY = "labelcrm-doc-segments-collapsed";
 const DEFAULT_DOC_SEGMENTS = ["כל המסמכים"] as const;
@@ -247,7 +289,8 @@ export function DocumentsView({
     id: string;
     col: DocColKey;
   } | null>(null);
-  const [toolbarCollapsed, setToolbarCollapsed] = React.useState(false);
+  // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
+  const advancedFilters = useAdvancedFilters();
   const [wrapText, setWrapText] = React.useState(false);
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
   const tableRef = React.useRef<HTMLTableElement>(null);
@@ -255,8 +298,15 @@ export function DocumentsView({
     "filter" | "sort" | "group" | "columns" | null
   >(null);
 
+  // Spec 8 §12 — an unresized column is at least as wide as its header.
+  const defaultWidth = useDefaultColumnWidth();
   const widthOf = (key: string) =>
-    colWidths[key] ?? DEFAULT_COL_WIDTH[key as DocColKey] ?? FALLBACK_COL_WIDTH;
+    colWidths[key] ??
+    defaultWidth(
+      labelOf(key),
+      DEFAULT_COL_WIDTH[key as DocColKey] ?? FALLBACK_COL_WIDTH,
+      MAX_COL_WIDTH,
+    );
 
   const persistWidths = (next: Record<string, number>) => {
     try {
@@ -271,17 +321,6 @@ export function DocumentsView({
       const next = !on;
       try {
         localStorage.setItem(WRAP_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-
-  const toggleToolbar = () =>
-    setToolbarCollapsed((on) => {
-      const next = !on;
-      try {
-        localStorage.setItem(TOOLBAR_STORAGE_KEY, next ? "1" : "0");
       } catch {
         /* ignore */
       }
@@ -440,7 +479,6 @@ export function DocumentsView({
        
       if (w) setColWidths(JSON.parse(w));
       setWrapText(localStorage.getItem(WRAP_STORAGE_KEY) === "1");
-      setToolbarCollapsed(localStorage.getItem(TOOLBAR_STORAGE_KEY) === "1");
       setSegmentsCollapsed(
         localStorage.getItem(SEGMENTS_COLLAPSED_STORAGE_KEY) === "1",
       );
@@ -998,6 +1036,7 @@ export function DocumentsView({
           <button
             type="button"
             onClick={() => setNewDocOpen(true)}
+            data-tour="documents-new"
             className="inline-flex h-11 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90"
           >
             <span>מסמך חדש</span>
@@ -1032,32 +1071,6 @@ export function DocumentsView({
         </div>
 
         <div className="flex w-full items-center gap-2 sm:w-auto">
-          <button
-            type="button"
-            onClick={toggleToolbar}
-            aria-expanded={!toolbarCollapsed}
-            aria-label={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            title={toolbarCollapsed ? "הצג סרגל סינון" : "הסתר סרגל סינון"}
-            className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-border-soft)] bg-white text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="17"
-              height="17"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className={[
-                "transition-transform",
-                toolbarCollapsed ? "" : "rotate-180",
-              ].join(" ")}
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </button>
           <label className="flex h-10 w-full min-w-0 flex-1 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3 sm:w-[280px] sm:flex-none">
             <SearchIcon
               size={16}
@@ -1075,14 +1088,9 @@ export function DocumentsView({
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — collapses entirely via the toggle next to the search. */}
-      <div
-        className={
-          toolbarCollapsed
-            ? "hidden"
-            : "flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8"
-        }
-      >
+      {/* Toolbar — always visible (Spec 8 §6); only the filter builder sits
+          behind the "סינונים מתקדמים" toggle. */}
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8">
         <div className="flex flex-wrap items-center gap-3 sm:gap-5">
           {canEdit && (
             <button
@@ -1107,15 +1115,10 @@ export function DocumentsView({
           )}
 
           <div className="flex flex-wrap items-center gap-3 sm:gap-5">
-            {/* Filter */}
-            <ToolbarPopover
-              id="filter"
-              openTool={openTool}
-              setOpenTool={setOpenTool}
-              icon={<FilterGlyph />}
-              label="סינון נתונים"
-              width={280}
-              active={countConditions(filters) > 0}
+            {/* Filter — Spec 8 §6: expands inline under the toolbar. */}
+            <AdvancedFiltersButton
+              state={advancedFilters}
+              count={countConditions(filters)}
             >
               <FilterChainPanel<DocColKey>
                 tree={filters}
@@ -1143,7 +1146,7 @@ export function DocumentsView({
                 onRemoveNode={handleRemoveNode}
                 onClear={() => setFilters(emptyTree<DocColKey>())}
               />
-            </ToolbarPopover>
+            </AdvancedFiltersButton>
 
             {/* Sort */}
             <ToolbarPopover
@@ -1175,16 +1178,13 @@ export function DocumentsView({
               openTool={openTool}
               setOpenTool={setOpenTool}
               icon={<LayersIcon size={16} />}
-              label="קיבוץ שורות"
+              label="סדר לפי עמודה"
               width={220}
               scrollable
               active={!!groupKey}
             >
               <GroupPanel
-                options={GROUPABLE.map((key) => {
-                  const col = DOCUMENT_COLUMNS.find((c) => c.key === key)!;
-                  return { key, label: col.label };
-                })}
+                options={DOC_GROUP_OPTIONS}
                 value={groupKey}
                 onChange={(k) => setGroupKey(k as typeof groupKey)}
                 onClose={() => setOpenTool(null)}
@@ -1291,6 +1291,9 @@ export function DocumentsView({
           </button>
         </div>
       </div>
+
+      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
+      <AdvancedFiltersSlot state={advancedFilters} />
 
       <ActiveFiltersBar<DocColKey>
         tree={filters}
@@ -1466,21 +1469,28 @@ export function DocumentsView({
               };
 
               const out: React.ReactNode[] = [];
-              if (groupKey) {
-                const groups = new Map<string, CrmDocument[]>();
-                for (const d of filtered) {
-                  const k = documentColumnValue(d, groupKey, fmtDate) || "—";
-                  const arr = groups.get(k) ?? [];
-                  arr.push(d);
-                  groups.set(k, arr);
-                }
+              // Spec 8 §23 — shared grouping rule (lib/grouping): statuses in
+              // their workflow order, dates per day chronologically, empty last.
+              const activeGroupKey = resolveGroupKey(groupKey, DOC_GROUP_OPTIONS);
+              if (activeGroupKey) {
+                const kind = DOC_GROUP_KIND[activeGroupKey];
+                const groups = groupRows(
+                  filtered,
+                  (d) =>
+                    kind === "date"
+                      ? dateBucket(docDateValue(d, activeGroupKey), fmtDate)
+                      : categoryBucket(documentColumnValue(d, activeGroupKey)),
+                  kind,
+                  activeGroupKey === "status" ? DOCUMENT_STATUSES : undefined,
+                );
                 let i = 0;
                 const groupLabel =
-                  DOCUMENT_COLUMNS.find((c) => c.key === groupKey)?.label ?? "";
-                for (const [name, items] of groups) {
+                  DOCUMENT_COLUMNS.find((c) => c.key === activeGroupKey)
+                    ?.label ?? "";
+                for (const { key: gk, label: name, rows: items } of groups) {
                   out.push(
                     <tr
-                      key={`g-${name}`}
+                      key={`g-${gk}`}
                       className="bg-[var(--color-bg-soft)] text-[13px]"
                     >
                       <td
@@ -2130,7 +2140,7 @@ function DocBodyCell({
     case "actions":
       return (
         <Td className="text-center">
-          <div className="inline-flex items-center gap-1">
+          <div data-tour="documents-send" className="inline-flex items-center gap-1">
             <DocActionButton
               label="העתק קישור"
               onClick={onCopyLink}

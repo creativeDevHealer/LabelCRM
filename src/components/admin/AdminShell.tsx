@@ -61,7 +61,7 @@ export function AdminShell({
         />
       )}
       <div
-        className={`fixed inset-y-0 z-50 transition-transform lg:hidden ltr:left-0 rtl:right-0 ${
+        className={`fixed inset-y-0 z-50 bg-white pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] transition-transform lg:hidden ltr:left-0 ltr:pl-[env(safe-area-inset-left)] rtl:right-0 rtl:pr-[env(safe-area-inset-right)] ${
           drawerOpen ? "translate-x-0" : "rtl:translate-x-full ltr:-translate-x-full"
         }`}
       >

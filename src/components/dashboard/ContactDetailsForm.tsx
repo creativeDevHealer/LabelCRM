@@ -9,20 +9,11 @@ import {
   CONTACT_UTM_COLUMNS,
   type Contact,
   type ContactInput,
-  type ContactStatus,
   type ContactType,
   type CustomFieldValue,
 } from "@/lib/db/contact-types";
 import type { CustomFieldDef } from "@/lib/contacts-view-prefs";
-
-const CONTACT_STATUSES: ContactStatus[] = [
-  "חדש",
-  "בטיפול",
-  "פעיל",
-  "אבוד",
-  "ללא הצלחה",
-  "חוסר רלוונטיות",
-];
+import { useContactStatuses } from "@/lib/use-contact-statuses";
 
 const FIELD_CLS =
   "h-10 w-full rounded-xl bg-[var(--color-bg-soft)] px-3 text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-1 focus:ring-[var(--color-primary)]";
@@ -173,7 +164,21 @@ const TYPE_OPTIONS = CONTACT_TYPES.map((t) => ({
   value: t.value,
   label: t.label,
 }));
-const STATUS_OPTIONS = CONTACT_STATUSES.map((s) => ({ value: s, label: s }));
+
+/**
+ * Status options for the drawer — the team's own statuses (Spec 8 §10; this
+ * used to be six hard-coded names). The contact's current status is always
+ * offered, even if it has since been deleted from the list, so opening a
+ * drawer never shows a blank value or silently changes it.
+ */
+function useStatusOptions(current: string): { value: string; label: string }[] {
+  const statuses = useContactStatuses();
+  return React.useMemo(() => {
+    const names = (statuses ?? []).map((s) => s.name);
+    if (current && !names.includes(current)) names.push(current);
+    return names.map((n) => ({ value: n, label: n }));
+  }, [statuses, current]);
+}
 
 /* -------------------------------------------------------------------------
  * Per-section sub-forms. Each renders a small grid of fields for a single
@@ -207,6 +212,7 @@ export function MainContactDetailsForm({
   onLinkProject?: () => void;
 }) {
   const useProjectPicker = typeof onLinkProject === "function";
+  const statusOptions = useStatusOptions(contact.status);
   return (
     <div className={GRID_CLS}>
       <TextRow
@@ -215,7 +221,7 @@ export function MainContactDetailsForm({
         onCommit={(v) => onSave({ fullName: v })}
       />
       <TextRow
-        label="שם העסק / החברה"
+        label="שם העסק"
         value={contact.company}
         onCommit={(v) => onSave({ company: v })}
       />
@@ -241,8 +247,8 @@ export function MainContactDetailsForm({
       <SelectRow
         label="סטטוס"
         value={contact.status}
-        options={STATUS_OPTIONS}
-        onCommit={(v) => onSave({ status: v as ContactStatus })}
+        options={statusOptions}
+        onCommit={(v) => onSave({ status: v })}
       />
       {useProjectPicker ? (
         <LinkedProjectsRow
@@ -462,7 +468,7 @@ export function ContactDetailsForm({
       <ContactAddressForm contact={contact} onSave={onSave} />
       <GroupHeading>פרטי חשבון בנק</GroupHeading>
       <ContactBankDetailsForm contact={contact} onSave={onSave} />
-      <GroupHeading>שיווק (UTM)</GroupHeading>
+      <GroupHeading>שיווק</GroupHeading>
       <ContactMarketingForm contact={contact} onSave={onSave} />
     </div>
   );

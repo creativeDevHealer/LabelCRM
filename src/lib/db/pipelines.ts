@@ -3,6 +3,7 @@ import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { checkAbsoluteQuota, requireFeature } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import type {
   DynamicFieldDef,
   DynamicFieldValue,
@@ -80,7 +81,7 @@ type AttachmentRow = {
 // stage-only now.
 const PIPELINE_SELECT =
   "id, name, description, stages, field_defs, position, created_at";
-const ITEM_SELECT =
+export const ITEM_SELECT =
   "id, pipeline_id, title, description, stage_key, contact_id, contact_name, contact_phone, contact_email, source, assignee_id, assignee, priority, value_amount, deadline, follow_up_at, reminder_at, last_stage_change_at, position, custom_fields, created_by, created_at";
 
 function rowToPipeline(r: PipelineRow): Pipeline {
@@ -95,7 +96,7 @@ function rowToPipeline(r: PipelineRow): Pipeline {
   };
 }
 
-function rowToItem(r: ItemRow): PipelineItem {
+export function rowToItem(r: ItemRow): PipelineItem {
   return {
     id: r.id,
     pipelineId: r.pipeline_id,
@@ -294,19 +295,100 @@ export async function duplicatePipeline(
 // Items
 // ---------------------------------------------------------------------------
 
+/**
+ * Every project (pipeline item) of the current team, board order.
+ *
+ * Spec 8 §21 — range-paged: one unpaged select is capped at PostgREST's
+ * max_rows (1,000 on hosted Supabase), which silently cut a large team's
+ * projects short. `id` breaks position/created_at ties so offset paging can't
+ * skip or repeat a row. A team under 1,000 rows still pays one request.
+ */
 export async function listPipelineItems(): Promise<PipelineItem[]> {
   if (!(await crmReadAllowed())) return [];
   const teamId = await getCurrentTeamId();
   if (!teamId) return [];
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("pipeline_items")
-    .select(ITEM_SELECT)
-    .eq("team_id", teamId)
-    .order("position", { ascending: true })
-    .order("created_at", { ascending: false });
-  if (error || !data) return [];
-  return (data as ItemRow[]).map(rowToItem);
+  const { rows, error } = await fetchAllRows<ItemRow>(
+    (from, to, withCount) =>
+      supabase
+        .from("pipeline_items")
+        .select(ITEM_SELECT, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<ItemRow>>,
+  );
+  if (error) return [];
+  return rows.map(rowToItem);
+}
+
+/** Spec 8 §21 — the four columns the contacts screen needs from a project:
+ *  who it's linked to and what to call it. */
+export type ProjectLink = Pick<
+  PipelineItem,
+  "id" | "pipelineId" | "title" | "contactId"
+>;
+
+type ProjectLinkRow = {
+  id: string;
+  pipeline_id: string;
+  title: string;
+  contact_id: string | null;
+};
+
+/**
+ * Spec 8 §21 — the light projection of every project the contacts screen
+ * paints with: the "פרויקטים מקושרים" column, its picker, and the kanban
+ * card's project count. The page used to load every full project row
+ * (descriptions, custom fields, …) for this. Same order and paging as
+ * `listPipelineItems`; the full rows load on demand for the drawer.
+ */
+export async function listProjectLinks(): Promise<ProjectLink[]> {
+  if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const supabase = await createClient();
+  const { rows, error } = await fetchAllRows<ProjectLinkRow>(
+    (from, to, withCount) =>
+      supabase
+        .from("pipeline_items")
+        .select(
+          "id, pipeline_id, title, contact_id",
+          withCount ? { count: "exact" } : undefined,
+        )
+        .eq("team_id", teamId)
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<ProjectLinkRow>>,
+  );
+  if (error) return [];
+  return rows.map((r) => ({
+    id: r.id,
+    pipelineId: r.pipeline_id,
+    title: r.title,
+    contactId: r.contact_id,
+  }));
+}
+
+/**
+ * Spec 8 §10 — the status a new item starts in: the requested key when this
+ * board has it, otherwise the board's FIRST status (the rule the Facebook
+ * lead processor follows too). Boards carry their own statuses, so no key —
+ * "new_lead" included — is guaranteed to exist on a custom board. An empty
+ * `stages` column is the default board (see rowToPipeline).
+ */
+export function resolveItemStageKey(
+  requested: string | null | undefined,
+  stages: readonly PipelineStage[] | null | undefined,
+): string {
+  const list = (stages?.length ? stages : DEFAULT_PIPELINE_STAGES).filter(
+    (s) => typeof s?.key === "string" && s.key !== "",
+  );
+  const key = requested?.trim();
+  if (key && list.some((s) => s.key === key)) return key;
+  return list[0]?.key ?? DEFAULT_PIPELINE_STAGES[0].key;
 }
 
 export async function createPipelineItem(
@@ -323,6 +405,16 @@ export async function createPipelineItem(
   if (denied) return { error: denied.message };
 
   const supabase = await createClient();
+  // The target board's statuses decide where the item starts — callers may
+  // send no stage (the assistant with an empty board list, an API client) or
+  // one this board doesn't have.
+  const { data: board } = await supabase
+    .from("pipelines")
+    .select("stages")
+    .eq("id", input.pipelineId)
+    .maybeSingle<{ stages: PipelineStage[] | null }>();
+  if (!board) return { error: "הפייפליין לא נמצא" };
+
   const { data, error } = await supabase
     .from("pipeline_items")
     .insert({
@@ -331,7 +423,7 @@ export async function createPipelineItem(
       pipeline_id: input.pipelineId,
       title: input.title ?? "",
       description: input.description ?? "",
-      stage_key: input.stageKey ?? "new_lead",
+      stage_key: resolveItemStageKey(input.stageKey, board.stages),
       contact_id: input.contactId ?? null,
       contact_name: input.contactName ?? "",
       contact_phone: input.contactPhone ?? "",

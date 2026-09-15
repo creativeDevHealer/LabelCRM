@@ -50,7 +50,8 @@ export function LandingNav() {
 
   return (
     <header
-      className={`sticky top-0 z-50 transition-colors ${
+      // Spec 8 §22 — clears the status bar when iOS reports a top inset.
+      className={`sticky top-0 z-50 pt-[env(safe-area-inset-top)] transition-colors ${
         scrolled
           ? "border-b border-[var(--color-border-soft)] bg-white/80 backdrop-blur-md"
           : "bg-transparent"
@@ -128,7 +129,10 @@ export function LandingNav() {
             className="dialog-anim-backdrop absolute inset-0 cursor-default bg-[rgba(14,16,21,0.45)]"
           />
 
-          <div className="menu-anim-panel absolute inset-x-0 top-0 rounded-b-[28px] bg-white px-6 pb-7 pt-5 shadow-[0_28px_70px_-30px_rgba(20,20,40,0.5)]">
+          {/* Spec 8 §22 — safe-area floors on the edges the panel touches, and
+              it scrolls within the viewport: in landscape (~390px tall) the
+              CTAs sat below the fold, unreachable with the page scroll-locked. */}
+          <div className="menu-anim-panel absolute inset-x-0 top-0 max-h-dvh overflow-y-auto rounded-b-[28px] bg-white pb-7 pl-[max(1.5rem,env(safe-area-inset-left))] pr-[max(1.5rem,env(safe-area-inset-right))] pt-[max(1.25rem,calc(env(safe-area-inset-top)+0.5rem))] shadow-[0_28px_70px_-30px_rgba(20,20,40,0.5)]">
             <div className="flex items-center justify-between">
               <Logo size={28} />
               <button

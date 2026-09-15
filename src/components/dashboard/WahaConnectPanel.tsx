@@ -111,7 +111,7 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
       <div className="text-right">
         <h4 className="text-[16px] font-bold text-[var(--color-fg)]">{heading}</h4>
         <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
-          חיבור WhatsApp אינו מוגדר בשרת. יש להגדיר את שרת WAHA לפני שניתן
+          חיבור וואטסאפ אינו מוגדר בשרת. יש להגדיר את שרת WAHA לפני שניתן
           לחבר מספר.
         </p>
       </div>
@@ -132,60 +132,67 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
         {connected && status?.phone ? ` — ${status.phone}` : ""}
       </p>
 
-      {status?.qr && (
-        <div className="mt-5 flex flex-col items-center gap-3">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={status.qr}
-            alt="קוד QR לחיבור WhatsApp"
-            width={240}
-            height={240}
-            className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-3"
-          />
-          <p className="text-center text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
-            פתחו את WhatsApp בטלפון ← הגדרות ← מכשירים מקושרים ← קישור מכשיר,
-            וסרקו את הקוד.
+      {/* Spec 8 §1 — the WhatsApp tour's anchor: just the connect action,
+          and the QR once one is showing, rather than the whole tall card, so
+          the highlight stays compact and a phone's tour sheet never covers
+          it. A plain wrapper: the children's top margins collapse through
+          it, so the layout is unchanged. */}
+      <div data-tour="whatsapp-connect-action">
+        {status?.qr && (
+          <div className="mt-5 flex flex-col items-center gap-3">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={status.qr}
+              alt="קוד QR לחיבור וואטסאפ"
+              width={240}
+              height={240}
+              className="rounded-2xl border border-[var(--color-border-soft)] bg-white p-3"
+            />
+            <p className="text-center text-[12px] leading-relaxed text-[var(--color-fg-muted)]">
+              פתחו את וואטסאפ בטלפון ← הגדרות ← מכשירים מקושרים ← קישור מכשיר,
+              וסרקו את הקוד.
+            </p>
+          </div>
+        )}
+
+        {error && (
+          <p role="alert" className="mt-4 text-[13px] text-[var(--color-error)]">
+            {error}
           </p>
+        )}
+
+        <div className="mt-5 flex gap-3">
+          {!connected && (
+            <button
+              type="button"
+              onClick={onConnect}
+              disabled={busy}
+              className="inline-flex h-11 flex-1 items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+            >
+              {busy ? "רגע…" : status?.configured ? "רענון הקוד" : "חבר וואטסאפ"}
+            </button>
+          )}
+          {status?.configured && status.status === "FAILED" && (
+            <button
+              type="button"
+              onClick={onRestart}
+              disabled={busy}
+              className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+            >
+              נסה שוב
+            </button>
+          )}
+          {status?.configured && (
+            <button
+              type="button"
+              onClick={() => setConfirmDisconnect(true)}
+              disabled={busy}
+              className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
+            >
+              ניתוק
+            </button>
+          )}
         </div>
-      )}
-
-      {error && (
-        <p role="alert" className="mt-4 text-[13px] text-[var(--color-error)]">
-          {error}
-        </p>
-      )}
-
-      <div className="mt-5 flex gap-3">
-        {!connected && (
-          <button
-            type="button"
-            onClick={onConnect}
-            disabled={busy}
-            className="inline-flex h-11 flex-1 items-center justify-center rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
-          >
-            {busy ? "רגע…" : status?.configured ? "רענון הקוד" : "חבר WhatsApp"}
-          </button>
-        )}
-        {status?.configured && status.status === "FAILED" && (
-          <button
-            type="button"
-            onClick={onRestart}
-            disabled={busy}
-            className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
-          >
-            נסה שוב
-          </button>
-        )}
-        {status?.configured && (
-          <button
-            type="button"
-            onClick={() => setConfirmDisconnect(true)}
-            disabled={busy}
-            className="inline-flex h-11 items-center justify-center rounded-2xl border border-[var(--color-border)] px-6 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:opacity-50"
-          >
-            ניתוק
-          </button>
-        )}
       </div>
 
       <ConfirmDialog

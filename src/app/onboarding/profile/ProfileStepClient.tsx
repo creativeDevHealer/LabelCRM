@@ -86,7 +86,8 @@ export function ProfileStepClient({ userId }: { userId: string }) {
   };
 
   return (
-    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 sm:p-6">
+    // Spec 8 §22 — block padding floored by the iOS safe-area insets.
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
       {/* Form panel — RTL start (right) */}
       <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
@@ -121,7 +122,7 @@ export function ProfileStepClient({ userId }: { userId: string }) {
 
             <Input
               name="company"
-              label="שם העסק / חברה"
+              label="שם העסק"
               placeholder="הסוכנות / המשרד שלי"
               value={company}
               onChange={(e) => setCompany(e.target.value)}

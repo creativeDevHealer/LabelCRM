@@ -3,6 +3,8 @@ import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { checkAbsoluteQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
+import { CLOSED_TASK_STATUSES } from "@/lib/assistant-sidebar";
 import type {
   CustomFieldValue,
   LinkedEntityType,
@@ -42,7 +44,7 @@ type TaskRow = {
 const SELECT =
   "id, title, description, due_date, reminder_at, status, priority, assignee, linked_entity, linked_contact_id, linked_entity_type, custom_fields, created_at";
 
-function rowToTask(r: TaskRow): Task {
+export function rowToTask(r: TaskRow): Task {
   return {
     id: r.id,
     title: r.title,
@@ -66,18 +68,64 @@ async function getUserId(): Promise<string | null> {
   return data?.claims?.sub ?? null;
 }
 
+/**
+ * Every task of the current team, newest first.
+ *
+ * Spec 8 §21 — range-paged: one unpaged select is capped at PostgREST's
+ * max_rows (1,000 on hosted Supabase), which silently cut a large team's task
+ * list short. `id` breaks created_at ties (bulk imports share a timestamp) so
+ * offset paging can't skip or repeat a row.
+ */
 export async function listTasks(): Promise<Task[]> {
   if (!(await crmReadAllowed())) return [];
   const teamId = await getCurrentTeamId();
   if (!teamId) return [];
   const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("tasks")
-    .select(SELECT)
-    .eq("team_id", teamId)
-    .order("created_at", { ascending: false });
-  if (error || !data) return [];
-  return (data as TaskRow[]).map(rowToTask);
+  const { rows, error } = await fetchAllRows<TaskRow>(
+    (from, to, withCount) =>
+      supabase
+        .from("tasks")
+        .select(SELECT, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to) as unknown as PromiseLike<CountedPage<TaskRow>>,
+  );
+  if (error) return [];
+  return rows.map(rowToTask);
+}
+
+/**
+ * Open tasks that carry a due date — the only rows the assistant page's
+ * "urgent tasks" rail can show (Spec 8 §21: it used to read every task the
+ * team has ever had, closed ones included, to keep a handful).
+ *
+ * The due-date cut-off itself stays in JS (`isUrgentTask`): `due_date` is
+ * free text ("YYYY-MM-DD[THH:MM]"), and a string bound in SQL could drop a
+ * row `new Date()` would still parse as due. So this is a superset; the
+ * caller applies the exact rule. Paged like `listTasks`.
+ */
+export async function listOpenDatedTasks(): Promise<Task[]> {
+  if (!(await crmReadAllowed())) return [];
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const supabase = await createClient();
+  const closed = `(${CLOSED_TASK_STATUSES.map((s) => `"${s}"`).join(",")})`;
+  const { rows, error } = await fetchAllRows<TaskRow>(
+    (from, to, withCount) =>
+      supabase
+        .from("tasks")
+        .select(SELECT, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .not("status", "in", closed)
+        .not("due_date", "is", null)
+        .neq("due_date", "")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to) as unknown as PromiseLike<CountedPage<TaskRow>>,
+  );
+  if (error) return [];
+  return rows.map(rowToTask);
 }
 
 export async function createTask(

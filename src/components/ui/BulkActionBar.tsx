@@ -83,7 +83,9 @@ export function BulkActionBar({
   const hasStatus = statusOptions && statusOptions.length > 0 && onStatusChange;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-6 z-50 flex justify-center px-4">
+    // Spec 8 §22 — 24px off the bottom and 16px gutters are floors; on an
+    // iPhone the bar rides above the home indicator and inside the notch.
+    <div className="pointer-events-none fixed inset-x-0 bottom-[max(1.5rem,calc(env(safe-area-inset-bottom)+0.75rem))] z-50 flex justify-center pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       <div
         dir="rtl"
         className="pointer-events-auto flex max-w-[calc(100vw-1rem)] flex-wrap items-center gap-3 rounded-[8px] bg-white px-4 py-3 shadow-[0_12px_32px_rgba(15,17,21,0.18)] ring-1 ring-[var(--color-border-soft)] sm:gap-5 sm:px-6"

@@ -47,22 +47,13 @@ export const EMPTY_EXTENDED: ContactExtendedInfo = {
   bankAccount: "",
 };
 
-export type ContactStatus =
-  | "חדש"
-  | "בטיפול"
-  | "אבוד"
-  | "פעיל"
-  | "ללא הצלחה"
-  | "חוסר רלוונטיות";
-
-export const CONTACT_STATUSES: ContactStatus[] = [
-  "חדש",
-  "בטיפול",
-  "אבוד",
-  "פעיל",
-  "ללא הצלחה",
-  "חוסר רלוונטיות",
-];
+/**
+ * A contact's status — the NAME of one of the team's configured statuses
+ * (lib/db/contact-statuses). Spec 8 §10: statuses are dynamic, so this is a
+ * plain string; there is no fixed list to offer or validate against on the
+ * client. Load the team's list (useContactStatuses / listContactStatuses).
+ */
+export type ContactStatus = string;
 
 export type CustomFieldValue = string | number | null;
 
@@ -154,7 +145,9 @@ export function resolveContactUtm(
 /** Core spreadsheet columns (Create Contact — general + system fields). */
 export const CONTACT_CORE_COLUMNS = [
   { key: "fullName", label: "שם מלא" },
-  { key: "company", label: "שם העסק/החברה/ארגון" },
+  // Spec 8 §11 — was "שם העסק/החברה/ארגון"; the old spellings stay import
+  // aliases (CONTACT_IMPORT_ALIASES.company) so earlier exports still map.
+  { key: "company", label: "שם העסק" },
   { key: "phone", label: "טלפון" },
   { key: "email", label: "מייל" },
   { key: "type", label: "סוג איש קשר" },
@@ -174,17 +167,19 @@ export const CONTACT_EXTENDED_COLUMNS = [
   { key: "bankAccount", label: "חשבון בנק", field: "bankAccount" as const },
 ] as const;
 
-/** UTM / marketing fields from Create Contact. */
+/** UTM / marketing fields from Create Contact.
+ *  Spec 8 §8 — Hebrew only. The labels used to read "Platform (פלטפורמה)",
+ *  "Adset", "Lead ID"…; those spellings live on as import aliases below. */
 export const CONTACT_UTM_COLUMNS = [
-  { key: "utm_platform", label: "Platform (פלטפורמה)", field: "platform" as const },
-  { key: "utm_source", label: "Source (מקור)", field: "source" as const },
-  { key: "utm_medium", label: "Medium (מדיום)", field: "medium" as const },
-  { key: "utm_adset", label: "Adset", field: "adset" as const },
-  { key: "utm_ad", label: "Ad (קריאייטיב/פרסומת)", field: "ad" as const },
-  { key: "utm_creative", label: "Creative", field: "creative" as const },
+  { key: "utm_platform", label: "פלטפורמה", field: "platform" as const },
+  { key: "utm_source", label: "מקור", field: "source" as const },
+  { key: "utm_medium", label: "מדיום", field: "medium" as const },
+  { key: "utm_adset", label: "קבוצת מודעות", field: "adset" as const },
+  { key: "utm_ad", label: "מודעה", field: "ad" as const },
+  { key: "utm_creative", label: "קריאייטיב", field: "creative" as const },
   { key: "utm_formName", label: "שם הטופס", field: "formName" as const },
-  { key: "utm_leadId", label: "Lead ID", field: "leadId" as const },
-  { key: "utm_landingUrl", label: "כתובת דף נחיתה / URL", field: "landingUrl" as const },
+  { key: "utm_leadId", label: "מזהה ליד", field: "leadId" as const },
+  { key: "utm_landingUrl", label: "כתובת דף נחיתה", field: "landingUrl" as const },
 ] as const;
 
 export const CONTACT_FORM_FIELD_COLUMNS = [
@@ -242,7 +237,9 @@ export const CONTACT_IMPORT_ALIASES: Record<string, readonly string[]> = {
   company: [
     "company", "company name", "business", "business name", "organization",
     "organisation", "account", "account name",
-    "חברה", "שם חברה", "עסק", "שם העסק", "ארגון",
+    "חברה", "שם חברה", "עסק", "ארגון",
+    // Earlier labels of this field (Spec 8 §11).
+    "שם העסק/החברה/ארגון", "שם העסק/החברה", "שם העסק / חברה",
   ],
   phone: [
     "phone", "phone number", "telephone", "tel", "mobile", "mobile number",
@@ -274,10 +271,20 @@ export const CONTACT_IMPORT_ALIASES: Record<string, readonly string[]> = {
   street: ["street", "address", "street address", "address line", "כתובת", "רחוב"],
   zip: ["zip", "zip code", "postal code", "postcode", "מיקוד"],
   fax: ["fax", "fax number", "פקס"],
-  utm_source: ["source", "lead source", "utm source", "מקור", "מקור ליד"],
-  utm_medium: ["medium", "utm medium"],
-  utm_platform: ["platform", "utm platform"],
-  utm_landingUrl: ["landing page", "landing url", "landing page url", "utm url"],
+  // Marketing fields. The "English (עברית)" spellings are the labels these
+  // fields carried before Spec 8 §8 made them Hebrew-only; keeping them here
+  // lets a file exported before the rename map itself. "Ad (קריאייטיב/פרסומת)"
+  // in particular must land on `utm_ad`, not on the new "קריאייטיב" label.
+  utm_source: ["source", "lead source", "utm source", "מקור ליד", "Source (מקור)"],
+  utm_medium: ["medium", "utm medium", "Medium (מדיום)"],
+  utm_platform: ["platform", "utm platform", "Platform (פלטפורמה)"],
+  utm_adset: ["adset", "ad set", "adset name", "ad set name"],
+  utm_ad: ["ad", "ad name", "Ad (קריאייטיב/פרסומת)"],
+  utm_creative: ["creative", "creative name"],
+  utm_landingUrl: [
+    "landing page", "landing url", "landing page url", "utm url",
+    "כתובת דף נחיתה / URL",
+  ],
   utm_leadId: ["lead id", "external id"],
   utm_formName: ["form", "form name"],
 };
@@ -411,10 +418,11 @@ export function importedRowToContactInput(
   );
   const type: ContactType = typeMatch?.value ?? "ליד";
 
-  const rawStatus = get("status");
-  const status = CONTACT_STATUSES.includes(rawStatus as ContactStatus)
-    ? (rawStatus as ContactStatus)
-    : undefined;
+  // Kept as written (trimmed). Only the server knows the team's statuses, so
+  // `createContacts` settles it there: a case/spacing-insensitive match is
+  // stored in the team's spelling, anything unknown gets the new-lead status
+  // and is counted in the import summary (Spec 8 §10). Blank → undefined.
+  const status: ContactStatus | undefined = get("status") || undefined;
 
   const extendedInfo: ContactExtendedInfo = { ...EMPTY_EXTENDED };
   for (const col of CONTACT_EXTENDED_COLUMNS) {

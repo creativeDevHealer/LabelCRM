@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { createPortal } from "react-dom";
+import { popoverBounds } from "@/lib/safe-area";
 
 /**
  * Is this event target inside an open date-picker calendar?
@@ -681,18 +682,21 @@ export function DatePicker({
   const PANEL_HEIGHT = 440;
   const GAP = 8;
   const VIEWPORT_MARGIN = 8;
-  const fitsLeft = anchorRect.left - PANEL_WIDTH - GAP >= VIEWPORT_MARGIN;
+  // Spec 8 §22 — the margin is measured from the safe area (notch / home
+  // indicator), not the raw screen edge.
+  const bounds = popoverBounds(VIEWPORT_MARGIN);
+  const fitsLeft = anchorRect.left - PANEL_WIDTH - GAP >= bounds.minLeft;
   const left = fitsLeft
     ? anchorRect.left - PANEL_WIDTH - GAP
-    : Math.min(
-        anchorRect.right + GAP,
-        window.innerWidth - PANEL_WIDTH - VIEWPORT_MARGIN,
+    : Math.max(
+        bounds.minLeft,
+        Math.min(anchorRect.right + GAP, bounds.maxRight - PANEL_WIDTH),
       );
   // Prefer top-aligned with the trigger, but slide up if it would overflow.
   let top = anchorRect.top;
-  const maxTop = window.innerHeight - PANEL_HEIGHT - VIEWPORT_MARGIN;
+  const maxTop = bounds.maxBottom - PANEL_HEIGHT;
   if (top > maxTop) top = maxTop;
-  if (top < VIEWPORT_MARGIN) top = VIEWPORT_MARGIN;
+  if (top < bounds.minTop) top = bounds.minTop;
 
   return createPortal(
     <div

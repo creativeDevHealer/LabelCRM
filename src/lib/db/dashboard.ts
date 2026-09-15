@@ -9,18 +9,41 @@
  * empty/zero value for that block rather than poisoning the whole
  * snapshot. The dashboard renders the same widgets either way; the
  * widgets show their empty state when their slice is empty.
+ *
+ * Spec 8 §21 — the reads are bounded in SQL to what the widgets can use
+ * (open deals + recent closings, urgent tasks, a meetings window, the
+ * range's new contacts) instead of pulling every row the team ever made.
+ * Each bounded read falls back to the old full read if PostgREST rejects
+ * the filter, so a malformed filter can cost speed but never data.
  */
 
-import { listCalendarEvents } from "@/lib/db/calendars";
+import { createClient } from "@/lib/supabase/server";
+import { getCurrentTeamId } from "@/lib/db/teams";
+import { listCalendarEvents, rowToEvent } from "@/lib/db/calendars";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
-import { listPipelineItems, listPipelines } from "@/lib/db/pipelines";
-import { listTasks } from "@/lib/db/tasks";
+import {
+  ITEM_SELECT,
+  listPipelineItems,
+  listPipelines,
+  rowToItem,
+} from "@/lib/db/pipelines";
+import { listTasks, rowToTask } from "@/lib/db/tasks";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
 import {
   stageLifecycleCategory,
   type Pipeline,
   type PipelineItem,
+  type PipelineStage,
 } from "@/lib/db/pipeline-types";
+import {
+  LEAD_SOURCE_OTHER,
+  LEAD_SOURCE_UNKNOWN,
+  dashboardItemsOrFilter,
+  groupLeadSources,
+  isOpenStageType,
+  type LeadSourceRow,
+} from "@/lib/dashboard/aggregate";
 import type { Task } from "@/lib/db/task-types";
 import type { CalendarEvent } from "@/lib/db/calendar-types";
 
@@ -137,6 +160,10 @@ export type DashboardSnapshot = {
   upcomingMeetings: DashboardUpcomingMeeting[];
   activePipelineItems: DashboardActivePipelineItem[];
   aiInsights: DashboardAiInsight[];
+  /** Spec 8 §21 — the LLM's input, computed with the snapshot so the AI
+   *  widget can send it straight back instead of the server re-running every
+   *  query. Null on an empty (gated) snapshot. */
+  insightMetrics: DashboardInsightMetrics | null;
   /** Echo of the range the snapshot was computed for — drives the
    *  range-picker UI's initial value + comparison labels. */
   range: DashboardRange;
@@ -162,9 +189,27 @@ export function defaultDashboardRange(now: Date = new Date()): DashboardRange {
   };
 }
 
+/** The snapshot a gated / signed-out caller gets — every widget empty. */
+export function emptyDashboardSnapshot(range: DashboardRange): DashboardSnapshot {
+  return {
+    kpis: [],
+    leadSources: [],
+    monthlyRevenue: [],
+    urgentTasks: [],
+    upcomingMeetings: [],
+    activePipelineItems: [],
+    aiInsights: [],
+    insightMetrics: null,
+    range,
+  };
+}
+
 function toIsoDate(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
 
 /* ===========================================================================
  * Public entry — one call that builds the whole snapshot.
@@ -174,75 +219,310 @@ export async function getDashboardSnapshot(
   range?: DashboardRange,
 ): Promise<DashboardSnapshot> {
   const effectiveRange = range ?? defaultDashboardRange();
-  if (!(await crmReadAllowed())) {
-    return {
-      kpis: [],
-      leadSources: [],
-      monthlyRevenue: [],
-      urgentTasks: [],
-      upcomingMeetings: [],
-      activePipelineItems: [],
-      aiInsights: [],
-      range: effectiveRange,
-    };
-  }
+  if (!(await crmReadAllowed())) return emptyDashboardSnapshot(effectiveRange);
 
-  // Parallelise the underlying fetches — they're independent.
-  const [pipelinesRes, itemsRes, tasksRes, eventsRes] = await Promise.allSettled([
-    safelyListPipelines(),
-    safelyListPipelineItems(),
-    safelyListTasks(),
-    safelyListCalendarEvents(),
+  // Parallelise the underlying fetches. Only the items read depends on
+  // another result (it needs the pipelines' stage types for its filter), and
+  // pipelines are one tiny query.
+  const pipelinesP = safely(listPipelines, [] as Pipeline[]);
+  const [pipelines, items, tasks, events, leadRows] = await Promise.all([
+    pipelinesP,
+    pipelinesP.then((p) =>
+      safely(() => listDashboardPipelineItems(p, effectiveRange), []),
+    ),
+    safely(listDashboardTasks, [] as Task[]),
+    safely(() => listDashboardEvents(effectiveRange), [] as CalendarEvent[]),
+    safely(() => listLeadSourceRows(effectiveRange), [] as LeadSourceRow[]),
   ]);
 
-  const pipelines = pipelinesRes.status === "fulfilled" ? pipelinesRes.value : [];
-  const items = itemsRes.status === "fulfilled" ? itemsRes.value : [];
-  const tasks = tasksRes.status === "fulfilled" ? tasksRes.value : [];
-  const events = eventsRes.status === "fulfilled" ? eventsRes.value : [];
+  const leadSources = groupLeadSources(leadRows);
+  const monthlyRevenue = buildMonthlyRevenue(items, pipelines, effectiveRange);
 
   return {
     kpis: buildKpis(items, pipelines, effectiveRange),
-    leadSources: buildLeadSources(items, effectiveRange),
-    monthlyRevenue: buildMonthlyRevenue(items, pipelines, effectiveRange),
+    leadSources,
+    monthlyRevenue,
     urgentTasks: buildUrgentTasks(tasks),
     upcomingMeetings: buildUpcomingMeetings(events, effectiveRange),
     activePipelineItems: buildActivePipelineItems(items, pipelines),
-    aiInsights: buildAiInsights(items, tasks, pipelines, effectiveRange),
+    aiInsights: buildAiInsights(items, tasks, pipelines, leadSources, effectiveRange),
+    insightMetrics: buildInsightMetrics(
+      items,
+      tasks,
+      pipelines,
+      events,
+      leadSources,
+      monthlyRevenue,
+      effectiveRange,
+    ),
     range: effectiveRange,
   };
 }
 
 /* ===========================================================================
- * Safe-listing wrappers (so one failed query doesn't kill the page).
+ * Bounded reads (Spec 8 §21)
  * ========================================================================= */
 
-async function safelyListPipelines(): Promise<Pipeline[]> {
+async function safely<T>(fn: () => Promise<T>, fallback: T): Promise<T> {
   try {
-    return await listPipelines();
+    return await fn();
   } catch {
-    return [];
+    return fallback;
   }
 }
-async function safelyListPipelineItems(): Promise<PipelineItem[]> {
-  try {
-    return await listPipelineItems();
-  } catch {
-    return [];
-  }
+
+/** ISO timestamp → PostgREST-quotable string; null for an unbounded edge. */
+function isoAt(ts: number): string | null {
+  return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
 }
-async function safelyListTasks(): Promise<Task[]> {
-  try {
-    return await listTasks();
-  } catch {
-    return [];
-  }
+
+/**
+ * Earliest stage change any builder compares against: the previous period
+ * (conversion / revenue trends) or the first month of the revenue chart,
+ * whichever is older — plus a day of slack for timezone edges.
+ */
+function itemsChangedSince(range: DashboardRange): string | null {
+  const start = isoToTimestamp(range.start, "start");
+  const end = isoToTimestamp(range.end, "end");
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  const prevStart = start - (end - start);
+  const endDate = new Date(end);
+  const firstBucket = new Date(
+    endDate.getFullYear(),
+    endDate.getMonth() - (monthlyBucketCount(range) - 1),
+    1,
+  ).getTime();
+  return isoAt(Math.min(prevStart, firstBucket) - DAY_MS);
 }
-async function safelyListCalendarEvents(): Promise<CalendarEvent[]> {
-  try {
-    return await listCalendarEvents();
-  } catch {
-    return [];
+
+/** Open deals + anything whose stage moved inside the windows we chart. */
+async function listDashboardPipelineItems(
+  pipelines: Pipeline[],
+  range: DashboardRange,
+): Promise<PipelineItem[]> {
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const since = itemsChangedSince(range);
+  const filter = since
+    ? dashboardItemsOrFilter(
+        pipelines.map((p) => p.stages),
+        since,
+      )
+    : null;
+  if (!filter) return listPipelineItems();
+
+  // Spec 8 §21 — range-paged like the full list (PostgREST caps a response
+  // at 1,000 rows); `id` makes the order total so paging can't skip a row.
+  const supabase = await createClient();
+  type Row = Parameters<typeof rowToItem>[0];
+  const { rows, error } = await fetchAllRows<Row>(
+    (from, to, withCount) =>
+      supabase
+        .from("pipeline_items")
+        .select(ITEM_SELECT, withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .or(filter)
+        .order("position", { ascending: true })
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
+  );
+  if (error) return listPipelineItems();
+  return rows.map(rowToItem);
+}
+
+const TASK_DONE = "הושלם";
+const TASK_CANCELLED = "בוטל";
+
+/**
+ * Only the tasks a widget or insight reads: open tasks due by today
+ * (overdue + due today) and tasks completed with a due date in the last
+ * week. `due_date` is text ("YYYY-MM-DD[THH:MM]"), so a date-prefix
+ * comparison matches the JS `slice(0, 10)` checks exactly.
+ */
+async function listDashboardTasks(): Promise<Task[]> {
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const now = new Date();
+  const tomorrow = toIsoDate(
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
+  );
+  const weekAgo = toIsoDate(
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - 8),
+  );
+  const supabase = await createClient();
+  const taskWindow =
+    `and(status.not.in.("${TASK_DONE}","${TASK_CANCELLED}"),due_date.lt."${tomorrow}"),` +
+    `and(status.eq."${TASK_DONE}",due_date.gte."${weekAgo}")`;
+  // Spec 8 §21 — range-paged (a team with a big overdue backlog can pass the
+  // 1,000-row cap); `id` breaks created_at ties for stable paging.
+  type Row = Parameters<typeof rowToTask>[0];
+  const { rows, error } = await fetchAllRows<Row>(
+    (from, to, withCount) =>
+      supabase
+        .from("tasks")
+        .select("*", withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .or(taskWindow)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
+  );
+  if (error) return listTasks();
+  return rows.map(rowToTask);
+}
+
+/** The meetings window (see buildUpcomingMeetings) ∪ the next 7 days the
+ *  insight metrics count. */
+async function listDashboardEvents(
+  range: DashboardRange,
+): Promise<CalendarEvent[]> {
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const window = upcomingWindow(range);
+  const now = Date.now();
+  const w1 = [isoAt(window.start), isoAt(window.end)];
+  const w2 = [isoAt(now), isoAt(now + WEEK_MS)];
+  if (w1.some((v) => !v) || w2.some((v) => !v)) return listCalendarEvents();
+
+  const within = ([a, b]: (string | null)[]) =>
+    `and(starts_at.gte."${a}",starts_at.lte."${b}")`;
+  const supabase = await createClient();
+  // `*` rather than an explicit list: older databases lack some of the
+  // optional event columns, and rowToEvent already defaults every one.
+  // Spec 8 §21 — range-paged, `id` as the tie-breaker (see listCalendarEvents).
+  type Row = Parameters<typeof rowToEvent>[0];
+  const { rows, error } = await fetchAllRows<Row>(
+    (from, to, withCount) =>
+      supabase
+        .from("calendar_events")
+        .select("*", withCount ? { count: "exact" } : undefined)
+        .eq("team_id", teamId)
+        .or(`${within(w1)},${within(w2)}`)
+        .order("starts_at", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
+  );
+  if (error) return listCalendarEvents();
+  return rows.map(rowToEvent);
+}
+
+/**
+ * Spec 8 §5.2 — contacts created in the range, reduced to the attribution
+ * fields the lead-source grouping reads.
+ *
+ * Contacts, not pipeline items: the landing-page webhook only ever creates a
+ * contact, so counting items left the chart empty for every webhook team.
+ * Paged because PostgREST caps a single response (an import can land
+ * thousands of contacts in one month).
+ */
+async function listLeadSourceRows(
+  range: DashboardRange,
+): Promise<LeadSourceRow[]> {
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return [];
+  const from = isoAt(isoToTimestamp(range.start, "start"));
+  const to = isoAt(isoToTimestamp(range.end, "end"));
+  const supabase = await createClient();
+
+  const PAGE = 1000;
+  const MAX_PAGES = 20;
+  const out: LeadSourceRow[] = [];
+  for (let page = 0; page < MAX_PAGES; page++) {
+    let q = supabase
+      .from("contacts")
+      .select(
+        "type, platform:utm->>platform, source:utm->>source, medium:utm->>medium",
+      )
+      .eq("team_id", teamId);
+    if (from) q = q.gte("created_at", from);
+    if (to) q = q.lte("created_at", to);
+    const { data, error } = await q
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(page * PAGE, page * PAGE + PAGE - 1);
+    if (error || !data) break;
+    out.push(...(data as unknown as LeadSourceRow[]));
+    if (data.length < PAGE) break;
   }
+  return out;
+}
+
+/* ===========================================================================
+ * Single-row reads for the in-place drawers (Spec 8 §21 — a row click used
+ * to pull every task + every contact, or every event, to open one record).
+ * ========================================================================= */
+
+export async function getDashboardTask(id: string): Promise<Task | null> {
+  if (!(await crmReadAllowed())) return null;
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return null;
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("tasks")
+    .select("*")
+    .eq("team_id", teamId)
+    .eq("id", id)
+    .maybeSingle();
+  return data ? rowToTask(data as Parameters<typeof rowToTask>[0]) : null;
+}
+
+export async function getDashboardCalendarEvent(
+  id: string,
+): Promise<CalendarEvent | null> {
+  if (!(await crmReadAllowed())) return null;
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return null;
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("calendar_events")
+    .select("*")
+    .eq("team_id", teamId)
+    .eq("id", id)
+    .maybeSingle();
+  return data ? rowToEvent(data as Parameters<typeof rowToEvent>[0]) : null;
+}
+
+/* ===========================================================================
+ * Stage helpers
+ * ========================================================================= */
+
+type PipelineIndex = Map<string, Pipeline>;
+
+function indexPipelines(pipelines: Pipeline[]): PipelineIndex {
+  return new Map(pipelines.map((p) => [p.id, p]));
+}
+
+function stageFor(idx: PipelineIndex, it: PipelineItem): PipelineStage | null {
+  const p = idx.get(it.pipelineId);
+  if (!p) return null;
+  return p.stages.find((s) => s.key === it.stageKey) ?? null;
+}
+
+/** Open = not in a closing stage. An item whose pipeline / stage can't be
+ *  resolved stays open, as it always has for the KPI + active list. */
+function isOpenItem(idx: PipelineIndex, it: PipelineItem): boolean {
+  const stage = stageFor(idx, it);
+  return stage ? isOpenStageType(stage.type) : true;
+}
+
+/** Open AND in a stage we can see — the stricter test the follow-up /
+ *  stagnation insights have always applied (they used to read
+ *  `in_progress` only; Spec 8 §10 folds every non-closed type into open). */
+function isOpenKnownStage(idx: PipelineIndex, it: PipelineItem): boolean {
+  const stage = stageFor(idx, it);
+  return !!stage && isOpenStageType(stage.type);
+}
+
+/** Won / lost outcome for revenue + conversion. Unchanged by §10. */
+function outcomeOf(
+  idx: PipelineIndex,
+  it: PipelineItem,
+): "success" | "failure" | null {
+  const stage = stageFor(idx, it);
+  if (!stage) return null;
+  const cat = stageLifecycleCategory(stage);
+  return cat === "success" || cat === "failure" ? cat : null;
 }
 
 /* ===========================================================================
@@ -254,21 +534,12 @@ function buildKpis(
   pipelines: Pipeline[],
   range: DashboardRange,
 ): DashboardKpi[] {
-  const pipelinesById = new Map(pipelines.map((p) => [p.id, p]));
+  const idx = indexPipelines(pipelines);
 
-  // Active = not in success/failure lifecycle. KPI is a "snapshot
-  // now" count, NOT a range-filtered count — "open pipeline" only
-  // makes sense as the current state, not a historical view.
-  const isActive = (it: PipelineItem) => {
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) return true;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) return true;
-    const cat = stageLifecycleCategory(stage);
-    return cat !== "success" && cat !== "failure";
-  };
-
-  const openCount = items.filter(isActive).length;
+  // Open = not in a closing stage. KPI is a "snapshot now" count, NOT a
+  // range-filtered count — "open pipeline" only makes sense as the current
+  // state, not a historical view.
+  const openCount = items.filter((it) => isOpenItem(idx, it)).length;
 
   // Conversion = closed_won / (closed_won + closed_lost) — restricted
   // to closings that happened INSIDE the range, so the metric reflects
@@ -278,16 +549,12 @@ function buildKpis(
   let wonCount = 0;
   let lostCount = 0;
   for (const it of items) {
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) continue;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) continue;
-    const cat = stageLifecycleCategory(stage);
-    if (cat !== "success" && cat !== "failure") continue;
+    const outcome = outcomeOf(idx, it);
+    if (!outcome) continue;
     if (!it.lastStageChangeAt) continue;
     const ts = new Date(it.lastStageChangeAt).getTime();
     if (ts < rangeStart || ts > rangeEnd) continue;
-    if (cat === "success") wonCount++;
+    if (outcome === "success") wonCount++;
     else lostCount++;
   }
   const conversionDenom = wonCount + lostCount;
@@ -307,15 +574,11 @@ function buildKpis(
     if (!it.lastStageChangeAt) continue;
     const ts = new Date(it.lastStageChangeAt).getTime();
     if (ts < prevStart || ts > prevEnd) continue;
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) continue;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) continue;
-    const cat = stageLifecycleCategory(stage);
-    if (cat === "success") {
+    const outcome = outcomeOf(idx, it);
+    if (outcome === "success") {
       prevWon++;
       prevRevenue += it.valueAmount ?? 0;
-    } else if (cat === "failure") {
+    } else if (outcome === "failure") {
       prevLost++;
     }
   }
@@ -323,11 +586,7 @@ function buildKpis(
   // Revenue: sum of value on success-stage items closed INSIDE the range.
   const rangeRevenue = items
     .filter((it) => {
-      const p = pipelinesById.get(it.pipelineId);
-      if (!p) return false;
-      const stage = p.stages.find((s) => s.key === it.stageKey);
-      if (!stage) return false;
-      if (stageLifecycleCategory(stage) !== "success") return false;
+      if (outcomeOf(idx, it) !== "success") return false;
       if (!it.lastStageChangeAt) return false;
       const ts = new Date(it.lastStageChangeAt).getTime();
       return ts >= rangeStart && ts <= rangeEnd;
@@ -413,33 +672,6 @@ function isoToTimestamp(iso: string, edge: "start" | "end"): number {
 }
 
 /* ===========================================================================
- * Lead sources — donut chart slices
- * ========================================================================= */
-
-function buildLeadSources(
-  items: PipelineItem[],
-  range: DashboardRange,
-): LeadSourceSlice[] {
-  // Restrict to items CREATED inside the range so the donut reflects
-  // "where did this period's leads come from".
-  const start = isoToTimestamp(range.start, "start");
-  const end = isoToTimestamp(range.end, "end");
-  const counts = new Map<string, number>();
-  for (const it of items) {
-    if (!it.createdAt) continue;
-    const ts = new Date(it.createdAt).getTime();
-    if (ts < start || ts > end) continue;
-    const raw = (it.source || "").trim();
-    const key = raw || "אורגני";
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  return [...counts.entries()]
-    .map(([source, count]) => ({ source, count }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, 5);
-}
-
-/* ===========================================================================
  * Monthly revenue — last 6 months from success-stage items
  * ========================================================================= */
 
@@ -458,22 +690,27 @@ const MONTH_LABELS_HE = [
   "דצמ",
 ];
 
-function buildMonthlyRevenue(
-  items: PipelineItem[],
-  pipelines: Pipeline[],
-  range: DashboardRange,
-): MonthlyRevenuePoint[] {
-  // The chart anchors on the RANGE END and walks back N months. N is
-  // 6 by default but expands up to 12 if the range spans more than 6
-  // months (so a yearly view still shows the full curve).
-  const pipelinesById = new Map(pipelines.map((p) => [p.id, p]));
+/** 6 by default, expanding up to 12 when the range spans more than 6
+ *  months (so a yearly view still shows the full curve). */
+function monthlyBucketCount(range: DashboardRange): number {
   const endDate = new Date(isoToTimestamp(range.end, "end"));
   const startDate = new Date(isoToTimestamp(range.start, "start"));
   const monthsSpan =
     (endDate.getFullYear() - startDate.getFullYear()) * 12 +
     (endDate.getMonth() - startDate.getMonth()) +
     1;
-  const bucketCount = Math.min(12, Math.max(6, monthsSpan));
+  return Number.isFinite(monthsSpan) ? Math.min(12, Math.max(6, monthsSpan)) : 6;
+}
+
+function buildMonthlyRevenue(
+  items: PipelineItem[],
+  pipelines: Pipeline[],
+  range: DashboardRange,
+): MonthlyRevenuePoint[] {
+  // The chart anchors on the RANGE END and walks back N months.
+  const idx = indexPipelines(pipelines);
+  const endDate = new Date(isoToTimestamp(range.end, "end"));
+  const bucketCount = monthlyBucketCount(range);
 
   const buckets: MonthlyRevenuePoint[] = [];
   for (let i = bucketCount - 1; i >= 0; i--) {
@@ -490,15 +727,11 @@ function buildMonthlyRevenue(
     return buckets.findIndex((b) => b.month === month);
   };
   for (const it of items) {
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) continue;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) continue;
-    if (stageLifecycleCategory(stage) !== "success") continue;
+    if (outcomeOf(idx, it) !== "success") continue;
     if (!it.lastStageChangeAt) continue;
-    const idx = bucketIdxFor(new Date(it.lastStageChangeAt));
-    if (idx === -1) continue;
-    buckets[idx].revenue += it.valueAmount ?? 0;
+    const bucket = bucketIdxFor(new Date(it.lastStageChangeAt));
+    if (bucket === -1) continue;
+    buckets[bucket].revenue += it.valueAmount ?? 0;
   }
   return buckets;
 }
@@ -511,7 +744,7 @@ function buildUrgentTasks(tasks: Task[]): DashboardUrgentTask[] {
   const todayIso = todayIsoDate();
   const out: DashboardUrgentTask[] = [];
   for (const t of tasks) {
-    if (t.status === "הושלם" || t.status === "בוטל") continue;
+    if (t.status === TASK_DONE || t.status === TASK_CANCELLED) continue;
     if (!t.dueDate) continue;
     const date = t.dueDate.slice(0, 10);
     const overdue = date < todayIso;
@@ -540,28 +773,33 @@ function buildUrgentTasks(tasks: Task[]): DashboardUrgentTask[] {
  * Upcoming meetings — next 7 days, max 5
  * ========================================================================= */
 
-function buildUpcomingMeetings(
-  events: CalendarEvent[],
-  range: DashboardRange,
-): DashboardUpcomingMeeting[] {
-  // Two modes:
-  //   - Range INCLUDES today  → show "next 7 days from now" (the
-  //     classic "what's coming up" widget).
-  //   - Range is fully in the past or future → show events INSIDE
-  //     the range. Useful for "what meetings did we have last
-  //     quarter" retrospectives.
+/**
+ * Two modes:
+ *   - Range INCLUDES today  → "next 7 days from now" (the classic
+ *     "what's coming up" widget).
+ *   - Range is fully in the past or future → events INSIDE the range.
+ *     Useful for "what meetings did we have last quarter" retrospectives.
+ */
+function upcomingWindow(range: DashboardRange): { start: number; end: number } {
   const now = Date.now();
   const rangeStart = isoToTimestamp(range.start, "start");
   const rangeEnd = isoToTimestamp(range.end, "end");
   const rangeIncludesNow = rangeStart <= now && now <= rangeEnd;
-  const windowStart = rangeIncludesNow ? now : rangeStart;
-  const windowEnd = rangeIncludesNow
-    ? Math.min(rangeEnd, now + 7 * 24 * 60 * 60 * 1000)
-    : rangeEnd;
+  return {
+    start: rangeIncludesNow ? now : rangeStart,
+    end: rangeIncludesNow ? Math.min(rangeEnd, now + WEEK_MS) : rangeEnd,
+  };
+}
+
+function buildUpcomingMeetings(
+  events: CalendarEvent[],
+  range: DashboardRange,
+): DashboardUpcomingMeeting[] {
+  const window = upcomingWindow(range);
   return events
     .filter((e) => {
       const t = new Date(e.startsAt).getTime();
-      return t >= windowStart && t <= windowEnd;
+      return t >= window.start && t <= window.end;
     })
     .sort(
       (a, b) =>
@@ -589,21 +827,13 @@ function buildActivePipelineItems(
   items: PipelineItem[],
   pipelines: Pipeline[],
 ): DashboardActivePipelineItem[] {
-  const pipelinesById = new Map(pipelines.map((p) => [p.id, p]));
+  const idx = indexPipelines(pipelines);
   return items
-    .filter((it) => {
-      const p = pipelinesById.get(it.pipelineId);
-      if (!p) return true;
-      const stage = p.stages.find((s) => s.key === it.stageKey);
-      if (!stage) return true;
-      const cat = stageLifecycleCategory(stage);
-      return cat !== "success" && cat !== "failure";
-    })
+    .filter((it) => isOpenItem(idx, it))
     .sort((a, b) => (b.valueAmount ?? 0) - (a.valueAmount ?? 0))
     .slice(0, 5)
     .map((it) => {
-      const p = pipelinesById.get(it.pipelineId);
-      const stage = p?.stages.find((s) => s.key === it.stageKey);
+      const stage = stageFor(idx, it);
       return {
         id: it.id,
         title: it.title,
@@ -625,24 +855,19 @@ function buildAiInsights(
   items: PipelineItem[],
   tasks: Task[],
   pipelines: Pipeline[],
+  leadSources: LeadSourceSlice[],
   range: DashboardRange,
 ): DashboardAiInsight[] {
-  const pipelinesById = new Map(pipelines.map((p) => [p.id, p]));
+  const idx = indexPipelines(pipelines);
   const insights: DashboardAiInsight[] = [];
   const todayIso = todayIsoDate();
   const rangeStart = isoToTimestamp(range.start, "start");
   const rangeEnd = isoToTimestamp(range.end, "end");
 
-  /* --- 1. Active pipeline value with no follow-up --- */
-  const noFollowupActive = items.filter((it) => {
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) return false;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) return false;
-    return (
-      stageLifecycleCategory(stage) === "in_progress" && !it.followUpAt
-    );
-  });
+  /* --- 1. Open pipeline value with no follow-up --- */
+  const noFollowupActive = items.filter(
+    (it) => isOpenKnownStage(idx, it) && !it.followUpAt,
+  );
   if (noFollowupActive.length > 0) {
     const total = noFollowupActive.reduce(
       (sum, it) => sum + (it.valueAmount ?? 0),
@@ -662,8 +887,8 @@ function buildAiInsights(
   /* --- 2. Overdue tasks --- */
   const overdueTasks = tasks.filter(
     (t) =>
-      t.status !== "הושלם" &&
-      t.status !== "בוטל" &&
+      t.status !== TASK_DONE &&
+      t.status !== TASK_CANCELLED &&
       t.dueDate &&
       t.dueDate.slice(0, 10) < todayIso,
   );
@@ -677,35 +902,24 @@ function buildAiInsights(
   }
 
   /* --- 3. Top lead source within the range --- */
-  const sourceCounts = new Map<string, number>();
-  for (const it of items) {
-    if (!it.createdAt) continue;
-    const ts = new Date(it.createdAt).getTime();
-    if (ts < rangeStart || ts > rangeEnd) continue;
-    const src = (it.source || "").trim() || "אורגני";
-    sourceCounts.set(src, (sourceCounts.get(src) ?? 0) + 1);
-  }
-  const sourceRanking = [...sourceCounts.entries()].sort(
-    (a, b) => b[1] - a[1],
+  // Same grouping the donut shows, so the insight and the chart agree. The
+  // overflow / unattributed buckets aren't a channel you can invest in.
+  const topSource = leadSources.find(
+    (s) => s.source !== LEAD_SOURCE_OTHER && s.source !== LEAD_SOURCE_UNKNOWN,
   );
-  const topSource = sourceRanking[0];
-  if (topSource && topSource[1] >= 3) {
+  if (topSource && topSource === leadSources[0] && topSource.count >= 3) {
     insights.push({
       id: "insight-top-source",
       tone: "opportunity",
-      title: `${topSource[0]} הוא מקור הלידים החזק בתקופה`,
-      body: `${topSource[1]} לידים חדשים בטווח הנבחר. כדאי להמשיך להשקיע בערוץ.`,
+      title: `${topSource.source} הוא מקור הלידים החזק בתקופה`,
+      body: `${topSource.count} לידים חדשים בטווח הנבחר. כדאי להמשיך להשקיע בערוץ.`,
     });
   }
 
-  /* --- 4. Stagnant pipeline items (no activity > 30 days) --- */
-  const stagnationCutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  /* --- 4. Stagnant open deals (no activity > 30 days) --- */
+  const stagnationCutoff = Date.now() - 30 * DAY_MS;
   const stagnant = items.filter((it) => {
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) return false;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) return false;
-    if (stageLifecycleCategory(stage) !== "in_progress") return false;
+    if (!isOpenKnownStage(idx, it)) return false;
     const ref = it.lastStageChangeAt ?? it.createdAt;
     if (!ref) return false;
     return new Date(ref).getTime() < stagnationCutoff;
@@ -737,13 +951,9 @@ function buildAiInsights(
       if (!it.lastStageChangeAt) continue;
       const ts = new Date(it.lastStageChangeAt).getTime();
       if (ts < start || ts > end) continue;
-      const p = pipelinesById.get(it.pipelineId);
-      if (!p) continue;
-      const stage = p.stages.find((s) => s.key === it.stageKey);
-      if (!stage) continue;
-      const cat = stageLifecycleCategory(stage);
-      if (cat === "success") won++;
-      else if (cat === "failure") lost++;
+      const outcome = outcomeOf(idx, it);
+      if (outcome === "success") won++;
+      else if (outcome === "failure") lost++;
     }
     return { won, lost };
   };
@@ -776,12 +986,7 @@ function buildAiInsights(
   const unassignedHighValue = items.filter((it) => {
     if (it.assignee.trim()) return false;
     if ((it.valueAmount ?? 0) < 5000) return false;
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) return true;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) return true;
-    const cat = stageLifecycleCategory(stage);
-    return cat !== "success" && cat !== "failure";
+    return isOpenItem(idx, it);
   });
   if (unassignedHighValue.length > 0) {
     const total = unassignedHighValue.reduce(
@@ -797,10 +1002,10 @@ function buildAiInsights(
   }
 
   /* --- 7. Tasks completed celebrating streak (opportunity) --- */
-  const completedThisWeekCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const completedThisWeekCutoff = Date.now() - WEEK_MS;
   const completedThisWeek = tasks.filter(
     (t) =>
-      t.status === "הושלם" &&
+      t.status === TASK_DONE &&
       t.dueDate &&
       new Date(t.dueDate).getTime() >= completedThisWeekCutoff,
   );
@@ -816,11 +1021,7 @@ function buildAiInsights(
   /* --- 8. Long sales cycle (avg time from creation to close) --- */
   const closedRecently = items.filter((it) => {
     if (!it.lastStageChangeAt || !it.createdAt) return false;
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) return false;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) return false;
-    if (stageLifecycleCategory(stage) !== "success") return false;
+    if (outcomeOf(idx, it) !== "success") return false;
     const ts = new Date(it.lastStageChangeAt).getTime();
     return ts >= rangeStart && ts <= rangeEnd;
   });
@@ -829,7 +1030,7 @@ function buildAiInsights(
       closedRecently.reduce((sum, it) => {
         const created = new Date(it.createdAt!).getTime();
         const closed = new Date(it.lastStageChangeAt!).getTime();
-        return sum + Math.max(0, (closed - created) / (24 * 60 * 60 * 1000));
+        return sum + Math.max(0, (closed - created) / DAY_MS);
       }, 0) / closedRecently.length;
     if (avgDays > 60) {
       insights.push({
@@ -864,40 +1065,29 @@ function buildAiInsights(
 
 /* ===========================================================================
  * Insight metrics — compact, pre-aggregated summary for the LLM.
- * Fetches the same underlying data as the snapshot and reduces it to a
- * small set of numbers. Returned alongside the deterministic heuristic
- * insights so the caller always has a fallback if the model is
- * unavailable.
+ * Built with the snapshot (Spec 8 §21) and shipped to the client, which
+ * hands it back to the insights action instead of making the server run
+ * the same queries a second time.
  * ========================================================================= */
 
+/**
+ * Metrics + heuristic fallback for a range, computed from scratch. Only
+ * used when the client has no snapshot metrics to send (older client
+ * bundle, empty snapshot).
+ */
 export async function getDashboardInsightsData(
   range?: DashboardRange,
 ): Promise<{
   metrics: DashboardInsightMetrics;
   heuristic: DashboardAiInsight[];
 }> {
-  if (!(await crmReadAllowed())) {
-    const effectiveRange = range ?? defaultDashboardRange();
-    return {
-      metrics: buildInsightMetrics([], [], [], [], effectiveRange),
-      heuristic: [],
-    };
-  }
   const effectiveRange = range ?? defaultDashboardRange();
-  const [pipelinesRes, itemsRes, tasksRes, eventsRes] = await Promise.allSettled([
-    safelyListPipelines(),
-    safelyListPipelineItems(),
-    safelyListTasks(),
-    safelyListCalendarEvents(),
-  ]);
-  const pipelines = pipelinesRes.status === "fulfilled" ? pipelinesRes.value : [];
-  const items = itemsRes.status === "fulfilled" ? itemsRes.value : [];
-  const tasks = tasksRes.status === "fulfilled" ? tasksRes.value : [];
-  const events = eventsRes.status === "fulfilled" ? eventsRes.value : [];
-
+  const snapshot = await getDashboardSnapshot(effectiveRange);
   return {
-    metrics: buildInsightMetrics(items, tasks, pipelines, events, effectiveRange),
-    heuristic: buildAiInsights(items, tasks, pipelines, effectiveRange),
+    metrics:
+      snapshot.insightMetrics ??
+      buildInsightMetrics([], [], [], [], [], [], effectiveRange),
+    heuristic: snapshot.aiInsights,
   };
 }
 
@@ -906,9 +1096,11 @@ function buildInsightMetrics(
   tasks: Task[],
   pipelines: Pipeline[],
   events: CalendarEvent[],
+  leadSources: LeadSourceSlice[],
+  monthlyRevenue: MonthlyRevenuePoint[],
   range: DashboardRange,
 ): DashboardInsightMetrics {
-  const pipelinesById = new Map(pipelines.map((p) => [p.id, p]));
+  const idx = indexPipelines(pipelines);
   const rangeStart = isoToTimestamp(range.start, "start");
   const rangeEnd = isoToTimestamp(range.end, "end");
   const rangeMs = rangeEnd - rangeStart;
@@ -917,19 +1109,7 @@ function buildInsightMetrics(
   const todayIso = todayIsoDate();
   const now = Date.now();
 
-  const catOf = (it: PipelineItem) => {
-    const p = pipelinesById.get(it.pipelineId);
-    if (!p) return null;
-    const stage = p.stages.find((s) => s.key === it.stageKey);
-    if (!stage) return null;
-    return stageLifecycleCategory(stage);
-  };
-  const isActive = (it: PipelineItem) => {
-    const cat = catOf(it);
-    return cat !== "success" && cat !== "failure";
-  };
-
-  const activeItems = items.filter(isActive);
+  const activeItems = items.filter((it) => isOpenItem(idx, it));
   const openDeals = activeItems.length;
   const activeValue = activeItems.reduce((s, it) => s + (it.valueAmount ?? 0), 0);
 
@@ -941,11 +1121,11 @@ function buildInsightMetrics(
       if (!it.lastStageChangeAt) continue;
       const ts = new Date(it.lastStageChangeAt).getTime();
       if (ts < start || ts > end) continue;
-      const cat = catOf(it);
-      if (cat === "success") {
+      const outcome = outcomeOf(idx, it);
+      if (outcome === "success") {
         won++;
         revenue += it.valueAmount ?? 0;
-      } else if (cat === "failure") {
+      } else if (outcome === "failure") {
         lost++;
       }
     }
@@ -960,32 +1140,32 @@ function buildInsightMetrics(
 
   const overdueTasks = tasks.filter(
     (t) =>
-      t.status !== "הושלם" &&
-      t.status !== "בוטל" &&
+      t.status !== TASK_DONE &&
+      t.status !== TASK_CANCELLED &&
       t.dueDate &&
       t.dueDate.slice(0, 10) < todayIso,
   ).length;
   const dueTodayTasks = tasks.filter(
     (t) =>
-      t.status !== "הושלם" &&
-      t.status !== "בוטל" &&
+      t.status !== TASK_DONE &&
+      t.status !== TASK_CANCELLED &&
       t.dueDate &&
       t.dueDate.slice(0, 10) === todayIso,
   ).length;
-  const completedThisWeekCutoff = now - 7 * 24 * 60 * 60 * 1000;
+  const completedThisWeekCutoff = now - WEEK_MS;
   const completedThisWeek = tasks.filter(
     (t) =>
-      t.status === "הושלם" &&
+      t.status === TASK_DONE &&
       t.dueDate &&
       new Date(t.dueDate).getTime() >= completedThisWeekCutoff,
   ).length;
 
   const noFollowup = activeItems.filter(
-    (it) => catOf(it) === "in_progress" && !it.followUpAt,
+    (it) => isOpenKnownStage(idx, it) && !it.followUpAt,
   );
-  const stagnationCutoff = now - 30 * 24 * 60 * 60 * 1000;
+  const stagnationCutoff = now - 30 * DAY_MS;
   const stagnant = activeItems.filter((it) => {
-    if (catOf(it) !== "in_progress") return false;
+    if (!isOpenKnownStage(idx, it)) return false;
     const ref = it.lastStageChangeAt ?? it.createdAt;
     return ref ? new Date(ref).getTime() < stagnationCutoff : false;
   });
@@ -995,7 +1175,7 @@ function buildInsightMetrics(
 
   const closedInRange = items.filter((it) => {
     if (!it.lastStageChangeAt || !it.createdAt) return false;
-    if (catOf(it) !== "success") return false;
+    if (outcomeOf(idx, it) !== "success") return false;
     const ts = new Date(it.lastStageChangeAt).getTime();
     return ts >= rangeStart && ts <= rangeEnd;
   });
@@ -1004,7 +1184,7 @@ function buildInsightMetrics(
       ? closedInRange.reduce((sum, it) => {
           const created = new Date(it.createdAt!).getTime();
           const closed = new Date(it.lastStageChangeAt!).getTime();
-          return sum + Math.max(0, (closed - created) / (24 * 60 * 60 * 1000));
+          return sum + Math.max(0, (closed - created) / DAY_MS);
         }, 0) / closedInRange.length
       : null;
 
@@ -1019,7 +1199,7 @@ function buildInsightMetrics(
   // and still shows everything.
   const upcomingMeetings = withoutGoogleData(events).filter((e) => {
     const t = new Date(e.startsAt).getTime();
-    return t >= now && t <= now + 7 * 24 * 60 * 60 * 1000;
+    return t >= now && t <= now + WEEK_MS;
   }).length;
 
   return {
@@ -1043,11 +1223,11 @@ function buildInsightMetrics(
     unassignedHighValueCount: unassignedHighValue.length,
     unassignedHighValue: Math.round(sum(unassignedHighValue)),
     avgSalesCycleDays: avgSalesCycleDays == null ? null : Math.round(avgSalesCycleDays),
-    topLeadSources: buildLeadSources(items, range).map((s) => ({
+    topLeadSources: leadSources.map((s) => ({
       source: s.source,
       count: s.count,
     })),
-    monthlyRevenue: buildMonthlyRevenue(items, pipelines, range).map((m) => ({
+    monthlyRevenue: monthlyRevenue.map((m) => ({
       label: m.label,
       revenue: Math.round(m.revenue),
     })),

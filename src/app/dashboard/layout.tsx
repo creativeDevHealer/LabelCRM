@@ -32,24 +32,25 @@ export default async function DashboardLayout({
   // can trust that claims.sub exists here. Fall back to empty string just in
   // case — Sidebar will then skip localStorage persistence.
   const supabase = await createClient();
-  const { data } = await supabase.auth.getClaims();
-  const userId = data?.claims?.sub ?? "";
-  const email = (data?.claims?.email as string | undefined) ?? "";
-
   // Access enforcement is opt-in (BILLING_ENFORCE=true) and only meaningful
   // when Tranzila is configured — otherwise there's no way to pay, so we
   // never gate. This prevents a config-less deploy from locking everyone out.
   //
-  // Resolved before anything else so a gated team costs one subscription
-  // query instead of the profile / team / permissions / announcement fan-out
-  // below, none of which the paywall renders.
-  const {
-    enforced: enforceBilling,
-    hasAccess,
-    subscription,
-    canStartTrial,
-    grace,
-  } = await resolveBillingGate();
+  // Resolved before the profile / team / permissions / announcement fan-out
+  // below, none of which the paywall renders, so a gated team skips it. It
+  // does run alongside the claims read (Spec 8 §21) — neither needs the other.
+  const [
+    { data },
+    {
+      enforced: enforceBilling,
+      hasAccess,
+      subscription,
+      canStartTrial,
+      grace,
+    },
+  ] = await Promise.all([supabase.auth.getClaims(), resolveBillingGate()]);
+  const userId = data?.claims?.sub ?? "";
+  const email = (data?.claims?.email as string | undefined) ?? "";
 
   // No access → the paywall REPLACES the shell rather than overlaying it.
   // Returning early is what makes that true: no sidebar, no header, no
@@ -72,15 +73,27 @@ export default async function DashboardLayout({
     );
   }
 
-  const profile = await getCurrentProfile();
-  const currentTeam = await getCurrentTeam();
-  // §23/§24 — is this user a Super Admin currently inside a customer
-  // workspace? Returns null immediately for everyone else, which is every
-  // request except a handful.
-  const impersonation = await getActiveImpersonation(userId);
-  // §3 — whether the sidebar offers a way back into the console. Whitelist
-  // check only; /admin still runs the full guard, so this is presentation.
-  const isSuperAdmin = await canSeeSuperAdminLink();
+  // Spec 8 §21 — these used to run one after another; none needs another's
+  // result. getCurrentSubscription is memoized, so when enforcement is on it
+  // reuses the gate's read instead of repeating it.
+  const [
+    profile,
+    currentTeam,
+    // §23/§24 — is this user a Super Admin currently inside a customer
+    // workspace? Returns null immediately for everyone else, which is every
+    // request except a handful.
+    impersonation,
+    // §3 — whether the sidebar offers a way back into the console. Whitelist
+    // check only; /admin still runs the full guard, so this is presentation.
+    isSuperAdmin,
+    currentSubscription,
+  ] = await Promise.all([
+    getCurrentProfile(),
+    getCurrentTeam(),
+    getActiveImpersonation(userId),
+    canSeeSuperAdminLink(),
+    getCurrentSubscription(),
+  ]);
 
   // Role-based UI gating (Phase 2). RLS is the enforcement boundary; this
   // just tells client components which controls to render.
@@ -91,16 +104,23 @@ export default async function DashboardLayout({
   // "Login as Admin", where the point is to be able to fix something. The
   // override matches the UI to what `writable_team_ids` already permits, so
   // the buttons that render are the buttons that work.
-  const permissions =
+  //
+  // §30 — the system announcement banner, if one targets this user right
+  // now. Needs the team, so it pairs with the permissions lookup.
+  const [permissions, announcement] = await Promise.all([
     impersonation?.mode === "admin" && currentTeam
       ? fullPermissions(currentTeam.id)
-      : await getMyTeamPermissions();
+      : getMyTeamPermissions(),
+    activeAnnouncementFor({
+      userId,
+      teamId: currentTeam?.id ?? null,
+    }),
+  ]);
 
   // Dev Corrections §16 + client request (2026-07-17): the sidebar upgrade
   // upsell is fully hidden for now. The card/pill components and the
   // trial/subscription logic below are kept so re-enabling is a one-line
   // change (drop the `&& false`).
-  const currentSubscription = await getCurrentSubscription();
   const showUpgrade =
     !(
       currentSubscription?.trialActive ||
@@ -118,12 +138,6 @@ export default async function DashboardLayout({
     userMeta.full_name?.trim() ||
     userMeta.name?.trim() ||
     email;
-
-  // §30 — the system announcement banner, if one targets this user right now.
-  const announcement = await activeAnnouncementFor({
-    userId,
-    teamId: currentTeam?.id ?? null,
-  });
 
   return (
     // Browser auto-translate is allowed on the dashboard tree (Chrome's

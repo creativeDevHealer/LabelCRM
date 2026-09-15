@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeam } from "@/lib/db/teams";
+import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import {
   DEFAULT_SYSTEM_PERMISSIONS,
   emptyModulePermissions,
@@ -322,25 +323,31 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
   // cached for the rest of the process lifetime.
   // The `as unknown as` cast widens past Supabase's literal-string
   // SELECT type-checker so the runtime fallback compiles.
-  let res = await supabase
-    .from("team_members")
-    .select(MEMBER_SELECT())
-    .eq("workspace_user_id", team.ownerUserId)
-    .order("created_at", { ascending: false });
+  //
+  // Spec 8 §21 — range-paged past PostgREST's max_rows (1,000 on hosted
+  // Supabase) like every other team-wide list; `id` breaks created_at ties.
+  const run = (select: string) =>
+    fetchAllRows<MemberRow>(
+      (from, to, withCount) =>
+        supabase
+          .from("team_members")
+          .select(select, withCount ? { count: "exact" } : undefined)
+          .eq("workspace_user_id", team.ownerUserId)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, to) as unknown as PromiseLike<CountedPage<MemberRow>>,
+    );
+  let res = await run(MEMBER_SELECT());
   if (
     res.error &&
     memberSelectHasSpec11 &&
-    isMissingSpec11ColumnError(res.error)
+    isMissingSpec11ColumnError({ message: res.error })
   ) {
     memberSelectHasSpec11 = false;
-    res = (await supabase
-      .from("team_members")
-      .select(MEMBER_SELECT_BASE)
-      .eq("workspace_user_id", team.ownerUserId)
-      .order("created_at", { ascending: false })) as unknown as typeof res;
+    res = await run(MEMBER_SELECT_BASE);
   }
-  if (res.error || !res.data) return [];
-  const members = (res.data as unknown as MemberRow[]).map(rowToMember);
+  if (res.error) return [];
+  const members = res.rows.map(rowToMember);
   await applyInvitationStatuses(members);
 
   return members;

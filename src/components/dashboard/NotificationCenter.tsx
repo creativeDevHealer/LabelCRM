@@ -185,7 +185,7 @@ export function NotificationCenter({
       // On phones the 380px panel can't anchor to the bell without spilling
       // off-screen — pin it across the viewport just under the 80px header;
       // ≥sm restores the anchored dropdown.
-      className="dialog-anim-card fixed inset-x-3 top-[88px] z-[60] flex max-h-[70dvh] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)] sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-3 sm:max-h-[640px] sm:w-[380px]"
+      className="dialog-anim-card fixed left-[max(0.75rem,env(safe-area-inset-left))] right-[max(0.75rem,env(safe-area-inset-right))] top-[calc(88px+env(safe-area-inset-top))] z-[60] flex max-h-[70dvh] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.12)] ring-1 ring-[var(--color-border-soft)] sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-3 sm:max-h-[640px] sm:w-[380px]"
     >
       {settingsOpen ? (
         <PreferencesView

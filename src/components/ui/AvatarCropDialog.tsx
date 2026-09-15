@@ -189,7 +189,8 @@ export function AvatarCropDialog({
 
   return (
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      // Spec 8 §22 — safe-area floors (home indicator / status bar).
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]"
       dir="rtl"
       onClick={(e) => {
         // Backdrop click cancels — but only if the user hits the

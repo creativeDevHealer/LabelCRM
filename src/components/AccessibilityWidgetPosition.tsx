@@ -24,20 +24,26 @@ import { useEffect } from "react";
  * hard-coded 92px (see AssistantWidget), and that clearance is only correct
  * while the toolbar stays in the corner. Pinning it means a vendor-side config
  * change cannot silently slide the two back on top of each other.
+ *
+ * Spec 8 §22 — both offsets are measured from the safe-area edge, so on an
+ * iPhone the toolbar clears the home indicator and the landscape notch. The
+ * assistant button adds the SAME insets to its own offsets, which keeps the
+ * two stacked exactly as above; env() is 0 everywhere else. (env() resolves
+ * inside a shadow root like anywhere else — it is not an inherited property.)
  */
 const OVERRIDE_ID = "negishot-position-override";
 
 const OVERRIDE_CSS = `
   #negishot-widget {
     right: auto !important;
-    left: 20px !important;
-    bottom: 20px !important;
+    left: calc(20px + env(safe-area-inset-left)) !important;
+    bottom: calc(20px + env(safe-area-inset-bottom)) !important;
   }
 
   @media (min-width: 769px) {
     #negishot-panel {
       right: auto !important;
-      left: 20px !important;
+      left: calc(20px + env(safe-area-inset-left)) !important;
     }
   }
 `;

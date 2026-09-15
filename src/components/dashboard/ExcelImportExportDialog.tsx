@@ -40,6 +40,9 @@ export type ExcelDialogColumn = { key: string; label: string };
 export type ExcelImportResult = {
   created: number;
   skipped?: number;
+  /** Something the user should know about rows that WERE imported — e.g.
+   *  an unknown status replaced by the default (Spec 8 §10). */
+  notice?: string;
   error?: string;
 };
 
@@ -540,6 +543,14 @@ export function ExcelImportExportDialog<T>({
                           ? ` · דולגו ${result.skipped} שורות ריקות`
                           : ""}
                       </p>
+                      {result.notice && (
+                        <p
+                          role="status"
+                          className="max-w-[360px] rounded-xl bg-[#FFF7E6] px-4 py-2.5 text-center text-[13px] font-medium text-[#92400E]"
+                        >
+                          {result.notice}
+                        </p>
+                      )}
                     </>
                   )}
                   <div className="mt-2 flex gap-3">

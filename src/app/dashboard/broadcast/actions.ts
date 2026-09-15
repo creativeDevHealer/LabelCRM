@@ -8,7 +8,7 @@
 
 import { revalidatePath } from "next/cache";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
-import { listContacts } from "@/lib/db/contacts";
+import { listPickerContacts } from "@/lib/db/contact-groups";
 import {
   createBroadcast,
   getBroadcast,
@@ -59,15 +59,10 @@ export type BroadcastContact = {
 export async function listBroadcastContactsAction(): Promise<BroadcastContact[]> {
   const gate = await billingReadGateError();
   if (gate) return [];
-  const contacts = await listContacts();
-  return contacts.map((c) => ({
-    id: c.id,
-    name: c.fullName,
-    phone: c.phone ?? "",
-    email: c.email ?? "",
-    type: c.type,
-    status: c.status,
-  }));
+  // Spec 8 §18 — the light, range-paged list: the full `listContacts()` row
+  // (custom fields, UTM, extended info) was shipped only to be thrown away,
+  // and a single unpaged select is capped by PostgREST's max_rows.
+  return listPickerContacts();
 }
 
 /* ---------------------------------------------------------------------------
@@ -90,9 +85,9 @@ export async function createBroadcastAction(input: {
   // the failure happens at click time, not silently inside the worker.
   if (input.channel === "whatsapp") {
     const wa = await wahaStatusAction();
-    if (!wa.configured) return { error: "יש לחבר WhatsApp לפני שליחת תפוצה" };
+    if (!wa.configured) return { error: "יש לחבר וואטסאפ לפני שליחת תפוצה" };
     if (wa.status !== "WORKING") {
-      return { error: "חיבור ה-WhatsApp אינו פעיל — סרוק את קוד ה-QR" };
+      return { error: "חיבור הוואטסאפ אינו פעיל — סרוק את קוד ה-QR" };
     }
   } else {
     const integrations = await listUserIntegrations();

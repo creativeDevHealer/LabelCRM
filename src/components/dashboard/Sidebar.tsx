@@ -56,9 +56,10 @@ const PRIMARY_GROUP: NavItem[] = [
 const SECONDARY_GROUP: NavItem[] = [
   { label: "פרויקטים", href: "/dashboard/pipeline", icon: `${ICON_BASE}/chart.svg` },
   { label: "יומן פגישות", href: "/dashboard/calendar", icon: `${ICON_BASE}/calendar.svg` },
-  // Dev Corrections §8/§9 — WhatsApp/Email broadcasts. Rendered via
-  // MaskedIcon, so the paper-plane "send" asset recolors like the rest.
-  { label: "תפוצות", href: "/dashboard/broadcast", icon: "/assets/send.svg" },
+  // Dev Corrections §8/§9 — WhatsApp/Email broadcasts. Spec 8 §20: its own
+  // paper plane drawn in the sidebar set's terms (20px grid, 1.25 stroke, 15%
+  // fill) — the 16px button glyph it used masked visibly heavier than the rest.
+  { label: "תפוצות", href: "/dashboard/broadcast", icon: `${ICON_BASE}/broadcast.svg` },
   // Spec 8 / 10.1 — WhatsApp inbox. Live now that WAHA is the backend; the
   // view self-gates to a QR connect panel when no session is linked.
   { label: "וואטסאפ", href: "/dashboard/whatsapp", icon: `${ICON_BASE}/whatsapp.svg` },

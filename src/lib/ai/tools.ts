@@ -42,6 +42,13 @@ import {
   updateContact,
 } from "@/lib/db/contacts";
 import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
+import {
+  createdWindowBounds,
+  isDueWithinWeek,
+  meetingRangeBounds,
+  toZonedInstantIso,
+  zonedDateIso,
+} from "@/lib/ai/time-window";
 import { createContactActivity } from "@/lib/db/contact-children";
 import {
   listDocuments,
@@ -52,9 +59,11 @@ import { createNotification } from "@/lib/db/notifications";
 import { createClient } from "@/lib/supabase/server";
 import { buildMailtoUrl, sendEmail } from "@/lib/email/send";
 import {
-  stageLifecycleCategory,
+  stageOutcome,
   type Pipeline,
 } from "@/lib/db/pipeline-types";
+import { listContactStatuses } from "@/lib/db/contact-statuses";
+import { matchConfiguredStatus } from "@/lib/contact-status-resolve";
 
 const USER_CONFIRMED_PROP = {
   userConfirmed: {
@@ -106,7 +115,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
           due: {
             type: "string",
             description:
-              "Filter by due date: 'overdue' (past due), 'today', 'this_week', or 'all'. Default 'all'.",
+              "Filter by due date: 'overdue' (past due), 'today', 'this_week' (today through the next 7 days — use for 'my upcoming tasks'), or 'all'. Default 'all'. Filtered results are sorted by due date.",
             enum: ["overdue", "today", "this_week", "all"],
           },
           limit: { type: "number", description: "Max results. Default 20." },
@@ -209,7 +218,7 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
           state: {
             type: "string",
             description:
-              "'active' (in_progress/start/on_hold), 'won' (success), 'lost' (failure), or 'all'.",
+              "'active' (status not marked as an outcome), 'won' (status marked הצלחה), 'lost' (marked ללא הצלחה or לא רלוונטי), or 'all'.",
             enum: ["active", "won", "lost", "all"],
           },
           assignee: {
@@ -344,12 +353,13 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
           title: { type: "string" },
           startsAt: {
             type: "string",
-            description: "ISO datetime, e.g. 2026-06-15T14:00:00.",
+            description:
+              "Israel local wall-clock time, ISO without offset, e.g. 2026-06-15T14:00:00.",
           },
           endsAt: {
             type: "string",
             description:
-              "ISO datetime. If omitted, defaults to startsAt + 1 hour.",
+              "Israel local wall-clock time, ISO without offset. If omitted, defaults to startsAt + 1 hour.",
           },
           description: { type: "string" },
           location: { type: "string" },
@@ -488,15 +498,11 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
           },
           status: {
             type: "string",
-            enum: [
-              "חדש",
-              "בטיפול",
-              "אבוד",
-              "פעיל",
-              "ללא הצלחה",
-              "חוסר רלוונטיות",
-            ],
-            description: "Contact status.",
+            // Spec 8 §10 — statuses are per-team, so no fixed enum: the
+            // executor validates against the team's list and replies with
+            // the valid names when it doesn't match.
+            description:
+              "Contact status — must be one of the team's configured statuses (see the `status` values contacts_list returns).",
           },
           ...USER_CONFIRMED_PROP,
         },
@@ -746,7 +752,8 @@ async function exec_tasks_list(args: Record<string, unknown>): Promise<ToolCallR
   const due = (args.due as string) ?? "all";
   const limit = Number(args.limit ?? 20);
   const all = await listTasks();
-  const todayIso = isoDate(new Date());
+  // Spec 8 §4.3 — the Israel date, not the server's (UTC on Vercel).
+  const todayIso = zonedDateIso();
   const filtered = all.filter((t) => {
     if (status === "open" && (t.status === "הושלם" || t.status === "בוטל"))
       return false;
@@ -755,14 +762,18 @@ async function exec_tasks_list(args: Record<string, unknown>): Promise<ToolCallR
       return false;
     if (due === "today" && (!t.dueDate || t.dueDate.slice(0, 10) !== todayIso))
       return false;
-    if (due === "this_week") {
-      if (!t.dueDate) return false;
-      const dateMs = new Date(t.dueDate).getTime();
-      const weekFromNow = Date.now() + 7 * 24 * 60 * 60 * 1000;
-      if (dateMs < Date.now() || dateMs > weekFromNow) return false;
-    }
+    if (due === "this_week" && !isDueWithinWeek(t.dueDate, todayIso))
+      return false;
     return true;
   });
+  // listTasks is newest-created first; for a date-filtered question
+  // ("my upcoming tasks") the useful order — and the one `limit` should cut
+  // by — is soonest due first.
+  if (due !== "all") {
+    filtered.sort((a, b) =>
+      (a.dueDate ?? "").localeCompare(b.dueDate ?? ""),
+    );
+  }
   const trimmed = filtered.slice(0, limit).map((t) => ({
     id: t.id,
     title: t.title,
@@ -932,10 +943,12 @@ async function exec_pipeline_list(args: Record<string, unknown>): Promise<ToolCa
     if (!p) return state === "all";
     const stage = p.stages.find((s) => s.key === it.stageKey);
     if (!stage) return state === "all";
-    const cat = stageLifecycleCategory(stage);
-    if (state === "active" && (cat === "success" || cat === "failure")) return false;
-    if (state === "won" && cat !== "success") return false;
-    if (state === "lost" && cat !== "failure") return false;
+    // Spec 8 §10 — by the status's outcome mark. "lost" keeps covering
+    // לא רלוונטי too, as it did when that folded into the failure category.
+    const outcome = stageOutcome(stage);
+    if (state === "active" && outcome !== null) return false;
+    if (state === "won" && outcome !== "success") return false;
+    if (state === "lost" && outcome !== "failure" && outcome !== "irrelevant") return false;
     if (assignee && !it.assignee.toLowerCase().includes(assignee)) return false;
     if (contact && !it.contactName.toLowerCase().includes(contact)) return false;
     return true;
@@ -949,7 +962,7 @@ async function exec_pipeline_list(args: Record<string, unknown>): Promise<ToolCa
       pipelineName: p?.name ?? "",
       stageLabel: stage?.label ?? it.stageKey,
       stageKey: it.stageKey,
-      lifecycle: stage ? stageLifecycleCategory(stage) : "in_progress",
+      outcome: (stage && stageOutcome(stage)) ?? "open",
       valueAmount: it.valueAmount,
       assignee: it.assignee,
       contactName: it.contactName,
@@ -971,7 +984,7 @@ async function exec_pipeline_list_pipelines(): Promise<ToolCallResult> {
     stages: p.stages.map((s) => ({
       key: s.key,
       label: s.label,
-      lifecycle: stageLifecycleCategory(s),
+      outcome: stageOutcome(s) ?? "open",
     })),
   }));
   return {
@@ -1075,25 +1088,12 @@ async function exec_meetings_list(args: Record<string, unknown>): Promise<ToolCa
   // Limited Use / privacy policy: Google-synced events must never reach a
   // model provider. Filtered at the boundary — see workspace-isolation.
   const events = withoutGoogleData(await listCalendarEvents());
-  const now = new Date();
-  const start = new Date(now);
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start);
-  if (range === "today") end.setDate(end.getDate() + 1);
-  else if (range === "tomorrow") {
-    start.setDate(start.getDate() + 1);
-    end.setDate(end.getDate() + 2);
-  } else if (range === "this_week") end.setDate(end.getDate() + 7);
-  else if (range === "upcoming") {
-    start.setTime(now.getTime());
-    end.setDate(now.getDate() + 7);
-  } else {
-    start.setTime(0);
-    end.setFullYear(end.getFullYear() + 10);
-  }
+  // Spec 8 §4.3 — Israel days. `setHours(0)` on a UTC server started "today"
+  // at 02:00/03:00 local and filed early-morning meetings under yesterday.
+  const { start, end } = meetingRangeBounds(range);
   const filtered = events.filter((e) => {
     const t = new Date(e.startsAt).getTime();
-    return t >= start.getTime() && t < end.getTime();
+    return t >= start && t < end;
   });
   filtered.sort(
     (a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime(),
@@ -1138,15 +1138,19 @@ async function exec_meetings_create(args: Record<string, unknown>): Promise<Tool
     };
   }
   const calendarId = (args.calendarId as string) ?? defaultCalendar.id;
+  // Spec 8 §4.3 — the model speaks Israel wall-clock time. Pin it before it
+  // reaches `timestamptz`, which would otherwise read it as UTC and move a
+  // 14:00 meeting to 17:00.
+  const startsAtIso = toZonedInstantIso(startsAt);
   // Default endsAt = startsAt + 1h if not supplied.
-  const endsAt =
-    (args.endsAt as string) ??
-    new Date(new Date(startsAt).getTime() + 60 * 60 * 1000).toISOString();
+  const endsAt = args.endsAt
+    ? toZonedInstantIso(String(args.endsAt))
+    : new Date(new Date(startsAtIso).getTime() + 60 * 60 * 1000).toISOString();
   const res = await createCalendarEvent({
     calendarId,
     title,
     description: (args.description as string) ?? "",
-    startsAt,
+    startsAt: startsAtIso,
     endsAt,
     allDay: false,
     location: (args.location as string) ?? "",
@@ -1169,38 +1173,6 @@ async function exec_meetings_create(args: Record<string, unknown>): Promise<Tool
   };
 }
 
-/**
- * Start of the local day `offsetDays` back from now.
- *
- * Local, not UTC: "today" has to mean the user's today. Israel is UTC+2/+3, so
- * a UTC-based boundary would drop every contact created between midnight and
- * 02:00 local out of "today" — precisely the overnight Facebook lead imports.
- */
-function startOfLocalDay(offsetDays = 0): Date {
-  const d = new Date();
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - offsetDays);
-  return d;
-}
-
-function createdSince(window: string): Date | null {
-  switch (window) {
-    case "today":
-      return startOfLocalDay(0);
-    case "yesterday":
-      return startOfLocalDay(1);
-    case "this_week":
-      return startOfLocalDay(startOfLocalDay(0).getDay());
-    case "this_month": {
-      const d = startOfLocalDay(0);
-      d.setDate(1);
-      return d;
-    }
-    default:
-      return null;
-  }
-}
-
 async function exec_contacts_list(args: Record<string, unknown>): Promise<ToolCallResult> {
   const type = String(args.type ?? "all");
   const status = String(args.status ?? "").trim();
@@ -1208,17 +1180,18 @@ async function exec_contacts_list(args: Record<string, unknown>): Promise<ToolCa
   const limit = Math.max(1, Math.min(100, Number(args.limit ?? 20)));
 
   const all = await listContacts();
-  const since = createdSince(created);
-  // `yesterday` is the only bounded window — the rest run up to now.
-  const until =
-    created === "yesterday" ? startOfLocalDay(0).getTime() : Infinity;
+  // Israel days, not the server's: a UTC boundary drops every contact created
+  // between midnight and 02:00/03:00 local — precisely the overnight Facebook
+  // lead imports. See lib/ai/time-window (Spec 8 §4.3).
+  const window = createdWindowBounds(created);
 
   const matches = all.filter((c) => {
     if (type !== "all" && c.type !== type) return false;
     if (status && c.status !== status) return false;
-    if (since) {
+    if (window) {
       const at = Date.parse(c.createdAt);
-      if (Number.isNaN(at) || at < since.getTime() || at >= until) return false;
+      if (Number.isNaN(at) || at < window.since || at >= window.until)
+        return false;
     }
     return true;
   });
@@ -1549,6 +1522,26 @@ async function exec_contacts_update(
     };
   }
 
+  // Spec 8 §10 — validate the status against the team's own list (it used
+  // to be a fixed enum of the six original names). Stored in the team's
+  // spelling; an unknown name is refused with the valid ones, so the model
+  // can pick a real status instead of inventing a kanban column.
+  if (typeof patch.status === "string") {
+    const statuses = await listContactStatuses();
+    if (statuses.length > 0) {
+      const match = matchConfiguredStatus(patch.status, statuses);
+      if (!match) {
+        const valid = statuses.map((s) => s.name);
+        return {
+          result: { error: "unknown status", validStatuses: valid },
+          summary: `הסטטוס "${patch.status}" לא קיים. סטטוסים זמינים: ${valid.join(", ")}`,
+          mutated: false,
+        };
+      }
+      patch.status = match;
+    }
+  }
+
   const res = await updateContact(contactId, patch as never);
   if (res.error || !res.data) {
     return {
@@ -1785,7 +1778,7 @@ async function exec_revenue_summary(
     const pipeline = byId.get(item.pipelineId);
     if (!pipeline) continue;
     const stage = pipeline.stages.find((s) => s.key === item.stageKey);
-    if (!stage || stageLifecycleCategory(stage) !== "success") continue;
+    if (!stage || stageOutcome(stage) !== "success") continue;
     if (item.valueAmount == null || item.valueAmount <= 0) continue;
     const when = item.lastStageChangeAt || item.createdAt;
     const monthKey = when.slice(0, 7);

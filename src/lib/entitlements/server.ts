@@ -28,6 +28,7 @@
 
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
+import { stageTypeOutcome } from "@/lib/db/pipeline-types";
 import { getCurrentSubscription } from "@/lib/db/billing";
 import { subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import { billingEnforced } from "@/lib/billing/access";
@@ -231,7 +232,7 @@ export async function absoluteUsage(metric: AbsoluteMetric): Promise<number> {
  * "פרויקטים פעילים" — pipeline items whose stage is not an outcome stage.
  *
  * The active/closed distinction lives in each pipeline's `stages` jsonb
- * (`stage.type ∉ {success, failure, irrelevant}`, per pipeline-types.ts), so
+ * (the status's outcome mark — `stageTypeOutcome` in pipeline-types.ts), so
  * it cannot be expressed as a column filter. Rather than a jsonb join, this
  * pulls the two small columns it needs and counts in memory.
  *
@@ -254,7 +255,8 @@ async function activeProjectCount(
   for (const p of (pipelines ?? []) as { id: string; stages: StageRow[] | null }[]) {
     const closed = new Set<string>();
     for (const s of p.stages ?? []) {
-      if (s?.key && (s.type === "success" || s.type === "failure" || s.type === "irrelevant")) {
+      // Spec 8 §10 — closed = marked with an outcome; every other status is open.
+      if (s?.key && stageTypeOutcome(s.type) !== null) {
         closed.add(s.key);
       }
     }

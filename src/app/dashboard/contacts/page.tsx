@@ -1,42 +1,60 @@
 import { ContactsView } from "@/components/dashboard/ContactsView";
-import { billingReadAllowed } from "@/lib/billing/access";
 import { listContactStatuses } from "@/lib/db/contact-statuses";
-import { getContactMeetingCounts, listContacts } from "@/lib/db/contacts";
-import { listPipelineItems, listPipelines } from "@/lib/db/pipelines";
-import { listTasks } from "@/lib/db/tasks";
+import {
+  getContactMeetingCounts,
+  getContactOpenTaskCounts,
+  listContacts,
+} from "@/lib/db/contacts";
+import { listPipelines, listProjectLinks } from "@/lib/db/pipelines";
 import { createClient } from "@/lib/supabase/server";
 
 export default async function ContactsPage() {
   const supabase = await createClient();
-  const { data } = await supabase.auth.getClaims();
-  const userId = data?.claims?.sub ?? "";
 
-  // Pull opportunities and tasks so the activity composer in the contact
-  // drawer can offer @-mentions for them (in addition to contacts and team
-  // members). Pipelines themselves are still loaded for filter dropdowns
-  // and entity link fields elsewhere in the view.
-  const canRead = await billingReadAllowed();
-  const [contacts, pipelines, opportunities, tasks, contactStatuses, meetingCounts] =
-    canRead
-      ? await Promise.all([
-          listContacts(),
-          listPipelines(),
-          listPipelineItems(),
-          listTasks(),
-          // Dev Corrections §6 — configured statuses drive the table's status
-          // dropdown + the kanban columns in ContactsView.
-          listContactStatuses(),
-          // Lee §6 — meeting counts feed the kanban card relation chips.
-          getContactMeetingCounts(),
-        ])
-      : [[], [], [], [], [], {}];
+  // Spec 8 §21 — one parallel round, and only what the first paint shows.
+  //
+  // This used to load every project and every task in the team (full rows)
+  // so the contact drawer's @-mention picker could offer them and the kanban
+  // cards could count them. Now:
+  //   - projects: the light link rows (id, board, title, contact) behind the
+  //     "פרויקטים מקושרים" column, its picker and the cards' project count;
+  //   - tasks: counted per contact on the server, for the cards' task chip;
+  //   - the full task and project lists load in the browser the first time a
+  //     drawer needs them (lib/crm-lazy-lists), shared between drawers.
+  //
+  // No page-level billing await: every read gates itself (crmReadAllowed →
+  // empty for a team without read access) through the same per-request
+  // memoized check.
+  const [
+    claims,
+    contacts,
+    pipelines,
+    projectLinks,
+    contactStatuses,
+    meetingCounts,
+    openTaskCounts,
+  ] = await Promise.all([
+    supabase.auth.getClaims(),
+    listContacts(),
+    // Board names for the project picker + the drawer's "new project" dialog.
+    listPipelines(),
+    listProjectLinks(),
+    // Dev Corrections §6 — configured statuses drive the table's status
+    // dropdown + the kanban columns in ContactsView.
+    listContactStatuses(),
+    // Lee §6 — the kanban card relation chips.
+    getContactMeetingCounts(),
+    getContactOpenTaskCounts(),
+  ]);
+  const userId = claims.data?.claims?.sub ?? "";
+
   return (
     <ContactsView
       initialContacts={contacts}
       initialStatuses={contactStatuses}
       pipelines={pipelines}
-      opportunities={opportunities}
-      tasks={tasks}
+      projectLinks={projectLinks}
+      openTaskCounts={openTaskCounts}
       meetingCounts={meetingCounts}
       userId={userId}
     />

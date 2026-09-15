@@ -6,6 +6,8 @@ import {
   type Stripe,
   type StripeCheckoutSession,
   type StripeCheckoutLoadActionsSuccess,
+  type StripeCheckoutExpressCheckoutElementOptions,
+  type StripeCheckoutPaymentElementOptions,
   type StripeExpressCheckoutElementConfirmEvent,
 } from "@stripe/stripe-js";
 import { ButtonSpinner } from "@/components/ui/Spinner";
@@ -27,6 +29,13 @@ import { stripePublishableKey } from "@/lib/stripe/config";
  *
  * So this file is layout and nothing more: the card fields, the wallet
  * buttons, 3-D Secure and SCA all remain Stripe's, mounted into our divs.
+ *
+ * Spec 8 §3.1 — compact first, card form on request. The dialog opens on the
+ * quick options only: Apple Pay / Google Pay where the device really offers
+ * them, plus our own "תשלום בכרטיס אשראי" button. The full card form is
+ * created only when that button is pressed. A device with no wallet skips the
+ * choice and opens straight onto the card form, so nobody is shown a lone
+ * button that merely reveals the only option there is.
  */
 
 /**
@@ -46,6 +55,8 @@ function getStripeJs(): Promise<Stripe | null> | null {
   return stripePromise;
 }
 
+type CheckoutSdk = ReturnType<Stripe["initCheckoutElementsSdk"]>;
+
 /** Close enough to the app's own inputs that Stripe's fields do not read as a
  *  foreign widget dropped into the dialog. */
 const APPEARANCE = {
@@ -57,6 +68,49 @@ const APPEARANCE = {
     spacingUnit: "4px",
   },
 } as const;
+
+/**
+ * §3.1 — the quick row is Apple Pay and Google Pay, nothing else. Left at its
+ * defaults the Express element may also offer Link, PayPal, Amazon Pay and
+ * Klarna, which is exactly the clutter the spec asks to remove. `auto` (not
+ * `always`) keeps each wallet to devices that can actually pay with it.
+ *
+ * `plain` buttons carry only the logo: the typed variants ("Subscribe with…")
+ * are worded by Apple/Google in the browser's language, not ours.
+ *
+ * The SDK types every option as required even though Stripe treats them all
+ * as optional, hence `Partial` plus the cast at the call site.
+ */
+const EXPRESS_OPTIONS = {
+  paymentMethods: {
+    applePay: "auto",
+    googlePay: "auto",
+    link: "never",
+    paypal: "never",
+    amazonPay: "never",
+    klarna: "never",
+  },
+  buttonType: { applePay: "plain", googlePay: "plain" },
+  buttonHeight: 48,
+  layout: { maxColumns: 2, maxRows: 1, overflow: "never" },
+} satisfies Partial<StripeCheckoutExpressCheckoutElementOptions>;
+
+/**
+ * The card path is the card form only. The wallets already have their own
+ * buttons above it; the Payment Element's default `wallets: auto` would draw
+ * Apple Pay / Google Pay a second time inside the form.
+ */
+const CARD_OPTIONS: StripeCheckoutPaymentElementOptions = {
+  wallets: { applePay: "never", googlePay: "never", link: "never" },
+  paymentMethodOrder: ["card"],
+};
+
+/** How long to wait for the Express element's `ready` before assuming no
+ *  wallet is coming and opening the card form — a blocked Stripe frame never
+ *  fires it, and the customer must not be left looking at a spinner. */
+const WALLET_READY_TIMEOUT_MS = 6000;
+
+type WalletState = "pending" | "available" | "none";
 
 export function StripeCheckoutDialog({
   clientSecret,
@@ -70,16 +124,30 @@ export function StripeCheckoutDialog({
     null,
   );
   const [ready, setReady] = React.useState(false);
-  const [hasWallets, setHasWallets] = React.useState(false);
+  const [wallets, setWallets] = React.useState<WalletState>("pending");
+  const [cardRequested, setCardRequested] = React.useState(false);
+  const [cardReady, setCardReady] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   const actionsRef = React.useRef<StripeCheckoutLoadActionsSuccess | null>(
     null,
   );
+  /** Kept so the card element can be created lazily, long after load. */
+  const sdkRef = React.useRef<CheckoutSdk | null>(null);
   const submittingRef = React.useRef(false);
+  /** Set when the customer pressed the card button (not when the form opened
+   *  by itself), so focus follows their choice into the card number field. */
+  const focusCardRef = React.useRef(false);
   const paymentSlot = React.useRef<HTMLDivElement>(null);
   const walletSlot = React.useRef<HTMLDivElement>(null);
+
+  // No wallet on this device → the card form IS the checkout; open it rather
+  // than asking the customer to press a button to reveal the only option.
+  const cardOpen = cardRequested || wallets === "none";
+  // The body stays on the spinner until the wallet row has decided, so the
+  // Apple Pay button never pops in above a card button already on screen.
+  const settled = ready && wallets !== "pending";
 
   /**
    * Confirm the session.
@@ -142,6 +210,7 @@ export function StripeCheckoutDialog({
     if (!stripeJs) return;
 
     let disposed = false;
+    let walletTimer: number | undefined;
     const mounted: Array<{ destroy: () => void }> = [];
 
     void (async () => {
@@ -161,29 +230,34 @@ export function StripeCheckoutDialog({
       }
 
       actionsRef.current = loaded.actions;
+      sdkRef.current = sdk;
       setSession(loaded.actions.getSession());
       sdk.on("change", (updated) => setSession(updated));
 
       // Wallets first, matching every other checkout the customer has used.
-      // `availablePaymentMethods` is undefined when the device offers none,
-      // which is how the whole row — and its "or" divider — stays hidden
-      // rather than leaving an empty gap above the card fields.
+      // `availablePaymentMethods` is undefined when the device offers none;
+      // that sends the dialog straight to the card form instead of leaving
+      // an empty row above it.
       if (walletSlot.current) {
-        const wallets = sdk.createExpressCheckoutElement();
-        wallets.on("ready", (event) => {
-          setHasWallets(Boolean(event.availablePaymentMethods));
+        const row = sdk.createExpressCheckoutElement(
+          EXPRESS_OPTIONS as StripeCheckoutExpressCheckoutElementOptions,
+        );
+        row.on("ready", (event) => {
+          const m = event.availablePaymentMethods;
+          setWallets(m?.applePay || m?.googlePay ? "available" : "none");
         });
-        wallets.on("confirm", (event) => {
+        row.on("loaderror", () => setWallets("none"));
+        row.on("confirm", (event) => {
           void confirm({ expressCheckoutConfirmEvent: event });
         });
-        wallets.mount(walletSlot.current);
-        mounted.push(wallets);
-      }
-
-      if (paymentSlot.current) {
-        const payment = sdk.createPaymentElement();
-        payment.mount(paymentSlot.current);
-        mounted.push(payment);
+        row.mount(walletSlot.current);
+        mounted.push(row);
+        walletTimer = window.setTimeout(
+          () => setWallets((w) => (w === "pending" ? "none" : w)),
+          WALLET_READY_TIMEOUT_MS,
+        );
+      } else {
+        setWallets("none");
       }
 
       setReady(true);
@@ -191,16 +265,41 @@ export function StripeCheckoutDialog({
 
     return () => {
       disposed = true;
+      window.clearTimeout(walletTimer);
       mounted.forEach((el) => el.destroy());
       actionsRef.current = null;
+      sdkRef.current = null;
       submittingRef.current = false;
+      focusCardRef.current = false;
       setReady(false);
-      setHasWallets(false);
+      setWallets("pending");
+      setCardRequested(false);
       setSession(null);
       setError(null);
       setSubmitting(false);
     };
   }, [clientSecret, confirm]);
+
+  // §3.1 — the card form is created only once the card path opens. Most
+  // wallet payers never need it, and not mounting it keeps the first view
+  // small and skips loading a second Stripe frame up front.
+  React.useEffect(() => {
+    const sdk = sdkRef.current;
+    const slot = paymentSlot.current;
+    if (!ready || !cardOpen || !sdk || !slot) return;
+
+    const payment = sdk.createPaymentElement(CARD_OPTIONS);
+    payment.on("ready", () => {
+      setCardReady(true);
+      if (focusCardRef.current) payment.focus();
+    });
+    payment.mount(slot);
+
+    return () => {
+      payment.destroy();
+      setCardReady(false);
+    };
+  }, [ready, cardOpen]);
 
   React.useEffect(() => {
     if (!clientSecret) return;
@@ -234,8 +333,8 @@ export function StripeCheckoutDialog({
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
-      <div className="dialog-anim-card my-auto w-full max-w-[520px] overflow-hidden rounded-3xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.3)]">
-        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-5 py-3.5">
+      <div className="dialog-anim-card my-auto w-full max-w-[440px] overflow-hidden rounded-3xl bg-white shadow-[0_20px_60px_rgba(15,17,21,0.3)]">
+        <div className="flex items-center justify-between border-b border-[var(--color-border)] px-4 py-3 sm:px-5 sm:py-3.5">
           <div className="min-w-0">
             <h2 className="text-[16px] font-semibold text-[var(--color-fg)]">
               תשלום מאובטח
@@ -267,21 +366,42 @@ export function StripeCheckoutDialog({
           </button>
         </div>
 
-        <div className="max-h-[74dvh] overflow-y-auto px-5 py-4">
-          {!ready && !error && (
-            <div className="flex items-center justify-center gap-2 py-10 text-[14px] text-[var(--color-fg-muted)]">
+        <div className="max-h-[74dvh] overflow-y-auto px-4 py-4 sm:px-5">
+          {!settled && !error && (
+            <div className="flex items-center justify-center gap-2 py-8 text-[14px] text-[var(--color-fg-muted)]">
               <ButtonSpinner loading />
-              <span>טוען טופס תשלום…</span>
+              <span>טוען אפשרויות תשלום…</span>
             </div>
           )}
 
-          {/* Kept in the DOM even before `ready`: Stripe mounts INTO these
-              nodes, so they must already exist when the elements are created.
-              Hidden rather than conditionally rendered for that reason. */}
-          <div className={ready ? "" : "hidden"}>
+          {/* Kept in the DOM from the start: Stripe mounts INTO these nodes,
+              so they must exist when the elements are created. Collapsed
+              rather than `display: none` while loading — the wallet row sizes
+              its buttons from the container's width, which a hidden node
+              reports as zero. */}
+          <div
+            className={
+              settled ? "" : "pointer-events-none invisible h-0 overflow-hidden"
+            }
+          >
             <div ref={walletSlot} />
 
-            {hasWallets && (
+            {wallets === "available" && !cardOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  focusCardRef.current = true;
+                  setCardRequested(true);
+                }}
+                aria-expanded={false}
+                className="mt-2.5 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full border border-[var(--color-border)] bg-white text-[15px] font-semibold text-[var(--color-fg)] outline-none transition-colors hover:bg-[var(--color-surface-muted)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)]"
+              >
+                <CardGlyph />
+                <span>תשלום בכרטיס אשראי</span>
+              </button>
+            )}
+
+            {cardOpen && wallets === "available" && (
               <div className="my-4 flex items-center gap-3">
                 <span className="h-px flex-1 bg-[var(--color-border)]" />
                 <span className="text-[12.5px] text-[var(--color-fg-muted)]">
@@ -291,6 +411,12 @@ export function StripeCheckoutDialog({
               </div>
             )}
 
+            {cardOpen && !cardReady && (
+              <div className="flex items-center justify-center gap-2 py-6 text-[13px] text-[var(--color-fg-muted)]">
+                <ButtonSpinner loading />
+                <span>טוען טופס כרטיס…</span>
+              </div>
+            )}
             <div ref={paymentSlot} />
 
             {error && (
@@ -302,15 +428,19 @@ export function StripeCheckoutDialog({
               </p>
             )}
 
-            <button
-              type="button"
-              onClick={() => void confirm()}
-              disabled={submitting || session?.canConfirm === false}
-              className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--color-primary)] text-[15px] font-semibold text-white outline-none transition-colors hover:bg-[var(--color-primary-strong)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-60"
-            >
-              {submitting && <ButtonSpinner loading />}
-              <span>{isTrial ? "התחלת תקופת ניסיון" : "אישור תשלום"}</span>
-            </button>
+            {cardOpen && (
+              <button
+                type="button"
+                onClick={() => void confirm()}
+                disabled={
+                  submitting || !cardReady || session?.canConfirm === false
+                }
+                className="mt-4 inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[var(--color-primary)] text-[15px] font-semibold text-white outline-none transition-colors hover:bg-[var(--color-primary-strong)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-60"
+              >
+                {submitting && <ButtonSpinner loading />}
+                <span>{isTrial ? "התחלת תקופת ניסיון" : "אישור תשלום"}</span>
+              </button>
+            )}
 
             <p className="mt-3 text-center text-[12px] text-[var(--color-fg-muted)]">
               התשלום מעובד באופן מאובטח על ידי Stripe.
@@ -318,8 +448,8 @@ export function StripeCheckoutDialog({
           </div>
 
           {/* A load failure leaves nothing mounted, so the error needs a home
-              outside the hidden block too. */}
-          {error && !ready && (
+              outside the collapsed block too. */}
+          {error && !settled && (
             <p
               role="alert"
               className="rounded-xl bg-[#FFE9E7] px-3 py-2 text-[13px] text-[#B3261E]"
@@ -330,5 +460,24 @@ export function StripeCheckoutDialog({
         </div>
       </div>
     </div>
+  );
+}
+
+function CardGlyph() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+      <path d="M2.5 10h19M6.5 15h4" />
+    </svg>
   );
 }

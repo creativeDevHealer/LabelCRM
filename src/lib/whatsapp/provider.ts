@@ -51,12 +51,12 @@ export async function resolveWhatsAppSender(
   loadConfig: ConfigLoader,
 ): Promise<ResolvedSender> {
   if (!isWahaConfigured()) {
-    return { ok: false, error: "שירות WhatsApp אינו מוגדר בשרת" };
+    return { ok: false, error: "שירות וואטסאפ אינו מוגדר בשרת" };
   }
 
   const waha = await loadConfig<WahaConfig>(WAHA_INTEGRATION_ID);
   if (!waha?.session) {
-    return { ok: false, error: "חיבור WhatsApp אינו מוגדר" };
+    return { ok: false, error: "חיבור וואטסאפ אינו מוגדר" };
   }
 
   // An unreachable WAHA server (wrong WAHA_BASE_URL, container down, firewall)
@@ -68,13 +68,13 @@ export async function resolveWhatsAppSender(
     ({ status } = await getSessionStatus(waha.session));
   } catch (err) {
     console.error("[whatsapp] WAHA unreachable", err);
-    return { ok: false, error: "שרת WhatsApp אינו זמין כרגע" };
+    return { ok: false, error: "שרת וואטסאפ אינו זמין כרגע" };
   }
 
   if (status !== "WORKING") {
     return {
       ok: false,
-      error: `חיבור WhatsApp אינו פעיל (${status.toLowerCase()})`,
+      error: `חיבור וואטסאפ אינו פעיל (${status.toLowerCase()})`,
     };
   }
 

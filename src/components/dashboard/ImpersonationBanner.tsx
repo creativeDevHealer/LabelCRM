@@ -32,7 +32,7 @@ export function ImpersonationBanner({
   return (
     <div
       role="status"
-      className={`flex flex-wrap items-center gap-3 px-4 py-2 text-[13px] font-medium lg:px-6 ${
+      className={`flex flex-wrap items-center gap-3 px-4 pb-2 pt-[max(0.5rem,env(safe-area-inset-top))] text-[13px] font-medium lg:px-6 ${
         readOnly ? "bg-[#0b5f9e] text-white" : "bg-[#96590d] text-white"
       }`}
     >

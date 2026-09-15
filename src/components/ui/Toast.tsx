@@ -48,7 +48,9 @@ export function Toast({
       role="status"
       dir="rtl"
       className={[
-        "dialog-anim-card pointer-events-auto flex min-w-[380px] items-center gap-3 rounded-[10px] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]",
+        // Spec 8 §22 — the design's 380px minimum, capped to the viewport
+        // minus a 16px gutter each side: a flat 380px overflowed a 375px phone.
+        "dialog-anim-card pointer-events-auto flex min-w-[min(380px,calc(100vw-32px))] items-center gap-3 rounded-[10px] px-4 py-2 shadow-[0_8px_24px_rgba(15,17,21,0.16)]",
         isError ? "bg-[#FFE0E2]" : "bg-[#B8FFD9]",
       ].join(" ")}
     >
@@ -101,10 +103,14 @@ export function Toast({
 /**
  * Fixed-position wrapper. Anchors at top-center (`top-6`, `z-[80]`)
  * matching the original Contacts/Tasks layout exactly.
+ *
+ * Spec 8 §22 — the 24px top and 16px side gutters are floors: on an iPhone
+ * the toast drops below the status bar (standalone) and stays clear of the
+ * landscape notch. Everywhere else env() is 0 and the position is unchanged.
  */
 export function Toaster({ children }: { children: React.ReactNode }) {
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-6 z-[80] flex justify-center px-4">
+    <div className="pointer-events-none fixed inset-x-0 top-[max(1.5rem,calc(env(safe-area-inset-top)+0.5rem))] z-[80] flex justify-center pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       {children}
     </div>
   );

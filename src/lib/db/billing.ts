@@ -14,6 +14,7 @@
  * Server-only.
  */
 
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import type {
@@ -84,12 +85,19 @@ export async function getTeamSubscription(
 /** The subscription governing the team the user is currently working in.
  *  This is what the paywall reads: a member inside the owner's team resolves
  *  the owner's plan, while their own personal team resolves null until they
- *  subscribe. */
-export async function getCurrentSubscription(): Promise<BillingSubscription | null> {
-  const teamId = await getCurrentTeamId();
-  if (!teamId) return null;
-  return getTeamSubscription(teamId);
-}
+ *  subscribe.
+ *
+ *  Spec 8 §21 — memoized per request (React cache). Every DAL read gate and
+ *  the layout resolve it, which used to cost one rpc each on every load.
+ *  Writes happen in server actions / webhooks, which run outside a render's
+ *  cache scope, so a post-write re-read there still hits the database. */
+export const getCurrentSubscription = cache(
+  async (): Promise<BillingSubscription | null> => {
+    const teamId = await getCurrentTeamId();
+    if (!teamId) return null;
+    return getTeamSubscription(teamId);
+  },
+);
 
 /**
  * The team whose subscription the caller may act on, or a Hebrew reason they

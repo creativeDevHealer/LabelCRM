@@ -152,11 +152,11 @@ export const INTEGRATIONS_CATALOG: CatalogEntry[] = [
     // Connect → QR → scan. The only WhatsApp backend — Green API was
     // removed on 2026-07-31.
     id: "whatsapp-waha",
-    name: "WhatsApp – חיבור לא רשמי",
+    name: "וואטסאפ – חיבור לא רשמי",
     brandName: "WAHA",
     description: "חיבור מספר הוואטסאפ שלך לשליחת תפוצות ללקוחות.",
     longDescription:
-      "התממשקות ל-WhatsApp דרך שרת WAHA שלנו (API לא-רשמי): לוחצים על חיבור, סורקים את קוד ה-QR עם אפליקציית WhatsApp (הגדרות ← מכשירים מקושרים) — והמספר המחובר ישמש לשליחת תפוצות ממסך התפוצות. אין צורך להזין פרטי התחברות.",
+      "התממשקות לוואטסאפ דרך שרת WAHA שלנו (API לא-רשמי): לוחצים על חיבור, סורקים את קוד ה-QR עם אפליקציית וואטסאפ (הגדרות ← מכשירים מקושרים) — והמספר המחובר ישמש לשליחת תפוצות ממסך התפוצות. אין צורך להזין פרטי התחברות.",
     category: "comms",
     iconBg: "#FFFFFF",
     iconText: "W",

@@ -31,6 +31,7 @@ import {
   type FacebookLead,
 } from "@/lib/facebook/client";
 import { resolveContactUtm, type ContactUtm } from "@/lib/db/contact-types";
+import { newLeadStatusOrFallback } from "@/lib/contact-status-resolve";
 
 /**
  * Map a Facebook lead onto the contact's UTM/attribution block.
@@ -157,39 +158,33 @@ export async function processLeadgenChange(opts: {
 
 /**
  * Resolve the status string a NEW Facebook-lead contact should get,
- * from the team's configurable `contact_statuses` (§10 "New Lead
- * Synchronization"): prefer a status literally named 'ליד חדש', else
- * the one tagged system_type='start', else the team's first status.
+ * from the team's configurable `contact_statuses` (Spec 8 §10): a status
+ * literally named 'ליד חדש' if the team has one, else the FIRST status in
+ * the team's list. The hidden category column is no longer consulted —
+ * see lib/contact-status-resolve.
  *
  * Every branch must return a status the team actually has configured.
  * The fallbacks previously returned the literal 'ליד חדש' for teamless
  * pages and unseeded teams — a string no team is seeded with, and one
  * the (now-dropped) contacts_status_check constraint rejected outright,
- * so those inserts failed and the lead was lost. 'חדש' is the seeded
- * `start` status name and the column default, making it the only safe
- * last resort.
+ * so those inserts failed and the lead was lost. 'חדש' is the first
+ * seeded status and the column default, making it the only safe last
+ * resort.
  */
-const FALLBACK_NEW_LEAD_STATUS = "חדש";
-
 async function resolveNewLeadStatus(
   admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
   teamId: string | null,
 ): Promise<string> {
-  if (!teamId) return FALLBACK_NEW_LEAD_STATUS;
+  if (!teamId) return newLeadStatusOrFallback([]);
   const { data } = await admin
     .from("contact_statuses")
-    .select("name, system_type")
+    .select("name, position")
     .eq("team_id", teamId)
-    .order("position", { ascending: true });
-  const rows = (data ?? []) as { name: string; system_type: string }[];
-  if (rows.length === 0) return FALLBACK_NEW_LEAD_STATUS;
-  const named = rows.find((s) => s.name === "ליד חדש");
-  if (named) return named.name;
-  const start = rows.find((s) => s.system_type === "start");
-  if (start) return start.name;
-  // A team that deleted its 'start' status still has *some* first column;
-  // land the lead there rather than on a name it never configured.
-  return rows[0].name;
+    .order("position", { ascending: true })
+    .order("created_at", { ascending: true });
+  return newLeadStatusOrFallback(
+    (data ?? []) as { name: string; position: number }[],
+  );
 }
 
 async function processForWorkspace(
@@ -334,8 +329,8 @@ async function processForWorkspace(
   }
 
   // 2e. Create new contact if none found. The status comes from the
-  // team's configurable contact_statuses ('ליד חדש' → 'start' → 'חדש')
-  // so new FB leads land in whatever "new lead" column the team set up.
+  // team's configurable contact_statuses ('ליד חדש' → first status →
+  // 'חדש') so new FB leads land in whatever column the team set up.
   if (!contactId) {
     const newLeadStatus = await resolveNewLeadStatus(admin, opts.teamId);
     const { data: newContact, error: contactErr } = await admin
@@ -386,17 +381,11 @@ async function processForWorkspace(
     await markLeadFailed(admin, opts, lead, "no pipeline configured", contactId);
     return;
   }
-  const stages = (pipeline.stages ?? []) as Array<{
-    key: string;
-    type?: string;
-  }>;
-  // Prefer the stage explicitly tagged type='start' (lifecycle), else
-  // a key matching 'new_lead' / 'new', else the first stage.
-  const newStage =
-    stages.find((s) => s.type === "start") ??
-    stages.find((s) => s.key === "new_lead") ??
-    stages.find((s) => s.key === "new") ??
-    stages[0];
+  const stages = (pipeline.stages ?? []) as Array<{ key: string }>;
+  // Spec 8 §10 — the item starts in the board's FIRST status. It used to
+  // look for a stage tagged with the hidden 'start' category, so a board
+  // whose first column wasn't tagged sent leads somewhere mid-board.
+  const newStage = stages[0];
 
   const sourceLabel = [
     "Facebook",

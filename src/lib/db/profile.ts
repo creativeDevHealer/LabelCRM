@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 
 export type Profile = {
@@ -31,8 +32,12 @@ export type ProfileUpdate = Partial<
 /**
  * Fetch the current user's profile row. Returns null if no user is signed in
  * or the row doesn't exist yet (e.g. the post-signup trigger hasn't fired).
+ *
+ * Spec 8 §21 — memoized per request (React cache): the dashboard layout and
+ * the page both read it on every load. A server action runs outside the
+ * render's cache scope, so an update followed by a re-read is never stale.
  */
-export async function getCurrentProfile(): Promise<Profile | null> {
+export const getCurrentProfile = cache(async (): Promise<Profile | null> => {
   const supabase = await createClient();
   const { data: claimsData } = await supabase.auth.getClaims();
   const userId = claimsData?.claims?.sub;
@@ -46,7 +51,7 @@ export async function getCurrentProfile(): Promise<Profile | null> {
 
   if (error || !data) return null;
   return data as Profile;
-}
+});
 
 /**
  * Update fields on the current user's profile. RLS allows users to update

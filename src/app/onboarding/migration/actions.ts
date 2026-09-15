@@ -3,6 +3,8 @@
 import { createClient } from "@/lib/supabase/server";
 import { updateCurrentProfile } from "@/lib/db/profile";
 import { createContacts, type ContactInput } from "@/lib/db/contacts";
+import { listContactStatuses } from "@/lib/db/contact-statuses";
+import { resolveImportedStatuses } from "@/lib/contact-status-resolve";
 import { upsertSystemSettings } from "@/lib/db/settings";
 import { notifySignupCompleted } from "@/lib/marketing/subscribe-webhook";
 import { attributionFromCookies } from "@/lib/tracking/landing-attribution-server";
@@ -166,4 +168,37 @@ export async function completeOnboarding(
     return { importedContacts: res.error ? 0 : res.created };
   }
   return { importedContacts: 0 };
+}
+
+/** Most status cells a preview looks at — a migration sheet is a few
+ *  thousand rows; this only bounds what an arbitrary caller can send. */
+const PREVIEW_MAX_ROWS = 20_000;
+
+/**
+ * Spec 8 §10 — tell the migration step, before anything is imported, how
+ * many rows carry a status the team doesn't have. `createContacts` settles
+ * each row against the team's statuses and sends those rows to the new-lead
+ * status; this runs the same rule on the same list, so the notice matches
+ * what the import will do. Worded like the contacts Excel import's notice,
+ * in the future tense.
+ */
+export async function previewMigrationStatusesAction(
+  statuses: string[],
+): Promise<{ unknownStatuses: number; notice?: string }> {
+  const given = (Array.isArray(statuses) ? statuses : [])
+    .slice(0, PREVIEW_MAX_ROWS)
+    .filter((s): s is string => typeof s === "string" && s.trim() !== "");
+  if (given.length === 0) return { unknownStatuses: 0 };
+  const { unknownCount, defaultStatus } = resolveImportedStatuses(
+    given.map((status) => ({ status })),
+    await listContactStatuses(),
+  );
+  if (unknownCount === 0) return { unknownStatuses: 0 };
+  return {
+    unknownStatuses: unknownCount,
+    notice:
+      unknownCount === 1
+        ? `שורה אחת עם סטטוס לא מוכר תיקלט בסטטוס "${defaultStatus}"`
+        : `${unknownCount} שורות עם סטטוס לא מוכר ייקלטו בסטטוס "${defaultStatus}"`,
+  };
 }

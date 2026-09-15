@@ -1,5 +1,4 @@
 import { UsersView } from "@/components/dashboard/UsersView";
-import { billingReadAllowed } from "@/lib/billing/access";
 import { listTeamMembers, listTeamRoles } from "@/lib/db/team";
 import { createClient } from "@/lib/supabase/server";
 
@@ -18,16 +17,21 @@ import { createClient } from "@/lib/supabase/server";
  * avatar updates back to the profile.
  * ========================================================================= */
 
-export default async function UsersPage() {
+async function readCurrentUserEmail(): Promise<string> {
   const supabase = await createClient();
   const { data: claims } = await supabase.auth.getClaims();
-  const currentUserEmail =
-    (claims?.claims?.email as string | undefined) ?? "";
+  return (claims?.claims?.email as string | undefined) ?? "";
+}
 
-  const canRead = await billingReadAllowed();
-  const [members, roles] = canRead
-    ? await Promise.all([listTeamMembers(), listTeamRoles()])
-    : [[], []];
+export default async function UsersPage() {
+  // Spec 8 §21 — the claims read, the billing check and the two lists used to
+  // run one after another. Both lists gate themselves (empty for a team
+  // without read access), so all three reads start together.
+  const [currentUserEmail, members, roles] = await Promise.all([
+    readCurrentUserEmail(),
+    listTeamMembers(),
+    listTeamRoles(),
+  ]);
   return (
     <UsersView
       initialMembers={members}

@@ -1,8 +1,11 @@
 "use server";
 
 import {
+  emptyDashboardSnapshot,
+  getDashboardCalendarEvent,
   getDashboardInsightsData,
   getDashboardSnapshot,
+  getDashboardTask,
   type DashboardAiInsight,
   type DashboardRange,
   type DashboardSnapshot,
@@ -11,8 +14,14 @@ import {
   saveDashboardLayout,
   type DashboardLayout,
 } from "@/lib/db/dashboard-layout";
-import { generateAiInsights } from "@/lib/ai/insights";
+import { getContact } from "@/lib/db/contacts";
+import { listTeamRoles } from "@/lib/db/team";
+import { generateAiInsights, sanitizeInsightMetrics } from "@/lib/ai/insights";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+import type { Task } from "@/lib/db/task-types";
+import type { CalendarEvent } from "@/lib/db/calendar-types";
+import type { Contact } from "@/lib/db/contact-types";
+import type { TeamRole } from "@/lib/db/team-types";
 
 /**
  * Spec 15 — refetch the dashboard snapshot when the user picks a new
@@ -24,18 +33,7 @@ export async function refreshDashboardAction(
   range: DashboardRange,
 ): Promise<DashboardSnapshot> {
   const gate = await billingReadGateError();
-  if (gate) {
-    return {
-      kpis: [],
-      leadSources: [],
-      monthlyRevenue: [],
-      urgentTasks: [],
-      upcomingMeetings: [],
-      activePipelineItems: [],
-      aiInsights: [],
-      range,
-    };
-  }
+  if (gate) return emptyDashboardSnapshot(range);
   return getDashboardSnapshot(range);
 }
 
@@ -61,20 +59,74 @@ export async function saveDashboardLayoutAction(
  * the page paint isn't blocked on an LLM call and we don't spend
  * tokens on every dashboard load — only when the widget is visible.
  *
- * Always resolves to a usable list: on any failure (no OPENAI_API_KEY,
- * network error, bad JSON) it returns the deterministic heuristic
- * insights so the widget is never empty.
+ * Spec 8 §21 — `metrics` is the snapshot's own `insightMetrics`, posted
+ * back so this is one LLM call instead of the same four full reads the
+ * page just did plus an LLM call. It's rebuilt by `sanitizeInsightMetrics`
+ * before use; without it (or if it doesn't validate) the metrics are
+ * computed from scratch as before.
+ *
+ * Resolves to [] on any failure (no OPENAI_API_KEY, network error, bad
+ * JSON) — the widget keeps the heuristic insights it already shows.
  */
 export async function generateDashboardInsightsAction(
   range: DashboardRange,
+  metrics?: unknown,
 ): Promise<DashboardAiInsight[]> {
   // Summarising data the user can already see is a read — it fires on every
   // dashboard load, so gating it as a write would meter simply opening the app.
   const gate = await billingReadGateError();
   if (gate) return [];
   try {
-    const { metrics, heuristic } = await getDashboardInsightsData(range);
-    return await generateAiInsights(metrics, heuristic);
+    const provided = metrics == null ? null : sanitizeInsightMetrics(metrics);
+    if (provided) return await generateAiInsights(provided, []);
+    const { metrics: fresh, heuristic } = await getDashboardInsightsData(range);
+    return await generateAiInsights(fresh, heuristic);
+  } catch {
+    return [];
+  }
+}
+
+/** Ids are uuids; anything else is rejected before it reaches a query. */
+function validId(id: unknown): id is string {
+  return typeof id === "string" && id.length > 0 && id.length <= 64;
+}
+
+/**
+ * Spec 8 §21 — one task (+ the contact it's linked to) for the in-place
+ * drawer, instead of every task and every contact in the team.
+ */
+export async function getDashboardTaskAction(
+  id: string,
+): Promise<{ task: Task; linkedContact: Contact | null } | null> {
+  const gate = await billingReadGateError();
+  if (gate || !validId(id)) return null;
+  const task = await getDashboardTask(id);
+  if (!task) return null;
+  const linkedContact = task.linkedContactId
+    ? await getContact(task.linkedContactId)
+    : null;
+  return { task, linkedContact };
+}
+
+/** Spec 8 §21 — one calendar event for the meeting drawer. */
+export async function getDashboardEventAction(
+  id: string,
+): Promise<CalendarEvent | null> {
+  const gate = await billingReadGateError();
+  if (gate || !validId(id)) return null;
+  return getDashboardCalendarEvent(id);
+}
+
+/**
+ * Spec 8 §5.3 — the role list for the add-team-member dialog, fetched when
+ * the dialog opens rather than on every dashboard load. The save itself goes
+ * through the users page's own `createMemberAction` (invitation + seat sync).
+ */
+export async function listDashboardTeamRolesAction(): Promise<TeamRole[]> {
+  const gate = await billingReadGateError();
+  if (gate) return [];
+  try {
+    return await listTeamRoles();
   } catch {
     return [];
   }

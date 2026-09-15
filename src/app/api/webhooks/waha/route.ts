@@ -24,6 +24,8 @@ import {
   storeWhatsAppMessage,
   type WahaMessagePayload,
 } from "@/lib/waha/messages";
+import { archiveInBackground } from "@/lib/waha/media-store";
+import { deriveMessageType, isMediaType } from "@/lib/whatsapp/media";
 import { reportError } from "@/lib/observability/report";
 
 export const dynamic = "force-dynamic";
@@ -123,11 +125,26 @@ export async function POST(request: Request) {
         );
         break;
       }
-      case "message": {
-        await storeWhatsAppMessage(
-          workspaceId,
-          (body.payload ?? {}) as WahaMessagePayload,
-        );
+      // Spec 8 §13.2 — `message.any` is `message` plus everything sent from
+      // this account: from the phone (voice notes recorded there never
+      // reached the inbox) and through the API (the echo of our own sends).
+      // Sessions created before the switch keep sending `message` until their
+      // config is refreshed, so both are handled; the upsert makes a double
+      // delivery harmless.
+      case "message":
+      case "message.any": {
+        const payload = (body.payload ?? {}) as WahaMessagePayload;
+        const stored = await storeWhatsAppMessage(workspaceId, payload);
+        // Copy the attachment into our own storage while WAHA still has it
+        // (180 seconds by default). Runs after the response, so WAHA gets its
+        // 200 at the usual speed; if it fails, the proxy fetches on demand.
+        if (
+          stored &&
+          payload.id &&
+          (payload.hasMedia === true || isMediaType(deriveMessageType(payload)))
+        ) {
+          archiveInBackground(workspaceId, payload.id.trim());
+        }
         break;
       }
       case "message.ack": {
