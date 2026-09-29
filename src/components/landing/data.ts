@@ -83,12 +83,13 @@ export type BentoCard = {
 // Full card artwork from the design: dotted texture + illustration + card
 // background. Only the title/body are overlaid in code.
 //
-// All seven cards use the original 1x flats. Cards 2, 3 and 6 briefly ran on
-// 2x .webp composites rebuilt from the per-layer exports
-// (scripts/build-bento-layers.mjs); the client asked to go back to the flats so
-// the row reads consistently. Keep the whole set on one source — mixing 1x and
-// 2x made the rebuilt cards visibly crisper than their neighbours.
-const RB = (n: number) => `/landing/business/back${n}.png`;
+// Dev Corrections (10) §7 — all seven cards now come from 3x Figma renders of
+// the same frames (scripts/export-bento-hd.mjs), replacing the 1x flats that
+// looked blurry on retina screens. The script verifies each one against its
+// 1x flat (back{n}.png, kept as that reference), so the design is unchanged.
+// Keep the whole set on one source: when cards 2, 3 and 6 briefly ran on 2x
+// rebuilds, the mix made them visibly crisper than their neighbours.
+const RB = (n: number) => `/landing/business/hd/back${n}.webp`;
 
 // Row 1 (2 wide), Row 2 (3), Row 3 (2 wide) — matches the Figma bento.
 export const BENTO_ROWS: BentoCard[][] = [
@@ -276,9 +277,12 @@ export type Plan = {
   features: { text: string; included: boolean }[];
 };
 
-/** Every tier is paid now, and each one carries the 30-day trial the FAQ on
- *  this same page promises. There is no longer a "current plan" card. */
-const PLAN_CTA = "נסו 30 ימים בחינם";
+/** Every tier is paid now, and each one carries the trial the FAQ on this
+ *  same page describes. There is no longer a "current plan" card.
+ *
+ *  Dev Corrections (10) §6 — marketing CTAs do not name the number of trial
+ *  days; the paywall after onboarding is where the 30 days are spelled out. */
+const PLAN_CTA = "נסו עכשיו בחינם";
 
 // Ordered right→left for the RTL grid: בסיסי (right), צמיחה (center,
 // featured), מתקדם (left) — which is the order BILLING_PLANS already declares.

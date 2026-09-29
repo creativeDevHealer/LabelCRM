@@ -57,9 +57,14 @@ export function LandingNav() {
           : "bg-transparent"
       }`}
     >
-      <div className="mx-auto flex h-[72px] w-full max-w-[1600px] items-center justify-between gap-4 px-6 sm:px-10">
-        <Link href="/" aria-label="Label" className="shrink-0">
-          <Logo />
+      {/* Dev Corrections (10) §5 — below lg the bar is a three-column grid:
+          logo, the trial CTA in the middle, the menu toggle. Hidden children
+          take no grid cell, so the same markup is a plain flex row on lg. */}
+      <div className="mx-auto grid h-[72px] w-full max-w-[1600px] grid-cols-[1fr_auto_1fr] items-center gap-2 px-4 min-[380px]:px-5 sm:px-10 lg:flex lg:justify-between lg:gap-4">
+        <Link href="/" aria-label="Label" className="shrink-0 justify-self-start">
+          {/* A size step down on phones buys the CTA its room. */}
+          <Logo size={26} className="lg:hidden" />
+          <Logo className="hidden lg:block" />
         </Link>
 
         <nav className="hidden items-center gap-8 lg:flex">
@@ -81,14 +86,25 @@ export function LandingNav() {
           >
             כניסה למערכת
           </Link>
+          {/* §4/§6 — marketing CTAs never name the number of trial days. */}
           <Link
             href="/signup"
             className="inline-flex h-11 items-center gap-2 rounded-[23px] border-[0.5px] border-black bg-white px-6 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
           >
-            30 ימי ניסיון
+            נסו עכשיו בחינם
             <ArrowLeftIcon size={16} />
           </Link>
         </div>
+
+        {/* §5 — on mobile the trial CTA lives in the bar itself, not behind
+            the menu, dressed as the hero's lavender button at header scale. */}
+        <SoftCta
+          href="/signup"
+          compact
+          className="justify-self-center lg:hidden"
+        >
+          נסו עכשיו בחינם
+        </SoftCta>
 
         {/* Mobile toggle */}
         <button
@@ -96,7 +112,7 @@ export function LandingNav() {
           onClick={() => setOpen((v) => !v)}
           aria-label="תפריט"
           aria-expanded={open}
-          className="grid h-11 w-11 place-items-center rounded-xl border border-[var(--color-border)] bg-white lg:hidden"
+          className="grid h-11 w-11 place-items-center justify-self-end rounded-xl border border-[var(--color-border)] bg-white lg:hidden"
         >
           <span className="relative block h-3.5 w-5">
             <span
@@ -160,6 +176,8 @@ export function LandingNav() {
               ))}
             </nav>
 
+            {/* §5 — the trial CTA moved out of the menu into the bar; the
+                sign-in link is all that is left here. */}
             <div className="mt-7 flex flex-col gap-3">
               <Link
                 href="/login"
@@ -168,9 +186,6 @@ export function LandingNav() {
               >
                 כניסה למערכת
               </Link>
-              <SoftCta href="/signup" className="w-full">
-                30 ימי ניסיון בחינם
-              </SoftCta>
             </div>
           </div>
         </div>

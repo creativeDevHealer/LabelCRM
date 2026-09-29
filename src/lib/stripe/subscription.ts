@@ -38,6 +38,7 @@ import {
   type Cadence,
 } from "@/lib/stripe/config";
 import { extraSeats } from "@/lib/entitlements/seats";
+import { claimTrialGrant } from "@/lib/billing/team-scope";
 
 type AdminClient = NonNullable<ReturnType<typeof tryCreateAdminClient>>;
 
@@ -111,7 +112,7 @@ export function subscriptionLineItems(
 export async function ensureStripeCustomer(
   admin: AdminClient,
   teamId: string,
-  opts: { email?: string; name?: string; userId?: string },
+  opts: { email?: string; name?: string; phone?: string; userId?: string },
 ): Promise<string> {
   const { data: existing } = await admin
     .from("billing_subscriptions")
@@ -119,12 +120,21 @@ export async function ensureStripeCustomer(
     .eq("team_id", teamId)
     .maybeSingle<{ stripe_customer_id: string | null }>();
 
-  if (existing?.stripe_customer_id) return existing.stripe_customer_id;
-
   const stripe = getStripe();
+
+  if (existing?.stripe_customer_id) {
+    await backfillCustomerContact(existing.stripe_customer_id, opts);
+    return existing.stripe_customer_id;
+  }
+
+  // Dev Corrections (10) §2 — the email and phone given at onboarding travel
+  // on the Customer. That is what lets the payment dialog skip both fields
+  // (a session with a Customer never asks for an email), and it is where
+  // Stripe sends the receipt and every later payment email.
   const customer = await stripe.customers.create({
     email: opts.email,
     name: opts.name,
+    phone: opts.phone,
     // The team id is the join key for every webhook that arrives later, so it
     // travels on the customer as well as on the subscription — a Customer
     // event that carries no subscription still resolves to a workspace.
@@ -134,6 +144,38 @@ export async function ensureStripeCustomer(
     },
   });
   return customer.id;
+}
+
+/**
+ * Fill in the contact details a reused Customer is missing.
+ *
+ * Only gaps are filled. A Customer that already holds an email may hold it
+ * because the customer changed it in the billing portal, and silently
+ * reverting that would send their receipts back to an inbox they left.
+ *
+ * Best effort: a failure here must not block the checkout it precedes.
+ */
+async function backfillCustomerContact(
+  customerId: string,
+  opts: { email?: string; name?: string; phone?: string },
+): Promise<void> {
+  try {
+    const stripe = getStripe();
+    const customer = await stripe.customers.retrieve(customerId);
+    if (customer.deleted) return;
+    const patch: { email?: string; name?: string; phone?: string } = {};
+    if (!customer.email && opts.email) patch.email = opts.email;
+    if (!customer.name && opts.name) patch.name = opts.name;
+    if (!customer.phone && opts.phone) patch.phone = opts.phone;
+    if (Object.keys(patch).length > 0) {
+      await stripe.customers.update(customerId, patch);
+    }
+  } catch (err) {
+    console.error(
+      "backfillCustomerContact failed",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 /* ==========================================================================
@@ -335,7 +377,18 @@ export async function persistSubscription(
     },
     { onConflict: "team_id" },
   );
-  return error ? { error: error.message } : {};
+  if (error) return { error: error.message };
+
+  // The trial is one per person, lifetime (see `claimTrialGrant`). The
+  // Tranzila and PayPlus provisioners record it; the Stripe path never did,
+  // so a Stripe trial could be cancelled and started again for another free
+  // month. Recorded here because both the webhook and the success-redirect
+  // reconcile pass through, and the upsert ignores duplicates, so writing it
+  // twice is as safe as the subscription row above.
+  if (state.trialActive && userId) {
+    await claimTrialGrant(admin, userId, teamId);
+  }
+  return {};
 }
 
 /**

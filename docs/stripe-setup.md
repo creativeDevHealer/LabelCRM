@@ -136,6 +136,33 @@ cards cannot be added to Wallet). Stripe's
 [wallet test page](https://docs.stripe.com/testing/wallets) explains why a
 button is not showing on a given device.
 
+### 8. The post-onboarding trial (Dev Corrections (10) §1–§3)
+
+Onboarding no longer offers a plan choice. Its last step (and the dashboard
+wall, for an owner who has never had a trial) sells one thing: a 30-day trial
+of **בסיסי, billed yearly** — ₪568.80/year (₪47.40/month), taken from
+`BILLING_PLANS` via `lib/billing/trial-offer.ts`. The popup is
+`TrialCheckoutDialog`:
+
+- **No email or phone fields.** The session's Customer already carries the
+  account's email and phone (`ensureStripeCustomer` fills them in on older
+  Customers that lack them), so Stripe never asks, and receipts go there.
+  Do not add Stripe.js `defaultValues.email` "to be safe": with a Customer
+  email already on the session, Stripe throws an IntegrationError and the form
+  never loads.
+- **Wallets are tabs** of the Payment Element (card, Apple Pay, Google Pay),
+  and one CTA confirms whichever is selected. Wallet tabs need the same domain
+  registration as §7 above and only render on devices that have the wallet.
+- **Keep `STRIPE_TRIAL_DAYS` unset (or 30).** The popup reads the real trial
+  length from the session, but the paywall's headline says 30 in words.
+- **The business name under the card form** ("By signing up, you authorise
+  <name> to charge you…") is the Stripe account's **public business name**
+  (Settings → Business → Public details). In the current test account it
+  reads "Evolize digital solutions, LLC"; set it to what customers should see.
+- **The trial is once per person.** Stripe trials now record the same
+  `billing_trial_grants` row as Tranzila/PayPlus, and a trial checkout is
+  refused for someone who already has one.
+
 ## How the subscription is shaped (§1.6, §12)
 
 §1.6 requires the Stripe subscription to reflect the plan, the number of active

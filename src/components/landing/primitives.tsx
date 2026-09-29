@@ -131,31 +131,45 @@ export function LimeCta({
 }
 
 /** Soft CTA — lavender-filled pill with a thin dark outline and a left arrow
- *  (hero + assistant), matching the design. */
+ *  (hero + assistant), matching the design.
+ *
+ *  `compact` is the same button at header scale (Dev Corrections (10) §5):
+ *  it has to share a 320px-wide phone bar with the logo and the menu toggle,
+ *  so the inner white ring, padding and type all step down, and the arrow
+ *  drops out on the very narrowest screens rather than wrapping the label. */
 export function SoftCta({
   children,
   href = "/signup",
   className = "",
   style,
+  compact = false,
 }: {
   children: React.ReactNode;
   href?: string;
   className?: string;
   style?: React.CSSProperties;
+  compact?: boolean;
 }) {
   return (
     <Link
       href={href}
-      className={`inline-flex h-[56px] items-center justify-center gap-3 rounded-[23px] border border-black px-10 text-[16px] text-[var(--color-fg)] transition-all hover:-translate-y-0.5 hover:brightness-[1.03] ${className}`}
+      className={`inline-flex items-center justify-center whitespace-nowrap border border-black text-[var(--color-fg)] transition-all hover:-translate-y-0.5 hover:brightness-[1.03] ${
+        compact
+          ? "h-10 gap-1.5 rounded-[18px] px-3 text-[13px] min-[380px]:px-4 min-[380px]:text-[13.5px]"
+          : "h-[56px] gap-3 rounded-[23px] px-10 text-[16px]"
+      } ${className}`}
       style={{
         fontWeight: 500,
         background: "rgba(139, 155, 255, 0.56)",
-        boxShadow: "inset 0px 0px 0px 4px #FFFFFF",
+        boxShadow: `inset 0px 0px 0px ${compact ? 3 : 4}px #FFFFFF`,
         ...style,
       }}
     >
       {children}
-      <ArrowLeftIcon size={18} />
+      <ArrowLeftIcon
+        size={compact ? 14 : 18}
+        className={compact ? "shrink-0 max-[359px]:hidden" : undefined}
+      />
     </Link>
   );
 }

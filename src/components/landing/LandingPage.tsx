@@ -109,6 +109,8 @@ function Hero() {
         />
       </div>
 
+      <HeroMobileArt />
+
       <Container className="relative">
         <div className="relative mx-auto max-w-[720px] pt-20 text-center sm:pt-24">
           <p
@@ -142,6 +144,120 @@ function Hero() {
         </div>
       </Container>
     </section>
+  );
+}
+
+/* ------------------------- Hero, below desktop ------------------------- */
+
+/*
+ * Dev Corrections (10) §8 — the desktop hero's birds, dashed arcs and people,
+ * re-set for screens without room beside the headline.
+ *
+ * On desktop the people sit in the gutters left and right of the copy. A phone
+ * has no gutters, so here they move into the two bands the copy leaves free:
+ * the ~120px above the eyebrow pill, and the section's 176px bottom padding
+ * under the CTA. Nothing is placed beside the headline, paragraph or button,
+ * which is what keeps them clear of the text at every width from 320px up.
+ *
+ * The avatars are cut from the desktop composites (with their arcs removed) by
+ * scripts/build-hero-mobile-avatars.mjs, shown at ~65% of desktop size. The
+ * arcs are redrawn here per group so each one can run behind its own avatars;
+ * every disc is 52px, centred 26px in from its crop's disc-side edge, and the
+ * paths below are routed through those centres.
+ *
+ * Entrance (`hero-rise`) and drift (`float-*`) are on separate nested wrappers
+ * because both animate `transform`.
+ */
+type HeroAvatar = {
+  /** File in /landing/hero/mobile — named for the label baked into it. */
+  key: string;
+  /** Display width in CSS px (all are 52px tall). */
+  w: number;
+  pos: CSSProperties;
+};
+
+const ARC = {
+  fill: "none",
+  stroke: "#8B9BFF",
+  strokeWidth: 1.3,
+  strokeDasharray: "6 5",
+  strokeLinecap: "round" as const,
+};
+
+function HeroAvatarImg({ a }: { a: HeroAvatar }) {
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={`/landing/hero/mobile/${a.key}.webp`}
+      alt=""
+      width={a.w}
+      height={52}
+      className="absolute h-[52px] w-auto max-w-none select-none"
+      style={a.pos}
+      draggable={false}
+    />
+  );
+}
+
+function HeroMobileArt() {
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 xl:hidden">
+      {/* birds, flanking the centre line above the pill */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/landing/hero/asset2.svg"
+        alt=""
+        className="float-slow absolute left-[calc(50%-44px)] top-[40px] w-[40px]"
+      />
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/landing/hero/asset1.svg"
+        alt=""
+        className="float-slower absolute left-[calc(50%+22px)] top-[18px] w-[46px]"
+      />
+
+      {/* top band, start side (left): AI expert, arc sweeping off the edge */}
+      <div className="hero-rise absolute left-0 top-0 h-[104px] w-[112px]" style={{ animationDelay: "420ms" }}>
+        <div className="float-slow absolute inset-0">
+          <svg className="absolute left-0 top-0 overflow-visible" width="60" height="104">
+            <path d="M -8 0 Q 62 46 -8 104" {...ARC} />
+          </svg>
+          <HeroAvatarImg a={{ key: "ai", w: 99, pos: { left: 8, top: 14 } }} />
+        </div>
+      </div>
+
+      {/* top band, end side (right): campaign manager */}
+      <div className="hero-rise absolute right-0 top-0 h-[132px] w-[104px]" style={{ animationDelay: "500ms" }}>
+        <div className="float-slower absolute inset-0">
+          <svg className="absolute right-0 top-0 overflow-visible" width="60" height="132" viewBox="0 0 60 132">
+            <path d="M 68 18 Q -2 76 68 134" {...ARC} />
+          </svg>
+          <HeroAvatarImg a={{ key: "campaigns", w: 92, pos: { right: 8, top: 50 } }} />
+        </div>
+      </div>
+
+      {/* bottom band, left: marketing agency → web builder, then off the edge */}
+      <div className="hero-rise absolute bottom-0 left-0 h-[176px] w-[170px]" style={{ animationDelay: "580ms" }}>
+        <div className="float-slower absolute inset-0">
+          <svg className="absolute bottom-0 left-0 overflow-visible" width="170" height="176" viewBox="0 0 170 176">
+            <path d="M -8 10 Q 26 22 32 50 Q 38 104 96 132 Q 60 170 -8 170" {...ARC} />
+          </svg>
+          <HeroAvatarImg a={{ key: "marketing", w: 105, pos: { left: 6, bottom: 100 } }} />
+          <HeroAvatarImg a={{ key: "web", w: 93, pos: { left: 70, bottom: 18 } }} />
+        </div>
+      </div>
+
+      {/* bottom band, right: designer → lawyer, mirrored */}
+      <div className="hero-rise absolute bottom-0 right-0 h-[176px] w-[170px]" style={{ animationDelay: "660ms" }}>
+        <div className="float-slow absolute inset-0">
+          <svg className="absolute bottom-0 right-0 overflow-visible" width="170" height="176" viewBox="0 0 170 176">
+            <path d="M 178 4 Q 144 20 138 44 Q 132 100 68 128 Q 110 168 178 168" {...ARC} />
+          </svg>
+          <HeroAvatarImg a={{ key: "designer", w: 88, pos: { right: 6, bottom: 106 } }} />
+          <HeroAvatarImg a={{ key: "lawyer", w: 75, pos: { right: 76, bottom: 22 } }} />
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -401,13 +517,24 @@ function BentoCardView({
         className="la-breathe absolute inset-0 md:static"
         style={BENTO_BREATH[index % BENTO_BREATH.length] as CSSProperties}
       >
+        {/* §7 — `sizes` states the RENDERED width. Below md the card is
+            260px tall with the art cover-cropped, which draws a wide card
+            ~640px wide and a small one ~410px — wider than the phone. Saying
+            "100vw" there made the browser fetch an image too small for its
+            box, which is half of why the section looked soft. q90: these are
+            UI screenshots with small type, where q75 visibly smears. */}
         <Image
           src={card.img}
           alt=""
           aria-hidden
           width={wide ? 606 : 395}
           height={wide ? 247 : 255}
-          sizes="(max-width: 768px) 100vw, (max-width: 1024px) 50vw, 606px"
+          quality={90}
+          sizes={
+            wide
+              ? "(max-width: 767px) 640px, (max-width: 1023px) 50vw, 606px"
+              : "(max-width: 767px) 410px, (max-width: 1023px) 50vw, 395px"
+          }
           className={`h-full w-full object-cover md:h-auto md:object-contain ${
             wide ? "object-left" : "object-center"
           }`}
@@ -645,7 +772,8 @@ function ComparisonSection() {
               </div>
             ))}
             <div className="p-4">
-              {/* narrow column — keep the label on one line */}
+              {/* narrow column — keep the label on one line. Dev Corrections
+                  (10) §6: marketing CTAs don't name the number of trial days. */}
               <SoftCta
                 href="/signup"
                 className="w-full"
@@ -656,7 +784,7 @@ function ComparisonSection() {
                   gap: "8px",
                 }}
               >
-                30 ימי התנסות על חשבון הבית
+                נסו עכשיו בחינם
               </SoftCta>
             </div>
           </Stagger>

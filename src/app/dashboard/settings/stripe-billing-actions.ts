@@ -39,6 +39,7 @@ import {
   syncStripeSeats,
 } from "@/lib/stripe/subscription";
 import { teamActiveSeats } from "@/lib/entitlements/seats";
+import { trialAlreadyUsed } from "@/lib/billing/team-scope";
 
 /**
  * Re-exported rather than redeclared. It was a hand-copied duplicate of
@@ -83,6 +84,19 @@ export async function createStripeCheckoutAction(input: {
   const admin = tryCreateAdminClient();
   if (!admin) return { ok: false, error: "השירות אינו זמין כרגע." };
 
+  const mode = input.mode ?? "immediate";
+
+  // The paywall only offers the trial when `trialAvailable()` says so, but the
+  // browser chooses `mode` — so a crafted call could otherwise open a second
+  // free month for someone who already had theirs. Tranzila refuses the same
+  // case in its provisioner.
+  if (mode === "trial" && (await trialAlreadyUsed(admin, userId))) {
+    return {
+      ok: false,
+      error: "תקופת הניסיון כבר נוצלה בחשבון זה. ניתן לבחור מסלול בתשלום.",
+    };
+  }
+
   const profile = await getCurrentProfile();
 
   return createStripeCheckoutSession(admin, {
@@ -90,9 +104,13 @@ export async function createStripeCheckoutAction(input: {
     userId,
     plan: input.plan,
     cadence: input.cadence as Cadence,
-    mode: input.mode ?? "immediate",
-    email,
+    mode,
+    // Dev Corrections (10) §2 — what signup and onboarding already collected.
+    // The auth email is the one the user verified by OTP, so it wins; the
+    // profile's copy is only a fallback.
+    email: email || profile?.email?.trim() || undefined,
     name: profile?.full_name ?? undefined,
+    phone: profile?.phone?.trim() || undefined,
   });
 }
 

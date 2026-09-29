@@ -16,6 +16,7 @@ import {
 import { reconcileTranzilaCheckoutAction } from "@/app/dashboard/settings/billing-actions";
 import { HostedFieldsCheckoutModal } from "@/components/dashboard/HostedFieldsCheckoutModal";
 import { StripeCheckoutDialog } from "@/components/dashboard/StripeCheckoutDialog";
+import { TrialPaywall } from "@/components/dashboard/TrialPaywall";
 import {
   createStripeCheckoutAction,
   reconcileStripeCheckoutAction,
@@ -36,16 +37,18 @@ import { Spinner } from "@/components/ui/Spinner";
  * gated user can reach, so it has to be self-sufficient: plans, checkout, and
  * a way out (sign out).
  *
- * The plans themselves are `PlanPicker` — the same block Settings → Billing
- * shows behind "שדרוג". Only the headline changes, across three states that
- * mirror `resolveBillingGate`:
- *   - `canStartTrial` — the one free trial is still unclaimed (typically a
- *     member who joined another team and has now switched into one of their
- *     own, which onboarding never showed a trial for).
- *   - `graceSpent` — the team imported its CRM and chose "pay later", and has
- *     now used up the granted actions. They never lapsed, so the copy names
- *     what they got rather than implying something expired on them.
- *   - otherwise — no active subscription.
+ * Three screens, mirroring `resolveBillingGate`:
+ *   - `canStartTrial` (owner) — the one free trial is still unclaimed, so the
+ *     wall is `TrialPaywall`, the same Basic-plan trial offer onboarding ends
+ *     on (Dev Corrections (10) §1). Typically someone who skipped past
+ *     onboarding's offer, or who joined another team first and has now
+ *     switched into one of their own.
+ *   - otherwise (owner) — `PlanPicker`, the same block Settings → Billing
+ *     shows behind "שדרוג", to buy a plan outright. Its headline names a spent
+ *     "pay later" grant (`graceSpent`) when that is why they are here: they
+ *     never lapsed, so the copy names what they got rather than implying
+ *     something expired on them.
+ *   - a non-owner — who to ask, since only the owner can pay.
  */
 export function BillingPaywall({
   canStartTrial = false,
@@ -93,10 +96,12 @@ export function BillingPaywall({
     // and comes back to /dashboard, where the layout re-evaluates access and
     // renders the real shell instead of this wall.
     if (stripeActive) {
+      // Immediate: a trial-eligible owner never reaches the plan picker (they
+      // get `TrialPaywall` above), so every purchase from here is a paid one.
       const res = await createStripeCheckoutAction({
         plan,
         cadence,
-        mode: canStartTrial ? "trial" : "immediate",
+        mode: "immediate",
       });
       setBusy(false);
       if (!res.ok) {
@@ -114,13 +119,11 @@ export function BillingPaywall({
       const res = await createHostedFieldsCheckoutAction({
         plan,
         cadence,
-        // Explicit on both branches. Leaving it undefined would let
-        // TRANZILA_TRIAL_ENABLED pick "trial" for someone who already spent
-        // theirs, and the server would then refuse the checkout outright
-        // rather than selling them the plan. Trial checkout only tokenises
-        // the card; the first charge lands when the trial ends, and the
-        // server re-checks eligibility so a stale page cannot mint a second.
-        mode: canStartTrial ? "trial" : "immediate",
+        // Explicit, never left undefined: that would let TRANZILA_TRIAL_ENABLED
+        // pick "trial" for someone who already spent theirs, and the server
+        // would then refuse the checkout outright rather than selling them
+        // the plan.
+        mode: "immediate",
       });
       if (res.ok) setCheckout(res);
       else setError(res.error);
@@ -175,19 +178,14 @@ export function BillingPaywall({
     window.location.assign("/dashboard?tranzila=success");
   };
 
+  // Plan-picker copy only: a trial-eligible owner gets `TrialPaywall` instead.
   const title = graceSpent
     ? "זה הזמן להוסיף אמצעי תשלום"
-    : canStartTrial
-      ? "יש לנו מסלול שמתאים לך!"
-      : "נדרש מנוי פעיל כדי להמשיך";
+    : "נדרש מנוי פעיל כדי להמשיך";
 
   const subtitle = graceSpent
-    ? canStartTrial
-      ? `השתמשת ב-${grace?.actionLimit ?? 0} הפעולות הראשונות ללא כרטיס. הוסיפו כרטיס לאימות כדי להמשיך — 30 הימים הראשונים ללא עלות, והנתונים שייבאת נשארים במקומם.`
-      : "השתמשת בתקופת ההתנסות ללא כרטיס. בחרו מסלול כדי להמשיך — הנתונים שייבאת נשארים במקומם."
-    : canStartTrial
-      ? "גישה מלאה לכל הכלים המתקדמים שלנו, והפכו את העסק שלך למכונת מכירות משומנת שעובדת בשבילך."
-      : "המנוי שלך אינו פעיל. בחרו מסלול כדי להמשיך להשתמש במערכת.";
+    ? "השתמשת בתקופת ההתנסות ללא כרטיס. בחרו מסלול כדי להמשיך — הנתונים שייבאת נשארים במקומם."
+    : "המנוי שלך אינו פעיל. בחרו מסלול כדי להמשיך להשתמש במערכת.";
 
   // The wall must never be shown to someone whose payment is mid-write: this
   // is the one moment it is actively wrong, and it is also the moment a
@@ -210,6 +208,45 @@ export function BillingPaywall({
           </div>
         </div>
       </div>
+    );
+  }
+
+  // Dev Corrections (10) §1 — whoever can still start the trial is sold the
+  // trial, not a plan grid: the same screen onboarding ends on, so an owner
+  // who reaches the wall a click after onboarding meets the same offer. The
+  // plan picker below stays for everyone who has already had their trial.
+  if (context.isOwner && canStartTrial) {
+    return (
+      <TrialPaywall
+        notice={
+          graceSpent
+            ? `השתמשת ב-${grace?.actionLimit ?? 0} הפעולות הראשונות ללא כרטיס. הנתונים שייבאת נשארים במקומם.`
+            : null
+        }
+        footer={
+          <div
+            dir="rtl"
+            className="flex flex-col items-center gap-6 px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]"
+          >
+            {error && (
+              <p
+                role="alert"
+                className="text-center text-[13px] font-medium text-[var(--color-error)]"
+              >
+                {error}
+              </p>
+            )}
+            {context.teams.length > 1 && (
+              <TeamSwitchPanel
+                teams={context.teams}
+                currentTeamId={context.teamId}
+                isOwner
+              />
+            )}
+            <SignOutLink />
+          </div>
+        }
+      />
     );
   }
 
@@ -237,7 +274,7 @@ export function BillingPaywall({
               // of this screen. Passing a lapsed subscription's plan id here
               // would grey out the very plan they need to renew.
               currentPlanId={null}
-              paidCta={canStartTrial ? "trial" : "select"}
+              paidCta="select"
               busy={busy}
               onSelect={(plan, cadence) => void startCheckout(plan, cadence)}
             />
@@ -269,14 +306,7 @@ export function BillingPaywall({
         {/* A paywall with no exit is a trap: the account menu lives in the
             header we are replacing, so sign-out has to be offered here. */}
         <footer className="flex shrink-0 items-center justify-center pt-4">
-          <form action="/auth/signout" method="post">
-            <button
-              type="submit"
-              className="text-[13px] font-medium text-[var(--color-fg-muted)] underline underline-offset-4 transition-colors hover:text-[var(--color-fg)]"
-            >
-              התנתקות
-            </button>
-          </form>
+          <SignOutLink />
         </footer>
       </div>
 
@@ -312,6 +342,19 @@ export function BillingPaywall({
         />
       )}
     </div>
+  );
+}
+
+function SignOutLink() {
+  return (
+    <form action="/auth/signout" method="post">
+      <button
+        type="submit"
+        className="text-[13px] font-medium text-[var(--color-fg-muted)] underline underline-offset-4 transition-colors hover:text-[var(--color-fg)]"
+      >
+        התנתקות
+      </button>
+    </form>
   );
 }
 

@@ -68,6 +68,7 @@ export async function createStripeCheckoutSession(
     mode: CheckoutMode;
     email?: string;
     name?: string;
+    phone?: string;
   },
 ): Promise<StripeCheckoutResult> {
   try {
@@ -76,6 +77,7 @@ export async function createStripeCheckoutSession(
     const customerId = await ensureStripeCustomer(admin, args.teamId, {
       email: args.email,
       name: args.name,
+      phone: args.phone,
       userId: args.userId,
     });
 

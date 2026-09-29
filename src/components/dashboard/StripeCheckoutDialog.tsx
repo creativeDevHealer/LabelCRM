@@ -1,17 +1,16 @@
 "use client";
 
 import * as React from "react";
-import {
-  loadStripe,
-  type Stripe,
-  type StripeCheckoutSession,
-  type StripeCheckoutLoadActionsSuccess,
-  type StripeCheckoutExpressCheckoutElementOptions,
-  type StripeCheckoutPaymentElementOptions,
-  type StripeExpressCheckoutElementConfirmEvent,
+import type {
+  Stripe,
+  StripeCheckoutSession,
+  StripeCheckoutLoadActionsSuccess,
+  StripeCheckoutExpressCheckoutElementOptions,
+  StripeCheckoutPaymentElementOptions,
+  StripeExpressCheckoutElementConfirmEvent,
 } from "@stripe/stripe-js";
 import { ButtonSpinner } from "@/components/ui/Spinner";
-import { stripePublishableKey } from "@/lib/stripe/config";
+import { getStripeJs } from "@/lib/stripe/browser";
 
 /**
  * Stripe checkout, rendered in Hebrew inside a Label dialog.
@@ -37,23 +36,6 @@ import { stripePublishableKey } from "@/lib/stripe/config";
  * choice and opens straight onto the card form, so nobody is shown a lone
  * button that merely reveals the only option there is.
  */
-
-/**
- * `loadStripe` must be called OUTSIDE the component: calling it during render
- * yields a new promise on every pass, and each one loads a fresh Stripe.
- *
- * The locale is the entire reason this dialog exists — see the header. It is
- * fixed to `he` rather than `auto` because the app is Hebrew-only; `auto`
- * would hand an English-browser user in Israel an English payment form inside
- * an otherwise Hebrew screen.
- */
-let stripePromise: Promise<Stripe | null> | null = null;
-function getStripeJs(): Promise<Stripe | null> | null {
-  const key = stripePublishableKey();
-  if (!key) return null;
-  stripePromise ??= loadStripe(key, { locale: "he" });
-  return stripePromise;
-}
 
 type CheckoutSdk = ReturnType<Stripe["initCheckoutElementsSdk"]>;
 
