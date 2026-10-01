@@ -769,6 +769,44 @@ export async function watchGoogleCalendarEvents(opts: {
   return json;
 }
 
+/** Stop a push-notification channel. Takes the access token explicitly
+ *  because it runs during disconnect, after the stored config is gone. */
+export async function stopGoogleWatchChannel(opts: {
+  accessToken: string;
+  channelId: string;
+  resourceId: string;
+}): Promise<void> {
+  const resp = await fetch("https://www.googleapis.com/calendar/v3/channels/stop", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${opts.accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ id: opts.channelId, resourceId: opts.resourceId }),
+  });
+  // 404 = the channel already expired, which is the outcome we wanted.
+  if (!resp.ok && resp.status !== 404) {
+    throw new Error(`Google channel stop failed: ${resp.status}`);
+  }
+}
+
+/**
+ * Revoke Label's grant at Google. Revoking the refresh token ends the whole
+ * grant — calendar, tasks and gmail.send alike — so the account stops listing
+ * Label under its third-party access, as if it had never been connected.
+ */
+export async function revokeGoogleToken(token: string): Promise<void> {
+  const resp = await fetch("https://oauth2.googleapis.com/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }).toString(),
+  });
+  // 400 invalid_token = already revoked or expired: nothing left to revoke.
+  if (!resp.ok && resp.status !== 400) {
+    throw new Error(`Google token revoke failed: ${resp.status}`);
+  }
+}
+
 /* -------------------- Utilities -------------------- */
 
 function parseEmailFromIdToken(idToken: string): string | undefined {

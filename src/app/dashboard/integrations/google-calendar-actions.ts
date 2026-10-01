@@ -2,7 +2,6 @@
 
 import { revalidatePath } from "next/cache";
 import {
-  disconnectGoogleCalendar,
   getGoogleCalendarConfig,
   listGoogleCalendarList,
   listGoogleEvents,
@@ -28,7 +27,6 @@ import {
   listCalendarEvents,
   createCalendarEvent,
   createCalendar,
-  deleteCalendarEventsBySource,
   listCalendars,
   updateCalendarEvent,
 } from "@/lib/db/calendars";
@@ -99,19 +97,13 @@ export async function getGoogleCalendarStatusAction(): Promise<{
 }
 
 /**
- * Spec 9.1 — disconnect AND clean up. The expected UX is that
- * Google events disappear from the CRM when the user disconnects;
- * otherwise stale data sits forever. We delete every event tagged
- * `source = 'google'` for this user.
+ * Disconnect Google from the calendar screen. All the logic — what is removed,
+ * what is kept, ordering — lives in `disconnectGoogleAccount`, which the
+ * integrations screen calls too, so the two entry points cannot drift apart
+ * again (the integrations one used to drop only the token row).
  *
- * Returns `deleted` so the UI can show "X events removed".
- *
- * `purgeAll` (default false): also delete events whose source tag is
- * MISSING or EMPTY-STRING (not 'local' and not 'google'). These rows
- * date back to a pre-spec-9.1 state where the sync didn't tag rows
- * correctly. Without this flag they survive disconnect because none
- * of the three phase filters match them. Caller (CalendarView's
- * disconnect dialog) prompts the user to confirm before passing true.
+ * Returns `deleted` so the UI can show "X events removed". `purgeAll` adds the
+ * opt-in sweep of pre-spec-9.1 rows with no source tag.
  */
 export async function disconnectGoogleCalendarAction(opts?: {
   purgeAll?: boolean;
@@ -123,56 +115,14 @@ export async function disconnectGoogleCalendarAction(opts?: {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   try {
-    const cleanup = await deleteCalendarEventsBySource("google");
-    let total = cleanup.deleted ?? 0;
-
-    // Aggressive sweep — catches legacy / mistagged rows that slip
-    // through the source='google' + external_id-IS-NOT-NULL filters.
-    // Skipped unless the user explicitly asked for "remove all".
-    if (opts?.purgeAll) {
-      const supabase = await createClient();
-      const { data: claims } = await supabase.auth.getClaims();
-      const userId = claims?.claims?.sub;
-      if (userId) {
-        const { count } = await supabase
-          .from("calendar_events")
-          .delete({ count: "exact" })
-          .eq("user_id", userId)
-          // Anything NOT explicitly tagged "local" — covers NULL,
-          // empty-string, "google", or any other accidental value.
-          .or("source.is.null,source.neq.local");
-        total += count ?? 0;
-      }
-    }
-
-    // Also wipe the Google-mirror CALENDARS themselves (not just
-    // their events). A "calendar mirror" is any calendars row
-    // tagged with external_calendar_id — local CRM-only calendars
-    // leave that column NULL and are preserved. Events under the
-    // mirror calendars get deleted by FK cascade (and by the
-    // deleteCalendarEventsBySource step above belt-and-suspenders).
-    {
-      const supabase = await createClient();
-      const { data: claims } = await supabase.auth.getClaims();
-      const userId = claims?.claims?.sub;
-      if (userId) {
-        await supabase
-          .from("calendars")
-          .delete()
-          .eq("user_id", userId)
-          .not("external_calendar_id", "is", null);
-      }
-    }
-
-    await disconnectGoogleCalendar();
-    // Unified "Google" connection — drop the mirrored Gmail row too so the
-    // email broadcast channel disconnects alongside calendar.
-    const { disconnectUserIntegration } = await import("@/lib/db/integrations");
-    await disconnectUserIntegration("gmail");
+    const { disconnectGoogleAccount } = await import(
+      "@/lib/google-calendar/disconnect"
+    );
+    const { deleted } = await disconnectGoogleAccount(opts);
     revalidatePath("/dashboard/integrations");
     revalidatePath("/dashboard/calendar");
     revalidatePath("/dashboard/broadcast");
-    return { ok: true, deleted: total };
+    return { ok: true, deleted };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "unknown" };
   }

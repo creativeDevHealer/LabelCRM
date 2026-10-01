@@ -43,6 +43,23 @@ export async function disconnectIntegrationAction(
 ): Promise<{ error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  // Google is one connection (calendar + tasks + Gmail send) and disconnecting
+  // it must also remove what it imported. This path used to delete only the
+  // token row, leaving every Google calendar and meeting behind.
+  if (integrationId === "google-calendar" || integrationId === "gmail") {
+    try {
+      const { disconnectGoogleAccount } = await import(
+        "@/lib/google-calendar/disconnect"
+      );
+      await disconnectGoogleAccount();
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : "הניתוק נכשל" };
+    }
+    revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard/broadcast");
+    touch();
+    return {};
+  }
   const res = await disconnectUserIntegration(integrationId);
   if (!res.error) touch();
   return res;

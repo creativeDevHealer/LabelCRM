@@ -12,6 +12,7 @@ import { LeadWebhooksPanel } from "@/components/dashboard/LeadWebhooksPanel";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 
 /**
  * Per-integration detail / configuration dialog.
@@ -184,6 +185,7 @@ function ConfigPane({
 }) {
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [confirmGoogle, setConfirmGoogle] = React.useState(false);
 
   const setConnected = (config: Record<string, unknown>) => {
     onConnectionChange({
@@ -203,16 +205,24 @@ function ConfigPane({
     });
   };
 
-  const handleDisconnect = async () => {
+  const runDisconnect = async () => {
     setSubmitting(true);
     const res = await disconnectIntegrationAction(integration.id);
     setSubmitting(false);
+    setConfirmGoogle(false);
     if (res.error) {
       setError(res.error);
       return;
     }
     setDisconnected();
     onClose();
+  };
+
+  // Disconnecting Google also removes its calendars and imported meetings,
+  // so it is confirmed first — same wording as the calendar screen.
+  const handleDisconnect = () => {
+    if (integration.id === "google-calendar") setConfirmGoogle(true);
+    else void runDisconnect();
   };
 
   const heading = "פרטי התחברות";
@@ -239,19 +249,38 @@ function ConfigPane({
   // ---------- OAuth ----------
   if (integration.setup?.type === "oauth") {
     return (
-      <OAuthPane
-        integration={integration}
-        heading={heading}
-        submitting={submitting}
-        setSubmitting={setSubmitting}
-        error={error}
-        setError={setError}
-        onConnected={(cfg) => {
-          setConnected(cfg);
-          onClose();
-        }}
-        onDisconnect={handleDisconnect}
-      />
+      <>
+        <OAuthPane
+          integration={integration}
+          heading={heading}
+          submitting={submitting}
+          setSubmitting={setSubmitting}
+          error={error}
+          setError={setError}
+          onConnected={(cfg) => {
+            setConnected(cfg);
+            onClose();
+          }}
+          onDisconnect={handleDisconnect}
+        />
+        <ConfirmDialog
+          open={confirmGoogle}
+          title="לנתק את חשבון Google?"
+          body={
+            <>
+              יומני Google והאירועים שיובאו מהם יוסרו מ-Label, וגם שליחת
+              תפוצות המייל מהכתובת שלך תנותק.
+              <br />
+              פגישות שנוצרו ב-Label יישארו.
+            </>
+          }
+          confirmLabel="ניתוק"
+          tone="danger"
+          busy={submitting}
+          onConfirm={() => void runDisconnect()}
+          onCancel={() => setConfirmGoogle(false)}
+        />
+      </>
     );
   }
 

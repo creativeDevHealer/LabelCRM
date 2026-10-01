@@ -306,9 +306,9 @@ export function CalendarView({
       title: "לנתק את חשבון Google Calendar?",
       body: (
         <>
-          אירועים שיובאו מ-Google יוסרו מה-CRM.
+          יומני Google והאירועים שיובאו מהם יוסרו מ-Label.
           <br />
-          אירועים שנוצרו ב-CRM יישארו.
+          פגישות שנוצרו ב-Label יישארו.
         </>
       ),
       confirmLabel: "ניתוק",
@@ -340,49 +340,10 @@ export function CalendarView({
       ]);
       setEvents(fresh);
       setCalendars(freshCalendars);
-
-      // If the smart delete didn't remove anything but events are
-      // still hanging around (mistagged legacy rows), offer the
-      // user a one-click sweep that takes out everything not
-      // explicitly tagged as a local CRM event.
-      const remainingGoogleish = fresh.filter(
-        (e) =>
-          e.source !== "local" ||
-          (e.externalId && e.externalId.length > 0),
-      );
-      if (removed === 0 && remainingGoogleish.length > 0) {
-        const ok = await confirm({
-          title: "נשארו אירועים מסונכרנים",
-          body: (
-            <>
-              Google Calendar נותק, אך נשארו{" "}
-              <span className="font-semibold text-[var(--color-fg)]">
-                {remainingGoogleish.length}
-              </span>{" "}
-              אירועים שנראים מסונכרנים. למחוק גם אותם?
-            </>
-          ),
-          confirmLabel: "מחיקת האירועים",
-          cancelLabel: "השארה",
-          tone: "danger",
-        });
-        if (ok) {
-          const purge = await disconnectGoogleCalendarAction({ purgeAll: true });
-          if (purge.error) {
-            setGcalMessage(`ניתוק נכשל: ${purge.error}`);
-          } else {
-            setGcalMessage(
-              `Google Calendar נותק — הוסרו ${purge.deleted ?? 0} אירועים`,
-            );
-            const [purgedEvents, purgedCalendars] = await Promise.all([
-              listCalendarEventsAction(),
-              listCalendarsAction(),
-            ]);
-            setEvents(purgedEvents);
-            setCalendars(purgedCalendars);
-          }
-        }
-      }
+      // No "events still look synced" follow-up any more: the disconnect
+      // classifies by where each meeting was created (lib/google-calendar/
+      // disconnect.ts), and the Label meetings it keeps deliberately retain
+      // their Google id — that prompt would have offered to delete them.
     } finally {
       setGcalLoading(false);
     }
