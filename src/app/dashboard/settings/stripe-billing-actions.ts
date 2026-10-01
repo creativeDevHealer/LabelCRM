@@ -34,6 +34,8 @@ import {
   type StripeCheckoutResult,
 } from "@/lib/stripe/checkout";
 import {
+  changeSubscriptionPlan,
+  findLiveSubscription,
   persistSubscription,
   readSubscription,
   syncStripeSeats,
@@ -86,6 +88,38 @@ export async function createStripeCheckoutAction(input: {
 
   const mode = input.mode ?? "immediate";
 
+  // Never open a second subscription next to a live one — that is how a
+  // "Basic trial → Growth" upgrade left the team on Basic AND billed for both.
+  // A plan change goes through `changeStripePlanAction`. If we got here anyway
+  // our row is stale (the paywall only checks out teams without access), so
+  // heal it from Stripe and send them back in instead of charging again.
+  let live: Awaited<ReturnType<typeof liveStripeSubscriptionFor>>;
+  try {
+    live = await liveStripeSubscriptionFor(admin, target.teamId);
+  } catch (err) {
+    // Fail closed: if we cannot tell whether they already pay, a second
+    // subscription is the worse outcome than a retry.
+    console.error(
+      "createStripeCheckoutAction: live subscription lookup failed",
+      err instanceof Error ? err.message : String(err),
+    );
+    return { ok: false, error: "פתיחת התשלום נכשלה. נסו שוב." };
+  }
+  if (live) {
+    const meta = live.metadata ?? {};
+    await persistSubscription(
+      admin,
+      target.teamId,
+      (meta.user_id as string) || userId,
+      readSubscription(live),
+    );
+    revalidatePath("/dashboard", "layout");
+    return {
+      ok: false,
+      error: "כבר קיים מנוי פעיל לחשבון. רעננו את הדף; שינוי מסלול נעשה מהגדרות החיוב.",
+    };
+  }
+
   // The paywall only offers the trial when `trialAvailable()` says so, but the
   // browser chooses `mode` — so a crafted call could otherwise open a second
   // free month for someone who already had theirs. Tranzila refuses the same
@@ -112,6 +146,102 @@ export async function createStripeCheckoutAction(input: {
     name: profile?.full_name ?? undefined,
     phone: profile?.phone?.trim() || undefined,
   });
+}
+
+/** The team's live Stripe subscription, if it has a Stripe customer at all. */
+async function liveStripeSubscriptionFor(
+  admin: NonNullable<ReturnType<typeof tryCreateAdminClient>>,
+  teamId: string,
+) {
+  const { data: row } = await admin
+    .from("billing_subscriptions")
+    .select("stripe_customer_id, stripe_subscription_id")
+    .eq("team_id", teamId)
+    .maybeSingle<{
+      stripe_customer_id: string | null;
+      stripe_subscription_id: string | null;
+    }>();
+  if (!row?.stripe_customer_id) return null;
+  return findLiveSubscription(
+    row.stripe_customer_id,
+    row.stripe_subscription_id,
+  );
+}
+
+/* ==========================================================================
+ * Plan change
+ * ======================================================================== */
+
+export type ChangePlanResult =
+  | { ok: true; subscription: BillingSubscription | null }
+  /** `needsCheckout` — there is no live Stripe subscription to change (e.g. a
+   *  legacy Tranzila subscriber), so the caller should open checkout. */
+  | { ok: false; error: string; needsCheckout?: boolean };
+
+/**
+ * Switch the team's live Stripe subscription to another plan / cadence, in
+ * place. See `changeSubscriptionPlan` for what is charged when.
+ */
+export async function changeStripePlanAction(input: {
+  plan: string;
+  cadence: string;
+}): Promise<ChangePlanResult> {
+  if (!isStripeConfigured()) {
+    return { ok: false, error: "מערכת התשלומים אינה מוגדרת בשרת." };
+  }
+  if (!isPaidPlan(input.plan) || !isCadence(input.cadence)) {
+    return { ok: false, error: "מסלול או מחזור חיוב לא תקינים." };
+  }
+  const target = await resolveBillingTeam();
+  if ("error" in target) return { ok: false, error: target.error };
+  const admin = tryCreateAdminClient();
+  if (!admin) return { ok: false, error: "השירות אינו זמין כרגע." };
+
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const callerId = (claims?.claims?.sub as string | undefined) ?? "";
+
+  try {
+    const live = await liveStripeSubscriptionFor(admin, target.teamId);
+    if (!live) return { ok: false, error: "", needsCheckout: true };
+
+    const current = readSubscription(live);
+    if (current.planId === input.plan && current.cadence === input.cadence) {
+      return { ok: false, error: "זה כבר המסלול הנוכחי שלך." };
+    }
+
+    const res = await changeSubscriptionPlan(
+      live.id,
+      input.plan,
+      input.cadence as Cadence,
+    );
+    if (!res.subscription) {
+      return {
+        ok: false,
+        error: /card|payment|declin/i.test(res.error ?? "")
+          ? "החיוב על ההפרש נדחה, והמסלול לא שונה. עדכנו את אמצעי התשלום ונסו שוב."
+          : "שינוי המסלול נכשל. נסו שוב.",
+      };
+    }
+
+    const meta = res.subscription.metadata ?? {};
+    const { error } = await persistSubscription(
+      admin,
+      target.teamId,
+      (meta.user_id as string) || callerId,
+      readSubscription(res.subscription),
+    );
+    if (error) return { ok: false, error };
+
+    revalidatePath("/dashboard", "layout");
+    return { ok: true, subscription: await getCurrentSubscription() };
+  } catch (err) {
+    console.error(
+      "changeStripePlanAction failed",
+      err instanceof Error ? err.message : String(err),
+    );
+    return { ok: false, error: "שינוי המסלול נכשל. נסו שוב." };
+  }
 }
 
 /**

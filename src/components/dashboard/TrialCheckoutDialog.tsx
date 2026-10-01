@@ -53,9 +53,14 @@ import {
 
 type CheckoutSdk = ReturnType<Stripe["initCheckoutElementsSdk"]>;
 
-/** The reference design's violet. Local to the paywall pair on purpose: the
- *  app's own `--color-primary` is the lighter periwinkle. */
-const ACCENT = "#6B4EFF";
+/** The app's `--color-primary` (globals.css), as literals: Stripe renders in
+ *  an iframe and cannot read the page's CSS variables. Keep in step with the
+ *  tokens — the paywall used to carry its own darker violet, and the client
+ *  flagged it as off-brand next to the rest of onboarding. */
+const ACCENT = "#8B9BFF";
+const ACCENT_SOFT = "#C8C0FB"; // --color-primary-soft
+const ACCENT_BG = "#F1EEFF"; // --color-primary-bg
+const ACCENT_GLOW = "rgba(139, 155, 255, 0.22)";
 
 /**
  * Close enough to the popup's own type and borders that Stripe's frame does
@@ -84,23 +89,23 @@ const APPEARANCE: Appearance = {
       boxShadow: "none",
       padding: "12px 14px",
     },
-    ".Tab:hover": { borderColor: "#CFC7FF" },
+    ".Tab:hover": { borderColor: ACCENT_SOFT },
     ".Tab--selected": {
       borderColor: ACCENT,
-      backgroundColor: "#F5F2FF",
+      backgroundColor: ACCENT_BG,
       boxShadow: `0 0 0 1px ${ACCENT}`,
     },
     ".Tab--selected:hover": { borderColor: ACCENT },
     ".Tab--selected:focus": {
       borderColor: ACCENT,
-      boxShadow: `0 0 0 1px ${ACCENT}, 0 0 0 4px rgba(107, 78, 255, 0.16)`,
+      boxShadow: `0 0 0 1px ${ACCENT}, 0 0 0 4px ${ACCENT_GLOW}`,
     },
     ".TabLabel--selected": { color: ACCENT },
     ".TabIcon--selected": { fill: ACCENT, color: ACCENT },
     ".Input": { border: "1px solid #E7E8EC", boxShadow: "none" },
     ".Input:focus": {
       borderColor: ACCENT,
-      boxShadow: "0 0 0 3px rgba(107, 78, 255, 0.14)",
+      boxShadow: `0 0 0 3px ${ACCENT_GLOW}`,
     },
   },
 };
@@ -325,7 +330,7 @@ export function TrialCheckoutDialog({
               type="button"
               onClick={onClose}
               disabled={submitting}
-              className="inline-flex items-center gap-1.5 justify-self-start rounded-lg px-1 py-1 text-[13.5px] font-medium text-[#5B5F73] outline-none transition-colors hover:text-[#0E1015] focus-visible:ring-2 focus-visible:ring-[#CFC7FF] disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 justify-self-start rounded-lg px-1 py-1 text-[13.5px] font-medium text-[#5B5F73] outline-none transition-colors hover:text-[#0E1015] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-40"
             >
               <ArrowRightIcon size={16} />
               <span>חזור</span>
@@ -341,7 +346,7 @@ export function TrialCheckoutDialog({
               onClick={onClose}
               disabled={submitting}
               aria-label="סגירה"
-              className="grid h-9 w-9 place-items-center justify-self-end rounded-full text-[#6B7280] outline-none transition-colors hover:bg-[#F3F4F8] focus-visible:ring-2 focus-visible:ring-[#CFC7FF] disabled:opacity-40"
+              className="grid h-9 w-9 place-items-center justify-self-end rounded-full text-[#6B7280] outline-none transition-colors hover:bg-[#F3F4F8] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-40"
             >
               <XIcon size={18} />
             </button>
@@ -371,7 +376,7 @@ export function TrialCheckoutDialog({
                   href="/terms"
                   target="_blank"
                   rel="noreferrer"
-                  className="font-medium text-[#5B3FE0] underline underline-offset-2"
+                  className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
                 >
                   תנאי השימוש
                 </a>{" "}
@@ -380,7 +385,7 @@ export function TrialCheckoutDialog({
                   href="/privacy"
                   target="_blank"
                   rel="noreferrer"
-                  className="font-medium text-[#5B3FE0] underline underline-offset-2"
+                  className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
                 >
                   מדיניות הפרטיות
                 </a>{" "}
@@ -428,10 +433,7 @@ export function TrialCheckoutDialog({
                 type="button"
                 onClick={() => void confirm()}
                 disabled={!formReady || submitting}
-                className="mt-5 inline-flex h-[52px] w-full items-center justify-center gap-2 rounded-2xl text-[16px] font-semibold text-white shadow-[0_12px_28px_-12px_rgba(91,63,224,0.8)] outline-none transition-[filter,opacity] hover:brightness-110 focus-visible:ring-4 focus-visible:ring-[#CFC7FF] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:brightness-100"
-                style={{
-                  background: "linear-gradient(180deg, #7A5CFF 0%, #5B3FE0 100%)",
-                }}
+                className="mt-5 inline-flex h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-[var(--color-primary)] text-[16px] font-semibold text-white shadow-[0_12px_28px_-12px_rgba(139,155,255,0.8)] outline-none transition-[filter,opacity] hover:brightness-105 focus-visible:ring-4 focus-visible:ring-[var(--color-primary-soft)] disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:brightness-100"
               >
                 {submitting ? <ButtonSpinner loading /> : null}
                 <span>התחילו עכשיו בחינם</span>
@@ -474,7 +476,7 @@ function PlanSummary({
           className="h-6 w-auto select-none"
           draggable={false}
         />
-        <span className="rounded-full bg-[#ECE8FF] px-3 py-1 text-[12px] font-semibold text-[#5B3FE0]">
+        <span className="rounded-full bg-[var(--color-primary-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--color-primary-strong)]">
           החבילה הבסיסית
         </span>
       </div>

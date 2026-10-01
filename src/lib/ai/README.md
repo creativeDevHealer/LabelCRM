@@ -6,9 +6,9 @@ This folder contains the OpenAI integration that powers `/dashboard/assistant`.
 
 | Spec | Implemented |
 |---|---|
-| 16.1 Architecture awareness | ✅ System prompt + tool descriptions cover the full entity graph (contacts, tasks, meetings, pipeline, documents, activity, notifications) |
+| 16.1 Architecture awareness | ✅ System prompt + tool descriptions cover contacts (incl. activity notes via `contacts_get`), tasks, meetings, pipeline, documents and WhatsApp conversations. Not readable: custom fields, team members, broadcasts, notifications. Google-synced meetings are withheld by design (`workspace-isolation.ts`) |
 | 16.2 CRM Operator (perform actions) | ✅ Tool registry exposes `tasks_create/update`, `pipelines_create_item/update_item`, `meetings_create`, `contacts_create_note`, `system_create_self_notification` |
-| 16.3 Confirmation before execution | ✅ Enforced via the system prompt: model is instructed to describe + confirm before any MUTATING tool call |
+| 16.3 Confirmation before execution | ✅ Enforced in code: every tool in `MUTATING_TOOLS` (`confirmation.ts`) is refused without `userConfirmed: true`; the system prompt tells the model to describe + ask first |
 | 16.4 Autonomous documentation | ✅ `contacts_create_note` lets the model add activity entries after actions |
 | 16.5 Voice input | ✅ Two-tier in `AssistantChat.tsx` → `VoiceMicButton`: records via `MediaRecorder` and transcribes server-side through OpenAI Whisper (`transcribeAudioAction`), falling back to the browser Web Speech API (Hebrew `he-IL`) when recording is unavailable. Mic shows a red pulsing dot while recording and a spinner while Whisper runs. |
 | 16.6 Context awareness | ✅ Full conversation history (`ChatTurn[]`) round-trips with every action call, including tool-call/tool-result turns the model needs but the UI doesn't render |
@@ -52,7 +52,7 @@ refresh control and re-generates whenever the date range changes.
 |---|---|
 | 16.12 Whisper Intelligence | ✅ **Voice transcription shipped** (`transcribeAudioAction` → `whisper-1`). Still open as a follow-up: an audio *upload* pipeline for meeting recordings + a place to surface transcripts/summaries (proposed: a "Recording" tab on the meeting drawer). The transcription primitive it would build on is now in place. |
 | 16.13 Voice Center Intelligence | ⚠️ **Not implemented** — needs external infra. Requires a telephony provider integration (Twilio / Vonage / Israeli equivalent) to deliver call recordings. Once recordings arrive as MP3/WAV URLs, the Whisper action can consume them and the chat model can fire CRM updates from the summary. Blocked on provider credentials. |
-| 16.14 WhatsApp Intelligence | ⚠️ **Not implemented** — needs external infra. Requires WhatsApp Business API access (Meta) or a provider like 360dialog / Twilio, plus a `wa_conversations` table. Once threads land, the chat model can summarise / detect intent via plain prompting — no new tool primitives needed. Blocked on provider credentials. |
+| 16.14 WhatsApp Intelligence | ✅ **Read access shipped** — `whatsapp_list_chats` / `whatsapp_get_conversation` read the WAHA inbox (`whatsapp_chats` / `whatsapp_messages`) without marking chats read, gated on the plan's `whatsapp` feature. Chats match contacts by canonical phone (`lib/whatsapp/phone.ts`, the twin of SQL `normalise_il_phone`). Sending from the assistant is not implemented. |
 
 ## Required env vars
 
@@ -65,7 +65,7 @@ Add `OPENAI_API_KEY=sk-...` to `.env.local` and restart `next dev`.
 
 ## How to add a new CRM action
 
-1. Add a tool definition to `CRM_TOOLS` in `tools.ts` with a clear `name`, `description`, and JSON-schema `parameters`. Naming convention: `<domain>.<action>`.
+1. Add a tool definition to `CRM_TOOLS` in `tools.ts` with a clear `name`, `description`, and JSON-schema `parameters`. Naming convention: `<domain>_<action>` (OpenAI rejects dots).
 2. Add a case to the `switch` in `executeToolCall` that calls your executor.
 3. Add the executor (`async function exec_*`) that calls into the existing DAL (`src/lib/db/*`) and returns `{ result, summary, mutated }`.
 

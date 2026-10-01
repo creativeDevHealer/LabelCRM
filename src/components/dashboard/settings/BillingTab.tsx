@@ -22,9 +22,11 @@ import {
   type PaidPlanId,
 } from "@/components/dashboard/PlanPicker";
 import { Skeleton } from "@/components/ui/Skeleton";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { CancellationFlowDialog } from "@/components/dashboard/settings/CancellationFlowDialog";
 import { PlanUsageCard } from "@/components/dashboard/settings/PlanUsageCard";
 import {
+  changeStripePlanAction,
   createStripeCheckoutAction,
   openStripePortalAction,
   reconcileStripeCheckoutAction,
@@ -83,6 +85,12 @@ export function BillingTab() {
   const [busy, setBusy] = React.useState(false);
   /** Client secret of an open Embedded Checkout session, or null. */
   const [stripeSecret, setStripeSecret] = React.useState<string | null>(null);
+  /** A plan change awaiting confirmation — subscribers change plan in place
+   *  rather than through a second checkout. */
+  const [pendingChange, setPendingChange] = React.useState<{
+    plan: PaidPlanId;
+    cadence: Cadence;
+  } | null>(null);
 
   const refresh = React.useCallback(async () => {
     const overview = await getBillingOverviewAction();
@@ -200,6 +208,40 @@ export function BillingTab() {
       });
     }
   }, [reconcileSession]);
+
+  const choosePlan = (plan: PaidPlanId, cadence: Cadence) => {
+    // A team already on a Stripe plan (trial included) changes it in place.
+    // Opening checkout here created a SECOND subscription beside the first —
+    // the team stayed on the old plan and was billed for both.
+    if (provider === "stripe" && subscriptionGrantsAccess(subscription)) {
+      setUpgradeOpen(false);
+      setMessage(null);
+      setPendingChange({ plan, cadence });
+      return;
+    }
+    void startCheckout(plan, cadence);
+  };
+
+  const confirmPlanChange = async () => {
+    if (!pendingChange) return;
+    const { plan, cadence } = pendingChange;
+    setBusy(true);
+    const res = await changeStripePlanAction({ plan, cadence });
+    setBusy(false);
+    setPendingChange(null);
+    if (!res.ok && res.needsCheckout) {
+      // Not on a live Stripe subscription after all (e.g. legacy Tranzila).
+      await startCheckout(plan, cadence);
+      return;
+    }
+    if (!res.ok) {
+      setMessage({ tone: "error", text: res.error });
+      return;
+    }
+    setSubscription(res.subscription);
+    await refresh();
+    setMessage({ tone: "ok", text: `המסלול עודכן לחבילת ${planName(plan)}.` });
+  };
 
   const startCheckout = async (plan: PaidPlanId, cadence: Cadence) => {
     setBusy(true);
@@ -526,9 +568,32 @@ export function BillingTab() {
           canStartTrial={canStartTrial}
           busy={busy}
           onClose={() => setUpgradeOpen(false)}
-          onSelect={(plan, cadence) => void startCheckout(plan, cadence)}
+          onSelect={choosePlan}
         />
       )}
+
+      <ConfirmDialog
+        open={pendingChange !== null}
+        title={
+          pendingChange
+            ? `מעבר לחבילת ${planName(pendingChange.plan)}`
+            : ""
+        }
+        body={
+          pendingChange && (
+            <PlanChangeSummary
+              plan={pendingChange.plan}
+              cadence={pendingChange.cadence}
+              subscription={subscription}
+              extraSeats={seats?.extraSeats ?? 0}
+            />
+          )
+        }
+        confirmLabel="אישור המעבר"
+        busy={busy}
+        onConfirm={() => void confirmPlanChange()}
+        onCancel={() => setPendingChange(null)}
+      />
 
       <StripeCheckoutDialog
         clientSecret={stripeSecret}
@@ -612,6 +677,52 @@ function InvoiceRow({ invoice }: { invoice: BillingInvoice }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** What confirming a plan change will charge — said before the click, since
+ *  for an active subscription the click itself bills the card on file. */
+function PlanChangeSummary({
+  plan,
+  cadence,
+  subscription,
+  extraSeats,
+}: {
+  plan: PaidPlanId;
+  cadence: Cadence;
+  subscription: BillingSubscription | null;
+  extraSeats: number;
+}) {
+  const target = BILLING_PLANS.find((p) => p.id === plan);
+  const raw = cadence === "yearly" ? target?.priceYearly : target?.priceMonthly;
+  const price =
+    raw == null ? "" : raw % 1 === 0 ? String(raw) : raw.toFixed(2);
+  const per = cadence === "yearly" ? "לשנה" : "לחודש";
+  const seatsNote = extraSeats > 0 ? ", בנוסף למשתמשים הפעילים הנוספים" : "";
+
+  if (subscription?.trialActive) {
+    return (
+      <>
+        המסלול יתעדכן מיד, ותקופת הניסיון ממשיכה עד{" "}
+        {fmtDate(subscription.trialEndsAt)} — לא יבוצע חיוב עכשיו. בסיום
+        הניסיון: <bdi>{price} ₪</bdi> {per}
+        {seatsNote}.
+      </>
+    );
+  }
+  return (
+    <>
+      המסלול יתעדכן מיד. ההפרש היחסי על יתרת תקופת החיוב הנוכחית יחויב (או
+      יזוכה) עכשיו
+      {subscription?.cardLast4 ? (
+        <>
+          {" "}
+          בכרטיס המסתיים ב-<bdi>{subscription.cardLast4}</bdi>
+        </>
+      ) : null}
+      . מהחידוש הבא: <bdi>{price} ₪</bdi> {per}
+      {seatsNote}.
+    </>
   );
 }
 

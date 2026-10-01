@@ -230,6 +230,33 @@ export async function getWhatsAppChat(id: string): Promise<WhatsAppChat | null> 
 }
 
 /**
+ * The team's 1:1 conversation with a number, by its canonical form (see
+ * `normaliseIlPhone`) — for the assistant, which is asked about a person, not
+ * a chat row. Reaches chats older than the inbox's 100-row list.
+ *
+ * Read-only: unlike opening a thread in the inbox, this never marks it read.
+ */
+export async function findWhatsAppChatByPhone(
+  phoneNormalised: string,
+): Promise<WhatsAppChat | null> {
+  if (!phoneNormalised || !(await crmReadAllowed())) return null;
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return null;
+  const supabase = await createClient();
+  const { data } = await supabase
+    .from("whatsapp_chats")
+    .select(CHAT_COLS)
+    .eq("team_id", teamId)
+    .eq("phone", phoneNormalised)
+    .order("last_message_at", { ascending: false, nullsFirst: false })
+    .limit(1)
+    .maybeSingle<ChatRow>();
+  if (!data) return null;
+  const [chat] = await attachContacts([toChat(data)], teamId);
+  return chat ?? null;
+}
+
+/**
  * Messages in a conversation, oldest first so the thread reads top-to-bottom.
  * `limit` caps the tail we load — long histories page from the newest end.
  */

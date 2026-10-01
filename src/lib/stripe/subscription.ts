@@ -415,6 +415,150 @@ async function ensureSeatProduct(): Promise<string> {
 }
 
 /* ==========================================================================
+ * Live subscriptions and plan changes
+ * ======================================================================== */
+
+/** Stripe statuses in which a subscription still grants access (mirrors
+ *  `accessLevelFor`) — i.e. the ones a second checkout would duplicate. */
+const LIVE_STATUSES: ReadonlySet<Stripe.Subscription.Status> = new Set([
+  "trialing",
+  "active",
+  "past_due",
+  "unpaid",
+]);
+
+export function isLiveSubscription(sub: Stripe.Subscription): boolean {
+  return LIVE_STATUSES.has(sub.status);
+}
+
+/**
+ * The customer's live subscription, asked of Stripe rather than our row.
+ *
+ * Our row can lag (a missed webhook, a success redirect that never ran), and
+ * deciding "does this team already pay us?" from a stale row is exactly how a
+ * team ended up with a Basic trial AND a Growth subscription side by side:
+ * the plan change opened a second Checkout instead of changing the first.
+ *
+ * Prefers `preferredId` (the one our row points at) when it is live, else the
+ * newest live one.
+ */
+export async function findLiveSubscription(
+  customerId: string,
+  preferredId?: string | null,
+): Promise<Stripe.Subscription | null> {
+  const res = await getStripe().subscriptions.list({
+    customer: customerId,
+    status: "all",
+    limit: 20,
+    expand: ["data.default_payment_method"],
+  });
+  const live = res.data
+    .filter(isLiveSubscription)
+    .sort((a, b) => b.created - a.created);
+  return live.find((s) => s.id === preferredId) ?? live[0] ?? null;
+}
+
+/**
+ * The Stripe Product a plan's inline Price hangs off, created on first use.
+ * Same reason as `ensureSeatProduct`: `subscriptions.update` only accepts a
+ * product id in `price_data`, never an inline product.
+ */
+async function ensurePlanProduct(plan: BillingPlanId): Promise<string> {
+  const stripe = getStripe();
+  const id = `label_plan_${plan}`;
+  try {
+    return (await stripe.products.retrieve(id)).id;
+  } catch {
+    return (await stripe.products.create({ id, name: planProductName(plan) }))
+      .id;
+  }
+}
+
+/**
+ * Move a live subscription to another plan and/or cadence IN PLACE.
+ *
+ *   trialing → the trial keeps running on the new plan; nothing is charged
+ *              now, and the first invoice at trial end is the new plan's.
+ *   active   → the change applies immediately and Stripe invoices the
+ *              prorated difference right away (a downgrade becomes a credit).
+ *              `error_if_incomplete` means a declined card rejects the change
+ *              instead of leaving the customer on a plan they did not pay for.
+ *
+ * Every item on a subscription must share one billing interval, so a cadence
+ * change re-prices the seat item too. A pending cancellation is cleared:
+ * choosing a new plan is choosing to stay.
+ */
+export async function changeSubscriptionPlan(
+  subscriptionId: string,
+  plan: BillingPlanId,
+  cadence: Cadence,
+): Promise<{ subscription?: Stripe.Subscription; error?: string }> {
+  try {
+    const stripe = getStripe();
+    const sub = await stripe.subscriptions.retrieve(subscriptionId);
+    const current = readSubscription(sub);
+    const { planItem, seatItem } = splitItems(sub, current.cadence);
+    if (!planItem) return { error: "subscription has no plan item" };
+
+    const interval = stripeInterval(cadence);
+    const planPrice = planPriceId(plan, cadence);
+    const items: Stripe.SubscriptionUpdateParams.Item[] = [
+      {
+        id: planItem.id,
+        quantity: 1,
+        ...(planPrice
+          ? { price: planPrice }
+          : {
+              price_data: {
+                currency: STRIPE_CURRENCY,
+                product: await ensurePlanProduct(plan),
+                unit_amount: toMinorUnits(planListAmount(plan, cadence)),
+                recurring: { interval },
+              },
+            }),
+      },
+    ];
+    if (seatItem && current.cadence !== cadence) {
+      const seatPrice = seatPriceId(cadence);
+      items.push({
+        id: seatItem.id,
+        quantity: seatItem.quantity ?? 0,
+        ...(seatPrice
+          ? { price: seatPrice }
+          : {
+              price_data: {
+                currency: STRIPE_CURRENCY,
+                product: await ensureSeatProduct(),
+                unit_amount: toMinorUnits(seatListAmount(cadence)),
+                recurring: { interval },
+              },
+            }),
+      });
+    }
+
+    const trialing = sub.status === "trialing";
+    const updated = await stripe.subscriptions.update(subscriptionId, {
+      items,
+      // `readSubscription` takes plan and cadence from here, not from prices.
+      metadata: { ...sub.metadata, plan_id: plan, cadence },
+      cancel_at_period_end: false,
+      ...(trialing
+        ? { proration_behavior: "none" as const }
+        : {
+            proration_behavior: "always_invoice" as const,
+            payment_behavior: "error_if_incomplete" as const,
+          }),
+      expand: ["default_payment_method"],
+    });
+    return { subscription: updated };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("changeSubscriptionPlan failed", subscriptionId, message);
+    return { error: message };
+  }
+}
+
+/* ==========================================================================
  * Seat changes (§12)
  * ======================================================================== */
 

@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { useRouter } from "next/navigation";
+import { reconcileStripeCheckoutAction } from "@/app/dashboard/settings/stripe-billing-actions";
 import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
 import { graceRemaining, subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import { BillingSuccessDialog } from "@/components/dashboard/BillingSuccessDialog";
@@ -36,6 +38,7 @@ export function BillingGuard({
   const [successVariant, setSuccessVariant] = React.useState<
     "trial" | "paid" | null
   >(null);
+  const router = useRouter();
   const trialActive = subscription?.trialActive === true;
 
   // Landing back from a successful checkout. Two params because two providers
@@ -51,17 +54,27 @@ export function BillingGuard({
   React.useEffect(() => {
     if (window.location.pathname !== "/dashboard") return;
     const url = new URL(window.location.href);
-    const status =
-      url.searchParams.get("tranzila") ?? url.searchParams.get("stripe");
+    const stripeStatus = url.searchParams.get("stripe");
+    const status = url.searchParams.get("tranzila") ?? stripeStatus;
     if (!status) return;
+    const sessionId = url.searchParams.get("session");
     url.searchParams.delete("tranzila");
     url.searchParams.delete("stripe");
     url.searchParams.delete("session");
     window.history.replaceState({}, "", url.toString());
     if (status === "success") {
       setSuccessVariant(trialActive ? "trial" : "paid");
+      // A checkout started from settings by a team that already has access
+      // lands here, not on the paywall that would otherwise reconcile it — so
+      // the new plan only appeared once the webhook arrived (and never on a
+      // machine Stripe cannot reach). Reconcile, then re-read the layout.
+      if (stripeStatus === "success" && sessionId) {
+        void reconcileStripeCheckoutAction(sessionId).then(() =>
+          router.refresh(),
+        );
+      }
     }
-  }, [trialActive]);
+  }, [trialActive, router]);
 
   if (!enforced) return null;
 
@@ -101,27 +114,8 @@ export function BillingGuard({
     );
   }
 
-  if (subscription?.trialActive) {
-    const days = daysUntil(subscription.trialEndsAt);
-    return (
-      <>
-        <div
-          dir="rtl"
-          className="flex items-center justify-center gap-2 bg-[var(--color-primary)]/10 px-4 py-1.5 text-[12.5px] font-medium text-[var(--color-primary)]"
-        >
-          <span>
-            {days != null && days > 0
-              ? `נותרו ${days} ימים לתקופת הניסיון`
-              : "תקופת הניסיון מסתיימת היום"}
-          </span>
-          <a href="/dashboard/settings?tab=billing" className="underline">
-            שדרוג עכשיו
-          </a>
-        </div>
-        {successDialog}
-      </>
-    );
-  }
-
+  // The trial countdown strip ("נותרו X ימים לתקופת הניסיון · שדרוג עכשיו")
+  // is intentionally not shown — removed at the client's request. Trial days
+  // remaining are still visible on the settings billing tab.
   return successDialog || null;
 }

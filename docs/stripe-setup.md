@@ -131,6 +131,19 @@ one file at that path, so **do not paste a Stripe file into that env var**. It
 would break PayPlus's Apple Pay and gain nothing for Stripe. Once PayPlus is
 retired, the env var and the route can go.
 
+**Checking registration from a terminal** (read-only). Run it with the key the
+site actually uses. A domain registered in live mode also shows up here with a
+test key:
+
+```
+curl https://api.stripe.com/v1/payment_method_domains -u sk_live_...:
+```
+
+Every host must be listed with `apple_pay.status` and `google_pay.status`
+`active`. On 2026-09-30 the account behind our test key listed only Stripe's own
+`js.stripe.com` / `checkout.stripe.com`, so no wallet button could render on
+uselabel.io. That is what Ron reported as "Apple Pay / Google Pay broken".
+
 Testing: Apple Pay with test keys needs a real card in Wallet (Stripe's test
 cards cannot be added to Wallet). Stripe's
 [wallet test page](https://docs.stripe.com/testing/wallets) explains why a

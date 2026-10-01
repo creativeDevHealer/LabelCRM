@@ -14,6 +14,8 @@ import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import crypto from "node:crypto";
 import { buildGoogleAuthUrl } from "@/lib/google-calendar/client";
+import { createClient } from "@/lib/supabase/server";
+import { googleSignInEmail } from "@/lib/auth/google-identity";
 
 // Dev Corrections §32-§35 — the onboarding integration steps bounce through
 // the same OAuth routes, so the allowlist covers /onboarding as well as
@@ -29,11 +31,18 @@ export async function GET(req: Request) {
     process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") || reqUrl.origin;
   const redirectUri = `${origin}/api/integrations/google-calendar/callback`;
 
+  // A user who signed in with Google gets that account pre-selected, so the
+  // connect is a single consent screen with no account chooser.
+  const supabase = await createClient();
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const loginHint = googleSignInEmail(claimsData?.claims) ?? undefined;
+
   const state = crypto.randomBytes(24).toString("hex");
   const url = buildGoogleAuthUrl({
     redirectUri,
     state,
     prompt: "consent",
+    loginHint,
   });
 
   // Resolve where to return after OAuth completes. Priority:

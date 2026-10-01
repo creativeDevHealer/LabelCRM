@@ -32,16 +32,30 @@ import {
 } from "@/lib/db/pipelines";
 import {
   listCalendarEvents,
+  listCalendarEventsLinkedTo,
   ensureDefaultCalendar,
   createCalendarEvent,
   deleteCalendarEvent,
 } from "@/lib/db/calendars";
 import {
+  getContact,
   listContacts,
   createContact,
   updateContact,
 } from "@/lib/db/contacts";
 import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
+import {
+  dateRangeBounds,
+  meetingOccurrencesBetween,
+} from "@/lib/ai/meeting-occurrences";
+import {
+  findWhatsAppChatByPhone,
+  getWhatsAppChat,
+  listWhatsAppChats,
+  listWhatsAppMessages,
+} from "@/lib/db/whatsapp";
+import { normaliseIlPhone } from "@/lib/whatsapp/phone";
+import { hasFeature } from "@/lib/entitlements/server";
 import {
   createdWindowBounds,
   isDueWithinWeek,
@@ -49,9 +63,13 @@ import {
   toZonedInstantIso,
   zonedDateIso,
 } from "@/lib/ai/time-window";
-import { createContactActivity } from "@/lib/db/contact-children";
+import {
+  createContactActivity,
+  getContactChildren,
+} from "@/lib/db/contact-children";
 import {
   listDocuments,
+  listDocumentsForContact,
   createDocument,
   updateDocument,
 } from "@/lib/db/documents";
@@ -75,6 +93,13 @@ const USER_CONFIRMED_PROP = {
 
 function siteOrigin(): string {
   return process.env.NEXT_PUBLIC_SITE_URL?.replace(/\/$/, "") ?? "";
+}
+
+/** The model's `limit`, bounded — it sometimes sends 0, a string, or 10000. */
+function clampLimit(raw: unknown, fallback: number, max = 100): number {
+  const n = Math.floor(Number(raw ?? fallback));
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(n, max);
 }
 
 /* ===========================================================================
@@ -118,7 +143,22 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
               "Filter by due date: 'overdue' (past due), 'today', 'this_week' (today through the next 7 days — use for 'my upcoming tasks'), or 'all'. Default 'all'. Filtered results are sorted by due date.",
             enum: ["overdue", "today", "this_week", "all"],
           },
-          limit: { type: "number", description: "Max results. Default 20." },
+          contactId: {
+            type: "string",
+            description:
+              "Only tasks linked to this contact (id from contacts_search). Use for 'what tasks are open for Dana'.",
+          },
+          contact: {
+            type: "string",
+            description:
+              "Only tasks whose linked contact/entity name contains this text — when you have a name but no id.",
+          },
+          assignee: {
+            type: "string",
+            description:
+              "Only tasks assigned to someone whose name contains this text. For 'my tasks', pass the user's first name.",
+          },
+          limit: { type: "number", description: "Max results. Default 20, max 100." },
         },
       },
     },
@@ -328,16 +368,31 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
     function: {
       name: "meetings_list",
       description:
-        "List calendar events / meetings. Use for 'what meetings do I have today/tomorrow/this week'.",
+        "List calendar events / meetings created in Label. Use for 'what meetings do I have today/tomorrow/this week', 'what did I have last Tuesday', 'when is my next meeting with Dana'. Repeating meetings are returned once per occurrence. Meetings synced from Google Calendar are never included (privacy) — see the result's `note`.",
       parameters: {
         type: "object",
         properties: {
           range: {
             type: "string",
             enum: ["today", "tomorrow", "this_week", "upcoming", "all"],
-            description: "'upcoming' = next 7 days. Default 'today'.",
+            description:
+              "'upcoming' = next 7 days. Default 'today'. Ignored when from/to are given.",
           },
-          limit: { type: "number", description: "Max results. Default 10." },
+          from: {
+            type: "string",
+            description:
+              "First day, YYYY-MM-DD (Israel date). Use with `to` for any other window, past or future.",
+          },
+          to: {
+            type: "string",
+            description: "Last day, YYYY-MM-DD, inclusive. Defaults to `from`.",
+          },
+          contact: {
+            type: "string",
+            description:
+              "Only meetings linked to this person — matched against the meeting's linked contact name and title.",
+          },
+          limit: { type: "number", description: "Max results. Default 10, max 100." },
         },
       },
     },
@@ -444,6 +499,63 @@ export const CRM_TOOLS: ChatCompletionTool[] = [
             type: "number",
             description:
               "Max rows returned. Default 20. `total` always reflects the full match count regardless of this.",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      // Client QA (2026-09-30) — "if the information exists inside Label, the
+      // assistant should be able to use it." Notes could be written
+      // (contacts_create_note) but never read back.
+      name: "contacts_get",
+      description:
+        "Everything Label holds on ONE contact: details, status, source, activity notes, linked tasks, projects, meetings, signature documents, and whether there is a WhatsApp conversation. Use for 'tell me about Dana', 'what's the latest with Dana', 'what did we write about him', 'what's her status'. Get the id from contacts_search first.",
+      parameters: {
+        type: "object",
+        properties: {
+          contactId: { type: "string" },
+        },
+        required: ["contactId"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "whatsapp_list_chats",
+      description:
+        "List the team's WhatsApp conversations (connected number), most recent first, with the last message, unread count and the matching CRM contact. Use for 'who wrote to me on WhatsApp', 'unread WhatsApp messages', 'recent WhatsApp chats'. Reading never marks a chat as read.",
+      parameters: {
+        type: "object",
+        properties: {
+          unreadOnly: { type: "boolean", description: "Only chats with unread messages." },
+          query: {
+            type: "string",
+            description: "Only chats whose name, contact name or phone contains this text.",
+          },
+          limit: { type: "number", description: "Default 20, max 100." },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "whatsapp_get_conversation",
+      description:
+        "Read the messages of ONE WhatsApp conversation, oldest first. Identify it by contactId (from contacts_search), by phone number, or by chatId (from whatsapp_list_chats). Use for 'what did Dana write on WhatsApp', 'summarise my WhatsApp with 050-1234567'. Reading never marks the chat as read.",
+      parameters: {
+        type: "object",
+        properties: {
+          contactId: { type: "string" },
+          phone: { type: "string", description: "Any format — 050-…, +972…" },
+          chatId: { type: "string" },
+          limit: {
+            type: "number",
+            description: "How many of the most recent messages. Default 30, max 100.",
           },
         },
       },
@@ -701,6 +813,12 @@ export async function executeToolCall(
         return await exec_contacts_search(cleanArgs);
       case "contacts_list":
         return await exec_contacts_list(cleanArgs);
+      case "contacts_get":
+        return await exec_contacts_get(cleanArgs);
+      case "whatsapp_list_chats":
+        return await exec_whatsapp_list_chats(cleanArgs);
+      case "whatsapp_get_conversation":
+        return await exec_whatsapp_get_conversation(cleanArgs);
       case "contacts_create":
         return await exec_contacts_create(cleanArgs);
       case "contacts_update":
@@ -750,11 +868,19 @@ export async function executeToolCall(
 async function exec_tasks_list(args: Record<string, unknown>): Promise<ToolCallResult> {
   const status = (args.status as string) ?? "open";
   const due = (args.due as string) ?? "all";
-  const limit = Number(args.limit ?? 20);
+  const limit = clampLimit(args.limit, 20);
+  const contactId = typeof args.contactId === "string" ? args.contactId.trim() : "";
+  const contact = typeof args.contact === "string" ? args.contact.trim().toLowerCase() : "";
+  const assignee = typeof args.assignee === "string" ? args.assignee.trim().toLowerCase() : "";
   const all = await listTasks();
   // Spec 8 §4.3 — the Israel date, not the server's (UTC on Vercel).
   const todayIso = zonedDateIso();
   const filtered = all.filter((t) => {
+    // Client QA (2026-09-30) — "which tasks are open for Dana?" had no filter
+    // to use, so the answer was whatever survived the newest-20 cut.
+    if (contactId && t.linkedContactId !== contactId) return false;
+    if (contact && !(t.linkedEntity ?? "").toLowerCase().includes(contact)) return false;
+    if (assignee && !(t.assignee ?? "").toLowerCase().includes(assignee)) return false;
     if (status === "open" && (t.status === "הושלם" || t.status === "בוטל"))
       return false;
     if (status === "done" && t.status !== "הושלם") return false;
@@ -1084,34 +1210,91 @@ async function exec_pipeline_update(args: Record<string, unknown>): Promise<Tool
 
 async function exec_meetings_list(args: Record<string, unknown>): Promise<ToolCallResult> {
   const range = (args.range as string) ?? "today";
-  const limit = Number(args.limit ?? 10);
+  const limit = clampLimit(args.limit, 10);
+  const from = typeof args.from === "string" ? args.from.trim() : "";
+  const to = typeof args.to === "string" ? args.to.trim() : "";
+  const contact = typeof args.contact === "string" ? args.contact.trim().toLowerCase() : "";
+
   // Limited Use / privacy policy: Google-synced events must never reach a
   // model provider. Filtered at the boundary — see workspace-isolation.
-  const events = withoutGoogleData(await listCalendarEvents());
+  let events = withoutGoogleData(await listCalendarEvents());
+  if (contact) {
+    events = events.filter(
+      (e) =>
+        e.linkedEntity.toLowerCase().includes(contact) ||
+        e.title.toLowerCase().includes(contact),
+    );
+  }
+
   // Spec 8 §4.3 — Israel days. `setHours(0)` on a UTC server started "today"
   // at 02:00/03:00 local and filed early-morning meetings under yesterday.
-  const { start, end } = meetingRangeBounds(range);
-  const filtered = events.filter((e) => {
-    const t = new Date(e.startsAt).getTime();
-    return t >= start && t < end;
-  });
-  filtered.sort(
-    (a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime(),
-  );
-  const trimmed = filtered.slice(0, limit).map((e) => ({
+  let bounds: { start: number; end: number };
+  if (from || to) {
+    const explicit = dateRangeBounds(from || to, to || from);
+    if (!explicit) {
+      return {
+        result: { error: "from / to must be YYYY-MM-DD dates" },
+        summary: "טווח תאריכים לא תקין",
+        mutated: false,
+      };
+    }
+    bounds = explicit;
+  } else {
+    bounds = meetingRangeBounds(range);
+  }
+
+  let rows: { event: (typeof events)[number]; startsAt: string; endsAt: string }[];
+  if (Number.isFinite(bounds.start) && Number.isFinite(bounds.end)) {
+    // Recurring meetings expanded into their occurrences, and meetings already
+    // under way counted — the same answer the calendar shows.
+    rows = meetingOccurrencesBetween(events, bounds.start, bounds.end);
+  } else {
+    // `all` has no window to expand into. Nearest to now first: sorting
+    // ascending used to hand back the ten OLDEST meetings ever booked.
+    const now = Date.now();
+    rows = events
+      .map((e) => ({ event: e, startsAt: e.startsAt, endsAt: e.endsAt }))
+      .sort(
+        (a, b) =>
+          Math.abs(Date.parse(a.startsAt) - now) - Math.abs(Date.parse(b.startsAt) - now),
+      );
+  }
+
+  const trimmed = rows.slice(0, limit).map(({ event: e, startsAt, endsAt }) => ({
     id: e.id,
     title: e.title,
-    startsAt: e.startsAt,
-    endsAt: e.endsAt,
+    startsAt,
+    endsAt,
+    allDay: e.allDay,
+    recurring: e.recurrence !== "none",
     linkedEntity: e.linkedEntity,
     location: e.location,
+    description: e.description ? e.description.slice(0, 300) : "",
   }));
   return {
-    result: { count: trimmed.length, total: filtered.length, meetings: trimmed },
+    result: {
+      count: trimmed.length,
+      total: rows.length,
+      meetings: trimmed,
+      note: GOOGLE_MEETINGS_NOTE,
+    },
     summary: `נמצאו ${trimmed.length} פגישות`,
     mutated: false,
   };
 }
+
+/**
+ * Client report (2026-09-30) — with Google Calendar connected, "what meetings
+ * do I have?" got "none": `withoutGoogleData` had dropped every synced meeting
+ * and the model read the empty list as an empty diary.
+ *
+ * Deliberately STATIC. Saying "N meetings were hidden", or even "some were",
+ * is a value derived from Google data, which the privacy policy promises never
+ * reaches the model. Nor can it key off the caller's Google connection: events
+ * are team-scoped, so a teammate's synced meetings are withheld too.
+ */
+const GOOGLE_MEETINGS_NOTE =
+  "This list contains only meetings created in Label. Meetings synced from Google Calendar are never shared with the assistant, for privacy. If the list is empty or a meeting the user mentions is missing, do NOT say they have no meetings — say you can only see meetings created in Label and that Google Calendar meetings are on the Calendar page (יומן).";
 
 async function exec_meetings_create(args: Record<string, unknown>): Promise<ToolCallResult> {
   const title = String(args.title ?? "").trim();
@@ -1229,12 +1412,21 @@ async function exec_contacts_search(args: Record<string, unknown>): Promise<Tool
     // Falling through to the list makes the honest answer the default.
     return exec_contacts_list({ limit: args.limit ?? 20 });
   }
-  const limit = Number(args.limit ?? 10);
+  const limit = clampLimit(args.limit, 10);
   const all = await listContacts();
+  // A number in any written form — "050-123-4567", "+972 50…", "0501234567" —
+  // compared in the canonical form the WhatsApp inbox matches on. Stripping
+  // only whitespace missed every stored number that had a dash in it.
+  const queryDigits = query.replace(/[^0-9]/g, "");
+  const queryPhone = queryDigits.length >= 7 ? normaliseIlPhone(queryDigits) : null;
   const matches = all.filter((c) => {
     const nameMatch = c.fullName.toLowerCase().includes(query);
     const emailMatch = c.email?.toLowerCase().includes(query);
-    const phoneMatch = c.phone?.replace(/\s/g, "").includes(query.replace(/\s/g, ""));
+    const phoneMatch = queryPhone
+      ? !!normaliseIlPhone(c.phone)?.includes(queryPhone)
+      : // A fragment ("the one ending 4567") — plain digit containment.
+        queryDigits.length >= 3 &&
+        (c.phone ?? "").replace(/[^0-9]/g, "").includes(queryDigits);
     const companyMatch = c.company?.toLowerCase().includes(query);
     return nameMatch || emailMatch || phoneMatch || companyMatch;
   });
@@ -1245,10 +1437,276 @@ async function exec_contacts_search(args: Record<string, unknown>): Promise<Tool
     phone: c.phone,
     company: c.company,
     type: c.type,
+    status: c.status,
   }));
   return {
     result: { count: trimmed.length, total: matches.length, contacts: trimmed },
     summary: `נמצאו ${trimmed.length} אנשי קשר`,
+    mutated: false,
+  };
+}
+
+const clip = (s: string | null | undefined, n: number) =>
+  !s ? "" : s.length > n ? `${s.slice(0, n)}…` : s;
+
+async function exec_contacts_get(args: Record<string, unknown>): Promise<ToolCallResult> {
+  const contactId = String(args.contactId ?? "").trim();
+  if (!contactId) {
+    return {
+      result: { error: "contactId is required — find it with contacts_search" },
+      summary: "פרטי איש קשר: חסר מזהה",
+      mutated: false,
+    };
+  }
+  const contact = await getContact(contactId);
+  if (!contact) {
+    return {
+      result: { error: "Contact not found" },
+      summary: "איש הקשר לא נמצא",
+      mutated: false,
+    };
+  }
+
+  const phone = normaliseIlPhone(contact.phone);
+  const [children, tasks, linkedEvents, documents, items, pipelines, whatsappIncluded] =
+    await Promise.all([
+      getContactChildren(contactId),
+      listTasks(),
+      listCalendarEventsLinkedTo(contact.fullName),
+      listDocumentsForContact(contactId),
+      listPipelineItems(),
+      listPipelines(),
+      hasFeature("whatsapp"),
+    ]);
+  const chat = phone && whatsappIncluded ? await findWhatsAppChatByPhone(phone) : null;
+
+  // Same boundary as meetings_list: Google-synced meetings never reach the model.
+  const events = withoutGoogleData(linkedEvents);
+  const now = Date.now();
+  const quarter = 90 * 86_400_000;
+  const upcoming = meetingOccurrencesBetween(events, now, now + quarter).slice(0, 5);
+  const recent = meetingOccurrencesBetween(events, now - quarter, now).slice(-5).reverse();
+  const meeting = (o: (typeof upcoming)[number]) => ({
+    id: o.event.id,
+    title: o.event.title,
+    startsAt: o.startsAt,
+    endsAt: o.endsAt,
+  });
+
+  const byPipeline = new Map<string, Pipeline>(pipelines.map((p) => [p.id, p]));
+
+  return {
+    result: {
+      contact: {
+        id: contact.id,
+        fullName: contact.fullName,
+        type: contact.type,
+        status: contact.status,
+        company: contact.company,
+        phone: contact.phone,
+        email: contact.email,
+        birthday: contact.birthday,
+        // Address only. The same record carries bank details, which have no
+        // business in a model payload.
+        city: contact.extendedInfo?.city ?? "",
+        street: contact.extendedInfo?.street ?? "",
+        createdAt: contact.createdAt,
+        source: contact.utm?.platform ?? "",
+        campaign: contact.utm?.source ?? "",
+        leadForm: contact.utm?.formName ?? "",
+      },
+      // Newest first — the drawer's activity log, including notes the
+      // assistant itself added.
+      notes: children.activities.slice(0, 20).map((a) => ({
+        author: a.author,
+        body: clip(a.body, 500),
+        occurredAt: a.occurredAt,
+      })),
+      notesTotal: children.activities.length,
+      tasks: tasks
+        .filter((t) => t.linkedContactId === contactId)
+        .slice(0, 20)
+        .map((t) => ({
+          id: t.id,
+          title: t.title,
+          status: t.status,
+          dueDate: t.dueDate,
+          assignee: t.assignee,
+        })),
+      projects: items
+        .filter((it) => it.contactId === contactId)
+        .slice(0, 20)
+        .map((it) => {
+          const p = byPipeline.get(it.pipelineId);
+          const stage = p?.stages.find((s) => s.key === it.stageKey);
+          return {
+            id: it.id,
+            title: it.title,
+            pipelineName: p?.name ?? "",
+            stageLabel: stage?.label ?? it.stageKey,
+            outcome: (stage && stageOutcome(stage)) ?? "open",
+            valueAmount: it.valueAmount,
+            assignee: it.assignee,
+          };
+        }),
+      upcomingMeetings: upcoming.map(meeting),
+      recentMeetings: recent.map(meeting),
+      meetingsNote: GOOGLE_MEETINGS_NOTE,
+      documents: documents.slice(0, 20).map((d) => ({
+        id: d.id,
+        title: d.title,
+        status: d.status,
+        signedAt: d.signedAt,
+        expiresAt: d.expiresAt,
+      })),
+      uploadedFiles: children.documents.slice(0, 20).map((f) => f.fileName),
+      whatsapp: chat
+        ? {
+            chatId: chat.id,
+            lastMessageAt: chat.lastMessageAt,
+            lastMessage: clip(chat.lastMessageText, 200),
+            unreadCount: chat.unreadCount,
+          }
+        : null,
+    },
+    summary: `נטען כרטיס איש הקשר ${contact.fullName}`,
+    mutated: false,
+  };
+}
+
+/** WhatsApp is a plan feature (לא כלול in בסיסי); its page is gated on it, so
+ *  the assistant is too — otherwise it would read an inbox the plan hides. */
+async function whatsappGateError(): Promise<ToolCallResult | null> {
+  if (await hasFeature("whatsapp")) return null;
+  return {
+    result: {
+      error:
+        "WhatsApp is not included in the team's current plan. Tell the user it is available from the Growth plan (צמיחה).",
+    },
+    summary: "וואטסאפ אינו כלול בחבילה",
+    mutated: false,
+  };
+}
+
+async function exec_whatsapp_list_chats(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const gate = await whatsappGateError();
+  if (gate) return gate;
+  const limit = clampLimit(args.limit, 20);
+  const unreadOnly = args.unreadOnly === true;
+  const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+  const queryPhone = query.replace(/[^0-9]/g, "").length >= 7 ? normaliseIlPhone(query) : null;
+
+  // The inbox's own list — the 100 most recently active chats.
+  const chats = await listWhatsAppChats(100);
+  const filtered = chats.filter((c) => {
+    if (unreadOnly && c.unreadCount === 0) return false;
+    if (!query) return true;
+    return (
+      (c.displayName ?? "").toLowerCase().includes(query) ||
+      (c.contact?.fullName ?? "").toLowerCase().includes(query) ||
+      (!!queryPhone && !!c.phone?.includes(queryPhone))
+    );
+  });
+  const trimmed = filtered.slice(0, limit).map((c) => ({
+    chatId: c.id,
+    name: c.contact?.fullName || c.displayName || c.phone || "",
+    phone: c.phone,
+    isGroup: c.isGroup,
+    lastMessageAt: c.lastMessageAt,
+    lastMessage: clip(c.lastMessageText, 200),
+    unreadCount: c.unreadCount,
+    contact: c.contact
+      ? { id: c.contact.id, fullName: c.contact.fullName, status: c.contact.status }
+      : null,
+  }));
+  return {
+    result: {
+      count: trimmed.length,
+      total: filtered.length,
+      chats: trimmed,
+      ...(chats.length === 0
+        ? {
+            note: "No WhatsApp conversations are stored. WhatsApp may not be connected — it connects from the WhatsApp page (וואטסאפ) by scanning a QR code.",
+          }
+        : {}),
+    },
+    summary: `נמצאו ${trimmed.length} שיחות וואטסאפ`,
+    mutated: false,
+  };
+}
+
+async function exec_whatsapp_get_conversation(
+  args: Record<string, unknown>,
+): Promise<ToolCallResult> {
+  const gate = await whatsappGateError();
+  if (gate) return gate;
+  const limit = clampLimit(args.limit, 30);
+  const chatId = typeof args.chatId === "string" ? args.chatId.trim() : "";
+  const contactId = typeof args.contactId === "string" ? args.contactId.trim() : "";
+  const rawPhone = typeof args.phone === "string" ? args.phone : "";
+
+  let chat = chatId ? await getWhatsAppChat(chatId) : null;
+  if (!chat && contactId) {
+    const contact = await getContact(contactId);
+    const phone = normaliseIlPhone(contact?.phone);
+    if (!contact) {
+      return {
+        result: { error: "Contact not found" },
+        summary: "איש הקשר לא נמצא",
+        mutated: false,
+      };
+    }
+    if (!phone) {
+      return {
+        result: { error: `${contact.fullName} has no phone number in Label, so no WhatsApp conversation can be matched.` },
+        summary: "לאיש הקשר אין מספר טלפון",
+        mutated: false,
+      };
+    }
+    chat = await findWhatsAppChatByPhone(phone);
+  }
+  if (!chat && rawPhone) {
+    const phone = normaliseIlPhone(rawPhone);
+    if (phone) chat = await findWhatsAppChatByPhone(phone);
+  }
+  if (!chat) {
+    return {
+      result: {
+        error: chatId || contactId || rawPhone
+          ? "No WhatsApp conversation with this person is stored in Label."
+          : "Pass contactId, phone or chatId.",
+      },
+      summary: "לא נמצאה שיחת וואטסאפ",
+      mutated: false,
+    };
+  }
+
+  // Straight from the DAL, NOT the inbox's loadThreadAction — that one marks
+  // the chat read, and asking the assistant must not clear the unread badge.
+  const messages = await listWhatsAppMessages(chat.id, limit);
+  return {
+    result: {
+      chat: {
+        chatId: chat.id,
+        name: chat.contact?.fullName || chat.displayName || chat.phone || "",
+        phone: chat.phone,
+        isGroup: chat.isGroup,
+        contactId: chat.contact?.id ?? null,
+        unreadCount: chat.unreadCount,
+      },
+      // `in` = the contact wrote to us; `out` = sent from the team's number.
+      messages: messages.map((m) => ({
+        direction: m.direction,
+        sender: m.senderName ?? undefined,
+        text: clip(m.body, 1000),
+        type: m.messageType,
+        attachment: m.hasMedia ? m.mediaFilename || m.messageType : undefined,
+        sentAt: m.sentAt,
+      })),
+    },
+    summary: `נטענו ${messages.length} הודעות וואטסאפ`,
     mutated: false,
   };
 }

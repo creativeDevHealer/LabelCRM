@@ -13,6 +13,9 @@ export const MUTATING_TOOLS = new Set([
   "meetings_create",
   "meetings_delete",
   "contacts_create",
+  // Its schema always asked for userConfirmed, but it was missing here, so the
+  // server ran contact edits the user never approved.
+  "contacts_update",
   "contacts_create_note",
   "documents_create",
   "documents_send_for_signature",

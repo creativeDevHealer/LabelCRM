@@ -53,16 +53,15 @@ describe("plan catalogue (§2.1, §3–§5)", () => {
     }
   });
 
-  it("marks projects, broadcasts and WhatsApp chat unavailable on בסיסי (§3)", () => {
+  it("marks only projects unavailable on בסיסי (§3, WhatsApp + broadcasts added 2026-10-01)", () => {
     const basic = BILLING_PLANS.find((p) => p.id === "basic")!;
     const excluded = basic.features
       .filter((f) => !f.included)
       .map((f) => f.label);
-    expect(excluded).toEqual([
-      "פרויקטים",
-      "תפוצות באימייל ובוואטסאפ",
-      "צ'אט וואטסאפ בתוך המערכת",
-    ]);
+    expect(excluded).toEqual(["פרויקטים"]);
+    const included = basic.features.filter((f) => f.included).map((f) => f.label);
+    expect(included).toContain("תפוצות באימייל ובוואטסאפ");
+    expect(included).toContain("צ'אט וואטסאפ בתוך המערכת");
   });
 
   it("asterisks every unlimited bullet and footnotes it (§6)", () => {
@@ -107,9 +106,12 @@ describe("usage limits (§7)", () => {
     expect(planQuota("growth", "documents_monthly")).toBe(50);
     expect(planQuota("advanced", "documents_monthly")).toBeNull();
 
-    // תפוצות           לא כלול מכסה     ללא הגבלה
-    expect(planQuota("basic", "broadcasts_monthly")).toBe(0);
-    expect(planQuota("growth", "broadcasts_monthly")).toBeGreaterThan(0);
+    // תפוצות           מכסה    מכסה גדולה ללא הגבלה
+    const basicBroadcasts = planQuota("basic", "broadcasts_monthly") as number;
+    expect(basicBroadcasts).toBeGreaterThan(0);
+    expect(planQuota("growth", "broadcasts_monthly")).toBeGreaterThan(
+      basicBroadcasts,
+    );
     expect(planQuota("advanced", "broadcasts_monthly")).toBeNull();
   });
 
@@ -122,8 +124,9 @@ describe("usage limits (§7)", () => {
     expect(planQuota("advanced", "ai_monthly")).toBeNull();
   });
 
-  it("includes WhatsApp on צמיחה and מתקדם only (§7)", () => {
-    expect(planHasFeature("basic", "whatsapp")).toBe(false);
+  it("includes WhatsApp and broadcasts on every plan", () => {
+    expect(planHasFeature("basic", "whatsapp")).toBe(true);
+    expect(planHasFeature("basic", "broadcasts")).toBe(true);
     expect(planHasFeature("growth", "whatsapp")).toBe(true);
     expect(planHasFeature("advanced", "whatsapp")).toBe(true);
   });

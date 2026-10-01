@@ -36,6 +36,17 @@ describe("bypassesSessionAuth", () => {
     ).toBe(false);
   });
 
+  it("serves Apple's domain-verification file without a session", () => {
+    // Apple's verifier never logs in. It was redirected to /login, so the
+    // domain could never pass Apple Pay verification.
+    expect(
+      bypassesSessionAuth("/.well-known/apple-developer-merchantid-domain-association"),
+    ).toBe(true);
+    expect(bypassesSessionAuth("/api/apple-pay-domain-association")).toBe(true);
+    // Only the exact route — not a prefix that could open neighbours.
+    expect(bypassesSessionAuth("/api/apple-pay-domain-association-x")).toBe(false);
+  });
+
   it("allows existing public webhooks", () => {
     expect(bypassesSessionAuth("/api/webhooks/facebook/leadgen")).toBe(true);
     expect(bypassesSessionAuth("/api/auth/hooks/send-email")).toBe(true);

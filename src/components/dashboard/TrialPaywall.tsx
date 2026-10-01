@@ -223,7 +223,7 @@ export function TrialPaywall({
   return (
     <div
       dir="rtl"
-      className="min-h-dvh bg-[#F4F5FA] bg-[radial-gradient(1200px_600px_at_85%_-10%,#ECE8FF_0%,transparent_60%)]"
+      className="min-h-dvh bg-[#F4F5FA] bg-[radial-gradient(1200px_600px_at_85%_-10%,var(--color-primary-bg)_0%,transparent_60%)]"
     >
       <div className="mx-auto grid w-full max-w-[1320px] gap-4 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))] lg:min-h-dvh lg:grid-cols-2 lg:gap-6">
         {/* The offer — RTL start (right). */}
@@ -241,11 +241,13 @@ export function TrialPaywall({
             <h1 className="mt-7 text-[30px] font-bold leading-[1.12] tracking-tight text-[#0E1015] sm:mt-9 sm:text-[40px]">
               התחילו {TRIAL_OFFER_DAYS} ימי ניסיון חינם
               <br />
-              <span className="text-[#6B4EFF]">ללא עלות או התחייבות</span>
+              <span className="text-[var(--color-primary-strong)]">
+                ללא עלות או התחייבות
+              </span>
             </h1>
 
             {notice && (
-              <p className="mx-auto mt-4 max-w-[460px] rounded-xl bg-[#ECE8FF] px-4 py-2.5 text-[13.5px] leading-relaxed text-[#3E2DA8]">
+              <p className="mx-auto mt-4 max-w-[460px] rounded-xl bg-[var(--color-primary-bg)] px-4 py-2.5 text-[13.5px] leading-relaxed text-[var(--color-primary-accessible)]">
                 {notice}
               </p>
             )}
@@ -271,10 +273,7 @@ export function TrialPaywall({
               type="button"
               onClick={() => void start()}
               disabled={pending}
-              className="mt-8 inline-flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl text-[16.5px] font-semibold text-white shadow-[0_16px_32px_-14px_rgba(91,63,224,0.85)] outline-none transition-[filter,opacity] hover:brightness-110 focus-visible:ring-4 focus-visible:ring-[#CFC7FF] disabled:cursor-wait disabled:opacity-80"
-              style={{
-                background: "linear-gradient(180deg, #7A5CFF 0%, #5B3FE0 100%)",
-              }}
+              className="mt-8 inline-flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-[var(--color-primary)] text-[16.5px] font-semibold text-white shadow-[0_16px_32px_-14px_rgba(139,155,255,0.85)] outline-none transition-[filter,opacity] hover:brightness-105 focus-visible:ring-4 focus-visible:ring-[var(--color-primary-soft)] disabled:cursor-wait disabled:opacity-80"
             >
               <span>התחילו ניסיון חינם</span>
               {pending ? <SpinnerIcon size={18} /> : <ArrowLeftIcon size={18} />}
@@ -285,7 +284,7 @@ export function TrialPaywall({
                 type="button"
                 onClick={onBack}
                 disabled={pending}
-                className="mt-3 inline-flex h-12 w-full items-center justify-center rounded-2xl border border-[#E1DCFF] bg-white text-[15px] font-medium text-[#5B3FE0] outline-none transition-colors hover:bg-[#F7F5FF] focus-visible:ring-4 focus-visible:ring-[#E1DCFF] disabled:opacity-60"
+                className="mt-3 inline-flex h-12 w-full items-center justify-center rounded-2xl border border-[var(--color-primary)]/30 bg-white text-[15px] font-medium text-[var(--color-primary-strong)] outline-none transition-colors hover:bg-[var(--color-primary-bg)] focus-visible:ring-4 focus-visible:ring-[var(--color-primary)]/30 disabled:opacity-60"
               >
                 חזור
               </button>
@@ -362,11 +361,11 @@ function HowItWorks() {
         {/* The timeline rail, threaded behind the step numbers. */}
         <span
           aria-hidden
-          className="absolute bottom-5 start-5 top-5 w-px bg-gradient-to-b from-[#CFC7FF] to-[#6B4EFF]"
+          className="absolute bottom-5 start-5 top-5 w-px bg-gradient-to-b from-[var(--color-primary)]/30 to-[var(--color-primary)]"
         />
         {STEPS.map((step, i) => (
           <li key={step.title} className="relative flex items-start gap-4">
-            <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[#E1DCFF] bg-[#F3F0FF] text-[15px] font-bold text-[#5B3FE0]">
+            <span className="relative grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-[var(--color-primary)]/30 bg-[var(--color-primary-bg)] text-[15px] font-bold text-[var(--color-primary-strong)]">
               {i + 1}
             </span>
             <div className="pt-0.5 text-start">
@@ -478,7 +477,7 @@ function Testimonials() {
                 aria-label={`עמוד ${i + 1}`}
                 aria-current={i === page}
                 className={`h-2 rounded-full transition-all ${
-                  i === page ? "w-5 bg-[#6B4EFF]" : "w-2 bg-[#D9DBE5]"
+                  i === page ? "w-5 bg-[var(--color-primary)]" : "w-2 bg-[#D9DBE5]"
                 }`}
               />
             ))}

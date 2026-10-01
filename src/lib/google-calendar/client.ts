@@ -66,6 +66,9 @@ export function buildGoogleAuthUrl(opts: {
    *  silently refresh. Default 'consent' forces the consent screen
    *  (needed to receive a refresh_token on first connect). */
   prompt?: "consent" | "none";
+  /** The Google account to pre-select — skips the account chooser when the
+   *  browser is signed in to it. Only a hint: the user can still switch. */
+  loginHint?: string;
 }): string {
   const clientId = process.env.GOOGLE_CLIENT_ID;
   if (!clientId) throw new Error("GOOGLE_CLIENT_ID not configured");
@@ -80,6 +83,7 @@ export function buildGoogleAuthUrl(opts: {
   url.searchParams.set("include_granted_scopes", "true");
   url.searchParams.set("prompt", opts.prompt ?? "consent");
   url.searchParams.set("state", opts.state);
+  if (opts.loginHint) url.searchParams.set("login_hint", opts.loginHint);
   return url.toString();
 }
 

@@ -16,7 +16,7 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import {
   disconnectUserIntegration,
-  listUserIntegrations,
+  listOwnIntegrationsForConnect,
   upsertUserIntegration,
 } from "@/lib/db/integrations";
 import {
@@ -69,7 +69,9 @@ async function savedSession(): Promise<{
    *  connection from a session that was already up. */
   state?: string;
 } | null> {
-  const rows = await listUserIntegrations();
+  // Ungated: this is also the onboarding QR panel's read, and onboarding runs
+  // before the user has a subscription (see listOwnIntegrationsForConnect).
+  const rows = await listOwnIntegrationsForConnect();
   const row = rows.find((i) => i.integrationId === WAHA_INTEGRATION_ID);
   const cfg = row?.config as { session?: string; phone?: string } | undefined;
   return cfg?.session

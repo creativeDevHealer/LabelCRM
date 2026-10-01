@@ -62,12 +62,89 @@ import { AI_WIDGET_TOOLTIP } from "@/lib/walkthrough/tours";
  * History is shared with the full page: both read and write the same
  * server-side conversation, so a question asked in the widget is still there
  * when the user opens the full assistant.
+ *
+ * The launcher is draggable. Everything above describes its HOME spot; a drag
+ * moves it by a translate offset from there, kept inside the viewport and
+ * remembered per device. Once moved, the desktop panel is placed next to the
+ * orb in JS (above it, or below when that side has more room) instead of at
+ * the fixed home position. The phone sheet ignores the position — it is
+ * full-screen either way.
  */
 
 /** §37 — the first-use tooltip is shown once per browser. A per-device
  *  nicety, not account state, so localStorage is the right home for it: it
  *  costs nothing if it is lost and never needs to reach the server. */
 const TOOLTIP_KEY = "label:assistant-widget-tooltip-seen";
+
+/** Where the user dragged the launcher — an offset from its home spot. Same
+ *  reasoning as the tooltip flag: per-device, cheap to lose. */
+const POSITION_KEY = "label:assistant-widget-offset";
+
+/** Pointer travel below this is still a click, not a drag. */
+const DRAG_THRESHOLD = 6;
+
+/** Gap kept between the launcher and the viewport edge. */
+const VIEWPORT_MARGIN = 8;
+
+/** Same media query as the `panel` variant in globals.css. */
+const PANEL_QUERY = "(min-width: 40rem) and (min-height: 35rem)";
+
+type Offset = { x: number; y: number };
+type Box = { left: number; top: number; width: number; height: number };
+
+/** Keeps the launcher (at `home` + offset) fully inside the viewport. */
+function clampOffset(o: Offset, home: Box): Offset {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  return {
+    x: Math.min(
+      Math.max(o.x, VIEWPORT_MARGIN - home.left),
+      vw - VIEWPORT_MARGIN - home.left - home.width,
+    ),
+    y: Math.min(
+      Math.max(o.y, VIEWPORT_MARGIN - home.top),
+      vh - VIEWPORT_MARGIN - home.top - home.height,
+    ),
+  };
+}
+
+/** The launcher's un-dragged box, from its current rect and offset. */
+function homeBox(el: HTMLElement, offset: Offset): Box {
+  const r = el.getBoundingClientRect();
+  return {
+    left: r.left - offset.x,
+    top: r.top - offset.y,
+    width: r.width,
+    height: r.height,
+  };
+}
+
+/**
+ * Desktop panel placement for a moved launcher. Mirrors the home layout's
+ * numbers — 420×620 max, 16px between orb and panel — but opens on whichever
+ * side of the orb has more room, and lines up with the orb's nearer edge.
+ */
+function placePanel(orb: DOMRect): React.CSSProperties {
+  const GAP = 16;
+  const EDGE = 16;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const width = Math.min(420, vw - 40);
+  const roomAbove = orb.top - GAP - EDGE;
+  const roomBelow = vh - orb.bottom - GAP - EDGE;
+  const openAbove = roomAbove >= 620 || roomAbove >= roomBelow;
+  const height = Math.min(620, openAbove ? roomAbove : roomBelow);
+  const preferredLeft =
+    orb.left + orb.width / 2 > vw / 2 ? orb.right - width : orb.left;
+  return {
+    left: Math.min(Math.max(preferredLeft, EDGE), vw - EDGE - width),
+    top: openAbove ? orb.top - GAP - height : orb.bottom + GAP,
+    right: "auto",
+    bottom: "auto",
+    width,
+    height,
+  };
+}
 
 /** Routes that already ARE the assistant. §36/§37: the widget must not appear
  *  on the dedicated page. */
@@ -98,6 +175,18 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
   const [history, setHistory] = React.useState<ChatTurn[] | null>(null);
   const [showTooltip, setShowTooltip] = React.useState(false);
   const panelRef = React.useRef<HTMLDivElement>(null);
+  const buttonRef = React.useRef<HTMLButtonElement>(null);
+  const orbRef = React.useRef<HTMLSpanElement>(null);
+  const [offset, setOffset] = React.useState<Offset>({ x: 0, y: 0 });
+  // Hidden until the saved position is applied, so a moved launcher does not
+  // paint at home first and then jump.
+  const [positioned, setPositioned] = React.useState(false);
+  const [dragging, setDragging] = React.useState(false);
+  const [panelStyle, setPanelStyle] =
+    React.useState<React.CSSProperties | null>(null);
+  /** When the last drag ended — the click that follows it must not toggle. */
+  const dragEndedAt = React.useRef(0);
+  const moved = offset.x !== 0 || offset.y !== 0;
   const onboardingOverlay = React.useSyncExternalStore(
     subscribeOnboardingOverlay,
     onboardingOverlaySnapshot,
@@ -168,6 +257,104 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
     setOpen(false);
   }, [pathname]);
 
+  // Apply the saved position before the launcher's first paint. Keyed on
+  // `hidden` because the launcher only exists once we are off the assistant
+  // page; `offset` is still zero here, so the measured rect IS the home box.
+  React.useLayoutEffect(() => {
+    if (hidden || positioned) return;
+    let saved: Offset = { x: 0, y: 0 };
+    try {
+      const raw = window.localStorage.getItem(POSITION_KEY);
+      const parsed = raw ? (JSON.parse(raw) as Partial<Offset>) : null;
+      if (Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y)) {
+        saved = { x: parsed!.x!, y: parsed!.y! };
+      }
+    } catch {
+      // Blocked or corrupt storage — start from home.
+    }
+    const el = buttonRef.current;
+    setOffset(el ? clampOffset(saved, homeBox(el, { x: 0, y: 0 })) : saved);
+    setPositioned(true);
+  }, [hidden, positioned]);
+
+  // A smaller window must not strand the launcher off-screen.
+  React.useEffect(() => {
+    if (hidden) return;
+    const onResize = () => {
+      const el = buttonRef.current;
+      if (!el) return;
+      setOffset((prev) => {
+        const next = clampOffset(prev, homeBox(el, prev));
+        return next.x === prev.x && next.y === prev.y ? prev : next;
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [hidden]);
+
+  // A moved launcher takes the desktop panel with it. Unmoved, the CSS home
+  // position (with its safe-area maths) stays in charge.
+  React.useLayoutEffect(() => {
+    if (!open || !moved) {
+      setPanelStyle(null);
+      return;
+    }
+    const place = () => {
+      const orb = orbRef.current;
+      setPanelStyle(
+        orb && window.matchMedia(PANEL_QUERY).matches
+          ? placePanel(orb.getBoundingClientRect())
+          : null,
+      );
+    };
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open, moved, offset]);
+
+  const startDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const el = buttonRef.current;
+    if (e.button !== 0 || !el) return;
+    const start = offset;
+    const home = homeBox(el, start);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const id = e.pointerId;
+    let last: Offset | null = null;
+
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!last) {
+        if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+        setDragging(true);
+        dismissTooltip();
+      }
+      last = clampOffset({ x: start.x + dx, y: start.y + dy }, home);
+      setOffset(last);
+    };
+    const end = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      if (!last) return;
+      dragEndedAt.current = performance.now();
+      setDragging(false);
+      try {
+        window.localStorage.setItem(POSITION_KEY, JSON.stringify(last));
+      } catch {
+        // Non-fatal: the launcher just starts from home next session.
+      }
+    };
+    // Window listeners rather than pointer capture: the button itself is
+    // pointer-events:none (only the orb and tag take the pointer).
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+
   if (hidden) return null;
 
   return (
@@ -179,6 +366,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
           aria-modal="false"
           aria-label="העוזר האישי"
           ref={panelRef}
+          style={panelStyle ?? undefined}
           className="dialog-anim-card fixed bottom-[calc(84px+env(safe-area-inset-bottom))] left-2 right-2 top-[max(12px,env(safe-area-inset-top))] z-[190] flex flex-col overflow-hidden rounded-3xl bg-white shadow-[0_24px_70px_rgba(15,17,21,0.28)] ring-1 ring-[var(--color-border-soft)] panel:bottom-[calc(164px+env(safe-area-inset-bottom))] panel:left-[calc(1.25rem+env(safe-area-inset-left))] panel:right-auto panel:top-auto panel:h-[min(620px,calc(100dvh-212px-env(safe-area-inset-bottom)))] panel:w-[min(420px,calc(100vw-40px))]"
         >
           <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border-soft)] px-4 py-3">
@@ -214,8 +402,9 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
         </div>
       )}
 
-      {/* §37 first-use tooltip, anchored to the button it explains. */}
-      {showTooltip && !open && !onboardingOverlay && (
+      {/* §37 first-use tooltip, anchored to the button it explains — at its
+          home spot, so not once it has been moved (a drag dismisses it). */}
+      {showTooltip && !open && !onboardingOverlay && !moved && (
         <div
           dir="rtl"
           className="fixed bottom-[calc(164px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[190] w-[min(280px,calc(100vw-40px))] rounded-2xl bg-[var(--color-fg)] px-4 py-3 text-[13px] font-medium leading-relaxed text-white shadow-[0_14px_40px_rgba(15,17,21,0.32)]"
@@ -238,23 +427,39 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
           a single tab stop. `dir="ltr"` pins the orb as the first (leftmost)
           item — it must stay exactly above the accessibility toolbar — with
           the tag flowing to its right. The wrapper ignores the pointer so the
-          strip between the two stays click-through to the page. */}
+          strip between the two stays click-through to the page.
+          Dragging either part moves the whole launcher (touch-none so a
+          finger drag moves it instead of scrolling the page). */}
       <button
+        ref={buttonRef}
         type="button"
         dir="ltr"
+        onPointerDown={startDrag}
         onClick={() => {
+          // The click that ends a drag is not a request to open.
+          if (performance.now() - dragEndedAt.current < 400) return;
           dismissTooltip();
           setOpen((v) => !v);
         }}
         aria-label={open ? "סגירת העוזר האישי" : "פתיחת העוזר האישי"}
         aria-expanded={open}
+        style={
+          moved
+            ? { transform: `translate3d(${offset.x}px, ${offset.y}px, 0)` }
+            : undefined
+        }
         className={[
-          "group pointer-events-none fixed bottom-[calc(92px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[195] flex items-center gap-2 outline-none",
+          "group pointer-events-none fixed bottom-[calc(92px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[195] flex select-none items-center gap-2 outline-none",
           // `sheet` = the phone layout (narrow OR short, e.g. landscape).
           open ? "sheet:hidden" : "",
+          positioned ? "" : "invisible",
+          dragging ? "cursor-grabbing" : "",
         ].join(" ")}
       >
-        <span className="pointer-events-auto relative grid h-14 w-14 place-items-center rounded-full transition-transform group-hover:scale-105 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[var(--color-primary)] group-focus-visible:ring-offset-2">
+        <span
+          ref={orbRef}
+          className="pointer-events-auto relative grid h-14 w-14 touch-none place-items-center rounded-full transition-transform group-hover:scale-105 group-active:scale-95 group-focus-visible:ring-2 group-focus-visible:ring-[var(--color-primary)] group-focus-visible:ring-offset-2"
+        >
           <AiOrb size={56} pulse={!open} />
           {open && (
             <span className="absolute inset-0 grid place-items-center text-[var(--color-fg)]">
@@ -267,7 +472,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
         {!open && (
           <span
             dir="rtl"
-            className="pointer-events-auto inline-flex h-7 items-center whitespace-nowrap rounded-full bg-white px-2.5 text-[12px] font-semibold text-[var(--color-fg)] shadow-[0_6px_18px_rgba(15,17,21,0.14)] ring-1 ring-[var(--color-border-soft)] transition-colors group-hover:bg-[var(--color-bg-soft)] sm:h-8 sm:px-3 sm:text-[12.5px]"
+            className="pointer-events-auto inline-flex h-7 touch-none items-center whitespace-nowrap rounded-full bg-white px-2.5 text-[12px] font-semibold text-[var(--color-fg)] shadow-[0_6px_18px_rgba(15,17,21,0.14)] ring-1 ring-[var(--color-border-soft)] transition-colors group-hover:bg-[var(--color-bg-soft)] sm:h-8 sm:px-3 sm:text-[12.5px]"
           >
             העוזר האישי
           </span>

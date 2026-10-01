@@ -10,6 +10,11 @@ const PREFIXES = [
   "/api/auth/hooks",
   "/api/v1",
   "/api/cron",
+  // RFC 8615 well-known URIs are read by machines that never hold a session —
+  // Apple fetches the Pay domain-association file here to verify the domain.
+  // The proxy runs BEFORE next.config rewrites, so it sees this raw path; it
+  // was bouncing Apple to /login, and domain verification could never pass.
+  "/.well-known",
 ] as const;
 
 /** Exact paths or prefix matches for billing/integration server callbacks. */
@@ -29,6 +34,9 @@ const EXACT_OR_SUFFIX: { path: string; suffix?: string }[] = [
   // by definition it carries no session; the route itself accepts only two
   // fixed event names.
   { path: "/api/analytics/track" },
+  // What /.well-known/apple-developer-merchantid-domain-association rewrites
+  // to — a static public file, served from an env var.
+  { path: "/api/apple-pay-domain-association" },
 ];
 
 export function bypassesSessionAuth(pathname: string): boolean {

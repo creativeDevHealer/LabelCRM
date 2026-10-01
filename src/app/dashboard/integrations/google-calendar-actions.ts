@@ -194,7 +194,10 @@ export async function syncGoogleCalendarAction(): Promise<{
   deleted?: number;
   error?: string;
 }> {
-  const gate = await billingGateError();
+  // `meter: false` — the calendar screen calls this on mount, on focus and
+  // every 30s. Metered, a "pay later" team burned one counted action per tick
+  // and spent its whole grant just by leaving the calendar open.
+  const gate = await billingGateError({ meter: false });
   if (gate) return { error: gate };
   const cfg = await getGoogleCalendarConfig();
   if (!cfg) return { error: "Google Calendar not connected" };

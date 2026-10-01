@@ -168,9 +168,9 @@ export const BILLING_PLANS: BillingPlan[] = [
     description: "כל מה שצריך כדי לנהל את הלקוחות והמשימות במקום אחד.",
     features: [
       ...CORE_FEATURES,
+      { label: "תפוצות באימייל ובוואטסאפ", included: true },
+      { label: "צ'אט וואטסאפ בתוך המערכת", included: true },
       { label: "פרויקטים", included: false },
-      { label: "תפוצות באימייל ובוואטסאפ", included: false },
-      { label: "צ'אט וואטסאפ בתוך המערכת", included: false },
     ],
   },
   {

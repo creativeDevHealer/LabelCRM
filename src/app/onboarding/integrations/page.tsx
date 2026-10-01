@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { listUserIntegrations } from "@/lib/db/integrations";
+import { listOwnIntegrationsForConnect } from "@/lib/db/integrations";
+import { googleSignInEmail } from "@/lib/auth/google-identity";
 import { IntegrationsStepClient } from "./IntegrationsStepClient";
 
 /**
@@ -20,7 +21,10 @@ export default async function OnboardingIntegrationsPage() {
   const userId = data?.claims?.sub;
   if (!userId) redirect("/login");
 
-  const integrations = await listUserIntegrations();
+  // Ungated — the user has no subscription yet at this step, and the gated
+  // list would show every card as unconnected, even straight after an OAuth
+  // bounce (see listOwnIntegrationsForConnect).
+  const integrations = await listOwnIntegrationsForConnect();
   const isConnected = (id: string) =>
     integrations.some((i) => i.integrationId === id && i.state === "connected");
 
@@ -31,6 +35,7 @@ export default async function OnboardingIntegrationsPage() {
         google: isConnected("google-calendar"),
         whatsapp: isConnected("whatsapp-waha"),
       }}
+      googleAccount={googleSignInEmail(data?.claims)}
     />
   );
 }

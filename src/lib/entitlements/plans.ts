@@ -106,13 +106,18 @@ export type PlanEntitlements = {
  *   משימות פעילות    עד 500       עד 2,500     ללא הגבלה*
  *   פרויקטים פעילים  לא כלול      עד 100       ללא הגבלה*
  *   מסמכים לחתימה    עד 10 בחודש  עד 50 בחודש  ללא הגבלה*
- *   תפוצות           לא כלול      מכסה חודשית  ללא הגבלה*
+ *   תפוצות           מכסה חודשית  מכסה חודשית  ללא הגבלה*
  *   שימוש בעוזר AI   מכסה בסיסית  מכסה מורחבת  ללא הגבלה* / שימוש הוגן
- *   וואטסאפ          לא כלול      כלול         כלול
+ *   וואטסאפ          כלול         כלול         כלול
  *
- * The three figures the spec leaves open — the צמיחה broadcast quota and the
- * two AI quotas — are set here and are overridable per-team at runtime without
- * a migration (see `lib/entitlements/limits.ts`), which is what §8.5/§8.6 mean
+ * Changed from the §7 original (2026-10-01, client request): WhatsApp and
+ * broadcasts were "לא כלול" on בסיסי. The trial is בסיסי and onboarding offers
+ * WhatsApp, so a new user connected it and then hit an upgrade wall.
+ *
+ * The figures the spec leaves open — both broadcast quotas and the two AI
+ * quotas — are set here and are overridable per-team at runtime without a
+ * migration (`billing_plan_limit_overrides`, read in `lib/entitlements/server.ts`),
+ * which is what §8.5/§8.6 mean
  * by "configurable ... without changing the architecture".
  */
 export const PLAN_ENTITLEMENTS: Record<PlanId, PlanEntitlements> = {
@@ -122,11 +127,13 @@ export const PLAN_ENTITLEMENTS: Record<PlanId, PlanEntitlements> = {
       tasks: 500,
       projects: 0,
       documents_monthly: 10,
-      broadcasts_monthly: 0,
+      // Recipients per billing month — a fifth of צמיחה's, so the tiers still
+      // differ on volume now that both include the feature.
+      broadcasts_monthly: 1000,
       // מכסה בסיסית — assistant messages per billing month.
       ai_monthly: 200,
     },
-    features: { projects: false, broadcasts: false, whatsapp: false },
+    features: { projects: false, broadcasts: true, whatsapp: true },
   },
   growth: {
     quotas: {

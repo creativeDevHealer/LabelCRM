@@ -23,7 +23,15 @@ const CompanyIconImg = () => (
   <img src="/assets/company-icon.svg" alt="" width={20} height={20} />
 );
 
-export function ProfileStepClient({ userId }: { userId: string }) {
+export function ProfileStepClient({
+  userId,
+  suggestedName = "",
+}: {
+  userId: string;
+  /** The name from the sign-in provider (Google), used when the draft has
+   *  none yet. */
+  suggestedName?: string;
+}) {
   const router = useRouter();
   const [hydrated, setHydrated] = React.useState(false);
   const [fullName, setFullName] = React.useState("");
@@ -35,14 +43,19 @@ export function ProfileStepClient({ userId }: { userId: string }) {
 
   // Hydrate from localStorage on mount. Per-user key — different account on
   // the same browser sees a fresh form.
+  //
+  // An EMPTY draft name falls back to the provider's name too: the auto-save
+  // below writes `fullName: ""` the moment this step first opens, so "" means
+  // "never typed", not "deliberately cleared".
   React.useEffect(() => {
     const d = readOnboardingDraft(userId);
-    if (d.fullName !== undefined) setFullName(d.fullName);
+    if (d.fullName?.trim()) setFullName(d.fullName);
+    else if (suggestedName) setFullName(suggestedName);
     if (d.company !== undefined) setCompany(d.company);
     if (d.occupation !== undefined) setOccupation(d.occupation);
     if (d.occupationOther !== undefined) setOccupationOther(d.occupationOther);
     setHydrated(true);
-  }, [userId]);
+  }, [userId, suggestedName]);
 
   // Auto-save on every change so back-navigation never loses input.
   React.useEffect(() => {

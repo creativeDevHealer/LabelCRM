@@ -155,6 +155,15 @@ const DEFAULT_WIDGET_ORDER: WidgetKey[] = [
   "team_members",
 ];
 
+/** Widgets that start switched off. Applies to a dashboard that was never
+ *  customised, and to a widget appended to an older saved layout — never to
+ *  a widget the user has already seen and left on. */
+const DEFAULT_HIDDEN_WIDGETS: WidgetKey[] = [
+  "active_pipeline",
+  "ai_insights",
+  "team_members",
+];
+
 /** Spec 8 §5.4 — every widget's title opens the screen it summarises
  *  (the KPI cards link individually). `label` is the screen reader cue. */
 const WIDGET_LINKS: Record<WidgetKey, { href: string; label: string }> = {
@@ -186,9 +195,10 @@ const STORAGE_KEY_HIDDEN = "labelcrm-dashboard-widget-hidden";
  *
  * Tolerates anything: unknown keys (a widget that was removed since the layout
  * was saved) are dropped, and widgets added since are appended in their default
- * position rather than vanishing. An empty/absent order falls back to the
- * default — but an empty `hidden` is taken literally, since "nothing hidden" is
- * a legitimate saved state.
+ * position (and default visibility) rather than vanishing. An empty/absent
+ * order falls back to the default layout, DEFAULT_HIDDEN_WIDGETS included —
+ * but a saved order's empty `hidden` is taken literally, since "nothing hidden"
+ * is a legitimate saved state.
  */
 function resolveLayout(layout: DashboardLayout | null | undefined): {
   order: WidgetKey[];
@@ -198,10 +208,19 @@ function resolveLayout(layout: DashboardLayout | null | undefined): {
     (DEFAULT_WIDGET_ORDER as string[]).includes(k);
 
   const valid = (layout?.order ?? []).filter(known);
+  if (valid.length === 0) {
+    return {
+      order: DEFAULT_WIDGET_ORDER,
+      hidden: new Set(DEFAULT_HIDDEN_WIDGETS),
+    };
+  }
   const missing = DEFAULT_WIDGET_ORDER.filter((k) => !valid.includes(k));
   return {
-    order: valid.length > 0 ? [...valid, ...missing] : DEFAULT_WIDGET_ORDER,
-    hidden: new Set((layout?.hidden ?? []).filter(known)),
+    order: [...valid, ...missing],
+    hidden: new Set([
+      ...(layout?.hidden ?? []).filter(known),
+      ...missing.filter((k) => DEFAULT_HIDDEN_WIDGETS.includes(k)),
+    ]),
   };
 }
 
@@ -1593,7 +1612,12 @@ function WidgetShell({
   return (
     <section className="flex h-full flex-col rounded-2xl border border-[var(--color-border-soft)] bg-white p-5 shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
       <header className="mb-4 flex items-start justify-between gap-3 text-right">
-        <div className="min-w-0">
+        {/* flex-1, not shrink-to-fit: the link's negative margin is subtracted
+            from this block's intrinsic width, so a shrink-wrapped block came
+            out narrower than the title and clipped it ("פגישות קר..."). The
+            title wraps rather than truncates when the header is genuinely
+            tight (narrow phone + a header action). */}
+        <div className="min-w-0 flex-1">
           <h3 className="text-[15px] font-bold text-[var(--color-fg)]">
             {link ? (
               <Link
@@ -1603,7 +1627,7 @@ function WidgetShell({
                 // shifting the title off the card's text edge.
                 className="group -mx-1.5 -my-1.5 inline-flex min-h-9 max-w-full items-center gap-1 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-primary-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
               >
-                <span className="truncate">{title}</span>
+                <span>{title}</span>
                 <ChevronStartGlyph />
                 <span className="sr-only">{link.label}</span>
               </Link>

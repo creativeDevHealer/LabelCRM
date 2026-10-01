@@ -119,6 +119,10 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
   }
 
   const connected = status?.status === "WORKING";
+  // The status poll reports an unreachable WhatsApp server on `status.error`.
+  // Without surfacing it, Connect looked like a button that silently does
+  // nothing — no QR and no reason.
+  const shownError = error ?? status?.error ?? null;
 
   return (
     <div className="text-right">
@@ -155,9 +159,9 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
           </div>
         )}
 
-        {error && (
+        {shownError && (
           <p role="alert" className="mt-4 text-[13px] text-[var(--color-error)]">
-            {error}
+            {shownError}
           </p>
         )}
 

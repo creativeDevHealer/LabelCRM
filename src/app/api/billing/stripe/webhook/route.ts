@@ -117,6 +117,24 @@ export async function POST(request: Request) {
       return ok();
     }
 
+    // A subscription that has ENDED must not overwrite the team's current one.
+    // Cancelling a duplicate (or an old subscription replaced by a new
+    // checkout) fires `customer.subscription.deleted` for it; persisting that
+    // would mark a paying team inactive.
+    if (!state.isActive) {
+      const { data: row } = await admin
+        .from("billing_subscriptions")
+        .select("stripe_subscription_id")
+        .eq("team_id", teamId)
+        .maybeSingle<{ stripe_subscription_id: string | null }>();
+      if (
+        row?.stripe_subscription_id &&
+        row.stripe_subscription_id !== subscriptionId
+      ) {
+        return ok();
+      }
+    }
+
     const { error } = await persistSubscription(admin, teamId, userId, state);
     if (error) {
       console.error("stripe webhook: persist failed", subscriptionId, error);

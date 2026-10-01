@@ -74,8 +74,14 @@ export function IntegrationsStepClient({
   /** Which integrations already have a live connection, resolved server-side.
    *  A returning OAuth bounce lands here with one more of them true. */
   connected,
+  googleAccount = null,
 }: {
   connected: Partial<Record<IntegrationId, boolean>>;
+  /** The Google account the user signed in with, if they did. Signing in
+   *  grants no calendar access (separate Google project, identity scopes
+   *  only), so the card still needs a connect — but it can name the account,
+   *  and the connect route pre-selects it, making it one consent screen. */
+  googleAccount?: string | null;
 }) {
   const router = useRouter();
   const params = useSearchParams();
@@ -109,8 +115,13 @@ export function IntegrationsStepClient({
     }
   };
 
-  // The connect routes append `?error=&step=` on the way back.
-  const failedStep = params?.get("error") ? params?.get("step") : null;
+  // The Facebook route appends `?error=&step=` on the way back; the Google
+  // callback reports its own failures as `?gcal=error`.
+  const failedStep = params?.get("error")
+    ? params?.get("step")
+    : params?.get("gcal") === "error"
+      ? "google"
+      : null;
 
   return (
     // Spec 8 §22 — block padding floored by the iOS safe-area insets.
@@ -139,6 +150,10 @@ export function IntegrationsStepClient({
               const isConnected = Boolean(connected[integration.id]);
               const expanded =
                 integration.id === "whatsapp" && showWhatsApp && !isConnected;
+              const signedInGoogle =
+                integration.id === "google" && !isConnected
+                  ? googleAccount
+                  : null;
 
               return (
                 <li
@@ -157,6 +172,12 @@ export function IntegrationsStepClient({
                       <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                         {integration.body}
                       </p>
+                      {signedInGoogle && (
+                        <p className="mt-1 text-[12.5px] font-medium text-[var(--color-primary-strong)]">
+                          נכנסתם עם <bdi>{signedInGoogle}</bdi> — נשאר רק לאשר
+                          גישה ליומן.
+                        </p>
+                      )}
                     </div>
 
                     {isConnected ? (
@@ -171,7 +192,11 @@ export function IntegrationsStepClient({
                         disabled={leaving || expanded}
                         className="inline-flex h-10 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] px-6 text-[13.5px] font-semibold text-white transition-colors hover:bg-[var(--color-primary-strong)] disabled:opacity-60"
                       >
-                        {expanded ? "ממתין לסריקה" : "חיבור"}
+                        {expanded
+                          ? "ממתין לסריקה"
+                          : signedInGoogle
+                            ? "אישור גישה"
+                            : "חיבור"}
                       </button>
                     )}
                   </div>
