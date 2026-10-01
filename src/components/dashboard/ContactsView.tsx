@@ -135,7 +135,8 @@ import {
   HideColumnsGlyph,
   UploadGlyph,
   AdvancedFiltersButton,
-  AdvancedFiltersSlot,
+  ToolbarCollapseButton,
+  useToolbarCollapsed,
   useAdvancedFilters,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
@@ -566,6 +567,8 @@ export function ContactsView({
   const [wrapText, setWrapText] = React.useState(false);
   // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
   const advancedFilters = useAdvancedFilters();
+  // Toolbar row hidden until opened (client request, 2026-10-01).
+  const toolbar = useToolbarCollapsed();
   const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
   // Spec 8 §12 — an unresized column is at least as wide as its header.
   const defaultWidth = useDefaultColumnWidth();
@@ -1947,302 +1950,307 @@ export function ContactsView({
               className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
             />
           </label>
+          <ToolbarCollapseButton
+            state={toolbar}
+            active={
+              countConditions(filters) > 0 || !!activeGroupKey
+            }
+          />
         </div>
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — always visible (Spec 8 §6); only the filter builder sits
-          behind the "סינונים מתקדמים" toggle. */}
-      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
-        <div className="flex flex-wrap items-center gap-5 gap-y-2">
-          {/* Selection mode is a grid affordance — hidden in kanban like
-              Tasks/Pipelines so the toolbars read identically. */}
-          {canEdit && view === "table" && (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectionMode((m) => {
-                // Leaving selection mode clears any current selection.
-                if (m) setSelected(new Set());
-                else setOpenContact(null);
-                return !m;
-              });
-            }}
-            aria-pressed={selectionMode}
-            className={[
-              "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
-              selectionMode
-                ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
-                : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
-            ].join(" ")}
-          >
-            <CheckCircleGlyph />
-            <span>מצב בחירה</span>
-          </button>
-          )}
+      {/* Toolbar — collapsed by default behind "סינון ומיון" in the search
+          row; "סינונים מתקדמים" inside it opens as a popover. */}
+      {toolbar.open && (
+        <div id={toolbar.rowId} className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
           <div className="flex flex-wrap items-center gap-5 gap-y-2">
-          {/* Filter — Spec 8 §6: expands inline under the toolbar. */}
-          <AdvancedFiltersButton
-            state={advancedFilters}
-            count={countConditions(filters)}
-          >
-            <FilterChainPanel<string>
-              tree={filters}
-              columnDefs={[
-                ...CONTACT_CORE_COLUMNS.map<FilterColumnDef<string>>((c) => ({
-                  value: c.key,
-                  label: c.label,
-                  type: contactColumnType(c.key, customFields),
-                })),
-                ...CONTACT_FORM_FIELD_COLUMNS.map<FilterColumnDef<string>>(
-                  (c) => ({
+            {/* Selection mode is a grid affordance — hidden in kanban like
+                Tasks/Pipelines so the toolbars read identically. */}
+            {canEdit && view === "table" && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode((m) => {
+                  // Leaving selection mode clears any current selection.
+                  if (m) setSelected(new Set());
+                  else setOpenContact(null);
+                  return !m;
+                });
+              }}
+              aria-pressed={selectionMode}
+              className={[
+                "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
+                selectionMode
+                  ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                  : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+              ].join(" ")}
+            >
+              <CheckCircleGlyph />
+              <span>מצב בחירה</span>
+            </button>
+            )}
+            <div className="flex flex-wrap items-center gap-5 gap-y-2">
+            {/* Filter — opens as a popover, like sort / group / columns. */}
+            <AdvancedFiltersButton
+              state={advancedFilters}
+              count={countConditions(filters)}
+            >
+              <FilterChainPanel<string>
+                tree={filters}
+                columnDefs={[
+                  ...CONTACT_CORE_COLUMNS.map<FilterColumnDef<string>>((c) => ({
                     value: c.key,
                     label: c.label,
                     type: contactColumnType(c.key, customFields),
-                  }),
-                ),
-                {
-                  value: BIRTHDAY_COLUMN_KEY,
-                  label: CONTACT_BIRTHDAY_COLUMN.label,
-                  type: "date",
-                },
-                ...customFields.map<FilterColumnDef<string>>((cf) => ({
-                  value: cf.id,
-                  label: cf.label,
-                  type: contactColumnType(cf.id, customFields),
-                })),
-              ]}
-              onAddCondition={handleAddCondition}
-              onAddGroup={handleAddGroup}
-              onUpdateCondition={handleUpdateCondition}
-              onUpdateGroupLogic={handleUpdateGroupLogic}
-              onRemoveNode={handleRemoveNode}
-              onClear={() => setFilters(emptyTree<string>())}
-            />
-          </AdvancedFiltersButton>
-
-          {/* Sort — stays available in kanban too (cards sort within their
-              column), matching Pipelines/Tasks. */}
-          <ToolbarPopover
-            id="sort"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<SortGlyph />}
-            label="מיון לפי"
-            width={220}
-            scrollable
-          >
-            <SortPanel
-              columns={orderedColumns.map((c) => ({
-                key: c.key,
-                label: c.label,
-              }))}
-              value={sortKey}
-              onChange={setSortKey}
-              onClose={() => setOpenTool(null)}
-              direction={sortDir}
-              onDirectionChange={setSortDir}
-            />
-          </ToolbarPopover>
-
-          {/* Table-only tools — group / hide-columns operate on the grid,
-              so they're hidden in kanban view (columns = statuses). */}
-          {view === "table" && (
-          <>
-          {/* Group */}
-          <ToolbarPopover
-            id="group"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<LayersIcon size={16} />}
-            label="סדר לפי עמודה"
-            width={220}
-            scrollable
-            active={!!activeGroupKey}
-          >
-            <GroupPanel
-              options={groupOptions}
-              value={activeGroupKey}
-              onChange={setGroupKey}
-              onClose={() => setOpenTool(null)}
-            />
-          </ToolbarPopover>
-
-          {/* Hide columns */}
-          <ToolbarPopover
-            id="columns"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<HideColumnsGlyph />}
-            label="הסתר עמודות"
-            width={300}
-            scrollable
-          >
-            <PanelHeader
-              title="עמודות פעילות"
-              action="הצג הכל"
-              onAction={() => setHiddenCols(new Set())}
-            />
-            <DndContext
-              collisionDetection={closestCenter}
-              onDragEnd={handleColumnDragEnd}
-            >
-              <div className="py-1.5">
-                <SortableContext
-                  items={coreColumnOrder}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {coreColumnOrder.map((key) => (
-                    <SortableColumnRow
-                      key={key}
-                      colKey={key}
-                      label={labelOf(key)}
-                      visible={!hiddenCols.has(key)}
-                      onToggle={() => toggleColumn(key)}
-                    />
-                  ))}
-                </SortableContext>
-              </div>
-
-              <div
-                role="separator"
-                className="border-t border-[var(--color-border-soft)]"
-              />
-
-              {[
-                { title: "שיווק", keys: marketingColumnOrder },
-                { title: "כספים", keys: financeColumnOrder },
-                { title: "כתובת", keys: addressColumnOrder },
-              ].map(
-                (group) =>
-                  group.keys.length > 0 && (
-                    <React.Fragment key={group.title}>
-                      <PanelHeader title={group.title} bordered={false} />
-                      <div className="py-1.5">
-                        <SortableContext
-                          items={group.keys}
-                          strategy={verticalListSortingStrategy}
-                        >
-                          {group.keys.map((key) => (
-                            <SortableColumnRow
-                              key={key}
-                              colKey={key}
-                              label={labelOf(key)}
-                              visible={!hiddenCols.has(key)}
-                              onToggle={() => toggleColumn(key)}
-                            />
-                          ))}
-                        </SortableContext>
-                      </div>
-                      <div
-                        role="separator"
-                        className="border-t border-[var(--color-border-soft)]"
-                      />
-                    </React.Fragment>
+                  })),
+                  ...CONTACT_FORM_FIELD_COLUMNS.map<FilterColumnDef<string>>(
+                    (c) => ({
+                      value: c.key,
+                      label: c.label,
+                      type: contactColumnType(c.key, customFields),
+                    }),
                   ),
-              )}
-
-              <PanelHeader
-                title="שדות מותאמים"
-                action="הוסף עמודה חדשה"
-                actionIcon={<PlusGlyph small />}
-                bordered={false}
-                onAction={() => {
-                  setOpenTool(null);
-                  setAddFieldOpen(true);
-                }}
+                  {
+                    value: BIRTHDAY_COLUMN_KEY,
+                    label: CONTACT_BIRTHDAY_COLUMN.label,
+                    type: "date",
+                  },
+                  ...customFields.map<FilterColumnDef<string>>((cf) => ({
+                    value: cf.id,
+                    label: cf.label,
+                    type: contactColumnType(cf.id, customFields),
+                  })),
+                ]}
+                onAddCondition={handleAddCondition}
+                onAddGroup={handleAddGroup}
+                onUpdateCondition={handleUpdateCondition}
+                onUpdateGroupLogic={handleUpdateGroupLogic}
+                onRemoveNode={handleRemoveNode}
+                onClear={() => setFilters(emptyTree<string>())}
               />
-              <div className="py-1.5">
-                <SortableContext
-                  items={customColumnOrder}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {customColumnOrder.map((key) => {
-                    if (key === BIRTHDAY_COLUMN_KEY) {
-                      return (
-                        <SortableColumnRow
-                          key={key}
-                          colKey={key}
-                          label={CONTACT_BIRTHDAY_COLUMN.label}
-                          visible={!hiddenCols.has(key)}
-                          onToggle={() => toggleColumn(key)}
-                        />
-                      );
-                    }
-                    const cf = customFields.find((f) => f.id === key);
-                    if (!cf) return null;
-                    return (
-                      <SortableCustomColumnRow
+            </AdvancedFiltersButton>
+
+            {/* Sort — stays available in kanban too (cards sort within their
+                column), matching Pipelines/Tasks. */}
+            <ToolbarPopover
+              id="sort"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<SortGlyph />}
+              label="מיון לפי"
+              width={220}
+              scrollable
+            >
+              <SortPanel
+                columns={orderedColumns.map((c) => ({
+                  key: c.key,
+                  label: c.label,
+                }))}
+                value={sortKey}
+                onChange={setSortKey}
+                onClose={() => setOpenTool(null)}
+                direction={sortDir}
+                onDirectionChange={setSortDir}
+              />
+            </ToolbarPopover>
+
+            {/* Table-only tools — group / hide-columns operate on the grid,
+                so they're hidden in kanban view (columns = statuses). */}
+            {view === "table" && (
+            <>
+            {/* Group */}
+            <ToolbarPopover
+              id="group"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<LayersIcon size={16} />}
+              label="סדר לפי עמודה"
+              width={220}
+              scrollable
+              active={!!activeGroupKey}
+            >
+              <GroupPanel
+                options={groupOptions}
+                value={activeGroupKey}
+                onChange={setGroupKey}
+                onClose={() => setOpenTool(null)}
+              />
+            </ToolbarPopover>
+
+            {/* Hide columns */}
+            <ToolbarPopover
+              id="columns"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<HideColumnsGlyph />}
+              label="הסתר עמודות"
+              width={300}
+              scrollable
+            >
+              <PanelHeader
+                title="עמודות פעילות"
+                action="הצג הכל"
+                onAction={() => setHiddenCols(new Set())}
+              />
+              <DndContext
+                collisionDetection={closestCenter}
+                onDragEnd={handleColumnDragEnd}
+              >
+                <div className="py-1.5">
+                  <SortableContext
+                    items={coreColumnOrder}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {coreColumnOrder.map((key) => (
+                      <SortableColumnRow
                         key={key}
                         colKey={key}
-                        label={cf.label}
+                        label={labelOf(key)}
                         visible={!hiddenCols.has(key)}
                         onToggle={() => toggleColumn(key)}
-                        onEdit={() => {
-                          setOpenTool(null);
-                          setEditField(cf);
-                        }}
-                        onDelete={() => removeCustomField(key)}
                       />
-                    );
-                  })}
-                </SortableContext>
-              </div>
-            </DndContext>
-          </ToolbarPopover>
-          </>
+                    ))}
+                  </SortableContext>
+                </div>
+
+                <div
+                  role="separator"
+                  className="border-t border-[var(--color-border-soft)]"
+                />
+
+                {[
+                  { title: "שיווק", keys: marketingColumnOrder },
+                  { title: "כספים", keys: financeColumnOrder },
+                  { title: "כתובת", keys: addressColumnOrder },
+                ].map(
+                  (group) =>
+                    group.keys.length > 0 && (
+                      <React.Fragment key={group.title}>
+                        <PanelHeader title={group.title} bordered={false} />
+                        <div className="py-1.5">
+                          <SortableContext
+                            items={group.keys}
+                            strategy={verticalListSortingStrategy}
+                          >
+                            {group.keys.map((key) => (
+                              <SortableColumnRow
+                                key={key}
+                                colKey={key}
+                                label={labelOf(key)}
+                                visible={!hiddenCols.has(key)}
+                                onToggle={() => toggleColumn(key)}
+                              />
+                            ))}
+                          </SortableContext>
+                        </div>
+                        <div
+                          role="separator"
+                          className="border-t border-[var(--color-border-soft)]"
+                        />
+                      </React.Fragment>
+                    ),
+                )}
+
+                <PanelHeader
+                  title="שדות מותאמים"
+                  action="הוסף עמודה חדשה"
+                  actionIcon={<PlusGlyph small />}
+                  bordered={false}
+                  onAction={() => {
+                    setOpenTool(null);
+                    setAddFieldOpen(true);
+                  }}
+                />
+                <div className="py-1.5">
+                  <SortableContext
+                    items={customColumnOrder}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {customColumnOrder.map((key) => {
+                      if (key === BIRTHDAY_COLUMN_KEY) {
+                        return (
+                          <SortableColumnRow
+                            key={key}
+                            colKey={key}
+                            label={CONTACT_BIRTHDAY_COLUMN.label}
+                            visible={!hiddenCols.has(key)}
+                            onToggle={() => toggleColumn(key)}
+                          />
+                        );
+                      }
+                      const cf = customFields.find((f) => f.id === key);
+                      if (!cf) return null;
+                      return (
+                        <SortableCustomColumnRow
+                          key={key}
+                          colKey={key}
+                          label={cf.label}
+                          visible={!hiddenCols.has(key)}
+                          onToggle={() => toggleColumn(key)}
+                          onEdit={() => {
+                            setOpenTool(null);
+                            setEditField(cf);
+                          }}
+                          onDelete={() => removeCustomField(key)}
+                        />
+                      );
+                    })}
+                  </SortableContext>
+                </div>
+              </DndContext>
+            </ToolbarPopover>
+            </>
+            )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
+          {view === "table" && (
+          <button
+            type="button"
+            onClick={toggleWrap}
+            aria-pressed={wrapText}
+            aria-label="גלישת טקסט"
+            title="גלישת טקסט בעמודות"
+            className={[
+              "grid h-9 w-9 place-items-center rounded-lg transition-colors",
+              wrapText
+                ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
+            ].join(" ")}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 6h16M4 18h6" />
+              <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
+              <path d="m13 15-2.5 3 2.5 3" />
+            </svg>
+          </button>
+          )}
+          {(canEdit || canExport) && (
+            <button
+              type="button"
+              onClick={() => setExcelOpen(true)}
+              aria-label="ייבוא/ייצוא אקסל"
+              title="ייבוא/ייצוא אקסל"
+              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <UploadGlyph />
+            </button>
           )}
           </div>
         </div>
-        <div className="flex items-center gap-1">
-        {view === "table" && (
-        <button
-          type="button"
-          onClick={toggleWrap}
-          aria-pressed={wrapText}
-          aria-label="גלישת טקסט"
-          title="גלישת טקסט בעמודות"
-          className={[
-            "grid h-9 w-9 place-items-center rounded-lg transition-colors",
-            wrapText
-              ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
-              : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
-          ].join(" ")}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4 6h16M4 18h6" />
-            <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
-            <path d="m13 15-2.5 3 2.5 3" />
-          </svg>
-        </button>
-        )}
-        {(canEdit || canExport) && (
-          <button
-            type="button"
-            onClick={() => setExcelOpen(true)}
-            aria-label="ייבוא/ייצוא אקסל"
-            title="ייבוא/ייצוא אקסל"
-            className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <UploadGlyph />
-          </button>
-        )}
-        </div>
-      </div>
-
-      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
-      <AdvancedFiltersSlot state={advancedFilters} />
+      )}
 
       {/* Active filters bar — only when there are filter conditions. */}
       <ActiveFiltersBar<string>
@@ -3486,7 +3494,10 @@ function Field({
 
 /** Collapsible form section (NewContactDialog). The body stays MOUNTED
  *  when collapsed (hidden via CSS) so field values are never lost by
- *  toggling — the same rule the UTM section always followed. */
+ *  toggling — the same rule the UTM section always followed.
+ *
+ *  Only "פרטים כלליים" opens by default (client request, 2026-10-01); it holds
+ *  every required field, so a collapsed section can never hide an error. */
 function CollapsibleSection({
   title,
   defaultOpen = true,
@@ -3804,7 +3815,7 @@ function NewContactDialog({
           </CollapsibleSection>
 
           {/* Address */}
-          <CollapsibleSection title="פרטי הכתובת">
+          <CollapsibleSection title="פרטי הכתובת" defaultOpen={false}>
             <div className="grid grid-cols-2 gap-4">
               <Field label="עיר / ישוב">
                 <input
@@ -3842,7 +3853,7 @@ function NewContactDialog({
           </CollapsibleSection>
 
           {/* Financial */}
-          <CollapsibleSection title="הגדרות מערכת פיננסיות">
+          <CollapsibleSection title="הגדרות מערכת פיננסיות" defaultOpen={false}>
             <label className="mb-2 block text-right text-[13px] font-medium text-[var(--color-fg)]">
               פרטי חשבון בנק
             </label>
@@ -3872,7 +3883,7 @@ function NewContactDialog({
               collapsing does not clear values (per dev punch-list).
               Spec 8 §8 — labels come from CONTACT_UTM_COLUMNS (Hebrew only),
               so this form, the table headers and the drawer cannot drift. */}
-          <CollapsibleSection title="מידע שיווקי ומקורות הגעה">
+          <CollapsibleSection title="מידע שיווקי ומקורות הגעה" defaultOpen={false}>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
               {CONTACT_UTM_COLUMNS.map((c) => (
                 <Field key={c.key} label={c.label}>
@@ -3891,7 +3902,7 @@ function NewContactDialog({
           </CollapsibleSection>
 
           {/* Custom */}
-          <CollapsibleSection title="שדות מותאמים אישית">
+          <CollapsibleSection title="שדות מותאמים אישית" defaultOpen={false}>
             <div className="grid grid-cols-2 gap-4">
               <Field label="תאריך יום הולדת">
                 <DatePickerTrigger

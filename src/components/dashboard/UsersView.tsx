@@ -9,7 +9,8 @@ import {
   SortGlyph,
   HideColumnsGlyph,
   AdvancedFiltersButton,
-  AdvancedFiltersSlot,
+  ToolbarCollapseButton,
+  useToolbarCollapsed,
   useAdvancedFilters,
   type OpenTool as SharedOpenTool,
 } from "@/components/dashboard/Toolbar";
@@ -516,6 +517,8 @@ export function UsersView({
 
   // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
   const advancedFilters = useAdvancedFilters();
+  // Tools group hidden until opened (client request, 2026-10-01).
+  const toolbar = useToolbarCollapsed();
 
   // Spec 8 §12 — an unresized column is at least as wide as its header.
   const defaultWidth = useDefaultColumnWidth();
@@ -801,171 +804,181 @@ export function UsersView({
 
       {/* Toolbar — popovers on the left, search + wrap toggle on the right. */}
       <div className="relative flex flex-wrap items-center justify-between gap-3 overflow-visible px-4 py-3 sm:px-8">
-        <div className="flex flex-wrap items-center gap-3 sm:gap-5">
-          {/* Selection-mode toggle — matches Contacts/Tasks/Documents. */}
-          {isOwner && (
-            <button
-              type="button"
-              onClick={() => {
-                setSelectionMode((m) => {
-                  // Leaving selection mode clears the pending selection +
-                  // closes any open row drawers (consistent with the
-                  // contacts module's pattern).
-                  if (m) clearSelection();
-                  return !m;
-                });
-              }}
-              aria-pressed={selectionMode}
-              className={[
-                "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
-                selectionMode
-                  ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
-                  : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
-              ].join(" ")}
+        {/* Tools — collapsed by default behind "סינון ומיון". The empty div
+            keeps the search cluster on its side of the row. */}
+        {toolbar.open ? (
+          <div id={toolbar.rowId} className="flex flex-wrap items-center gap-3 sm:gap-5">
+            {/* Selection-mode toggle — matches Contacts/Tasks/Documents. */}
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode((m) => {
+                    // Leaving selection mode clears the pending selection +
+                    // closes any open row drawers (consistent with the
+                    // contacts module's pattern).
+                    if (m) clearSelection();
+                    return !m;
+                  });
+                }}
+                aria-pressed={selectionMode}
+                className={[
+                  "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
+                  selectionMode
+                    ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                    : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+                ].join(" ")}
+              >
+                <CheckCircleGlyph />
+                <span>מצב בחירה</span>
+              </button>
+            )}
+
+            {/* Filters open as a popover, like sort / group / columns. */}
+            <AdvancedFiltersButton
+              state={advancedFilters}
+              count={countConditions(filters)}
             >
-              <CheckCircleGlyph />
-              <span>מצב בחירה</span>
-            </button>
-          )}
+              <FilterChainPanel<UserColKey>
+                tree={filters}
+                columnDefs={USER_COLUMNS.map<FilterColumnDef<UserColKey>>(
+                  (c) => ({
+                    value: c.key,
+                    label: c.label,
+                    type: userColumnType(c.key),
+                    options:
+                      c.key === "roleName"
+                        ? roles.map((r) => ({ value: r.name, label: r.name }))
+                        : c.key === "status"
+                          ? TEAM_MEMBER_STATUS_OPTIONS.map((o) => ({
+                              value: TEAM_STATUS_LABEL[o.value],
+                              label: o.label,
+                            }))
+                          : undefined,
+                  }),
+                )}
+                onAddCondition={(gid, col) =>
+                  handleAddCondition(gid, col as UserColKey)
+                }
+                onAddGroup={handleAddGroup}
+                onUpdateCondition={handleUpdateCondition}
+                onUpdateGroupLogic={handleUpdateGroupLogic}
+                onRemoveNode={handleRemoveNode}
+                onClear={() => setFilters(emptyTree<UserColKey>())}
+              />
+            </AdvancedFiltersButton>
 
-          {/* Spec 8 §6 — filters expand inline under the toolbar. */}
-          <AdvancedFiltersButton
-            state={advancedFilters}
-            count={countConditions(filters)}
-          >
-            <FilterChainPanel<UserColKey>
-              tree={filters}
-              columnDefs={USER_COLUMNS.map<FilterColumnDef<UserColKey>>(
-                (c) => ({
-                  value: c.key,
+            <ToolbarPopover
+              id="sort"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<SortGlyph />}
+              label="מיון לפי"
+              width={220}
+              scrollable
+              active={sortKey !== null}
+            >
+              <SortPanel
+                columns={orderedColumns.map((c) => ({
+                  key: c.key,
                   label: c.label,
-                  type: userColumnType(c.key),
-                  options:
-                    c.key === "roleName"
-                      ? roles.map((r) => ({ value: r.name, label: r.name }))
-                      : c.key === "status"
-                        ? TEAM_MEMBER_STATUS_OPTIONS.map((o) => ({
-                            value: TEAM_STATUS_LABEL[o.value],
-                            label: o.label,
-                          }))
-                        : undefined,
-                }),
-              )}
-              onAddCondition={(gid, col) =>
-                handleAddCondition(gid, col as UserColKey)
-              }
-              onAddGroup={handleAddGroup}
-              onUpdateCondition={handleUpdateCondition}
-              onUpdateGroupLogic={handleUpdateGroupLogic}
-              onRemoveNode={handleRemoveNode}
-              onClear={() => setFilters(emptyTree<UserColKey>())}
-            />
-          </AdvancedFiltersButton>
+                }))}
+                value={sortKey}
+                onChange={(k) => setSortKey(k as typeof sortKey)}
+                onClose={() => setOpenTool(null)}
+                direction={sortDir}
+                onDirectionChange={setSortDir}
+              />
+            </ToolbarPopover>
 
-          <ToolbarPopover
-            id="sort"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<SortGlyph />}
-            label="מיון לפי"
-            width={220}
-            scrollable
-            active={sortKey !== null}
-          >
-            <SortPanel
-              columns={orderedColumns.map((c) => ({
-                key: c.key,
-                label: c.label,
-              }))}
-              value={sortKey}
-              onChange={(k) => setSortKey(k as typeof sortKey)}
-              onClose={() => setOpenTool(null)}
-              direction={sortDir}
-              onDirectionChange={setSortDir}
-            />
-          </ToolbarPopover>
+            <ToolbarPopover
+              id="group"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<LayersIcon size={16} />}
+              label="סדר לפי עמודה"
+              width={220}
+              scrollable
+              active={!!groupKey}
+            >
+              <GroupPanel
+                options={USER_GROUP_OPTIONS}
+                value={groupKey}
+                onChange={(k) => setGroupKey(k as typeof groupKey)}
+                onClose={() => setOpenTool(null)}
+              />
+            </ToolbarPopover>
 
-          <ToolbarPopover
-            id="group"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<LayersIcon size={16} />}
-            label="סדר לפי עמודה"
-            width={220}
-            scrollable
-            active={!!groupKey}
-          >
-            <GroupPanel
-              options={USER_GROUP_OPTIONS}
-              value={groupKey}
-              onChange={(k) => setGroupKey(k as typeof groupKey)}
-              onClose={() => setOpenTool(null)}
-            />
-          </ToolbarPopover>
-
-          <ToolbarPopover
-            id="columns"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<HideColumnsGlyph />}
-            label="הסתר עמודות"
-            width={260}
-            scrollable
-            active={hiddenCols.size > 0}
-          >
-            <PanelHeader
-              title="עמודות פעילות"
-              action="הצג הכל"
-              onAction={() => setHiddenCols(new Set())}
-            />
-            <div className="py-1.5">
-              {orderedColumns.map((c) => {
-                const visible = !hiddenCols.has(c.key);
-                return (
-                  <button
-                    key={c.key}
-                    type="button"
-                    onClick={() => toggleColumn(c.key)}
-                    className="flex w-full items-center justify-between px-4 py-2 text-right text-[13.5px] transition-colors hover:bg-[var(--color-bg-soft)]"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={[
-                        "grid h-4 w-4 place-items-center rounded border",
-                        visible
-                          ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white"
-                          : "border-[var(--color-border)] bg-white",
-                      ].join(" ")}
+            <ToolbarPopover
+              id="columns"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<HideColumnsGlyph />}
+              label="הסתר עמודות"
+              width={260}
+              scrollable
+              active={hiddenCols.size > 0}
+            >
+              <PanelHeader
+                title="עמודות פעילות"
+                action="הצג הכל"
+                onAction={() => setHiddenCols(new Set())}
+              />
+              <div className="py-1.5">
+                {orderedColumns.map((c) => {
+                  const visible = !hiddenCols.has(c.key);
+                  return (
+                    <button
+                      key={c.key}
+                      type="button"
+                      onClick={() => toggleColumn(c.key)}
+                      className="flex w-full items-center justify-between px-4 py-2 text-right text-[13.5px] transition-colors hover:bg-[var(--color-bg-soft)]"
                     >
-                      {visible && (
-                        <svg
-                          width="10"
-                          height="10"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="M20 6 9 17l-5-5" />
-                        </svg>
-                      )}
-                    </span>
-                    <span className="font-medium text-[var(--color-fg)]">
-                      {c.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </ToolbarPopover>
-        </div>
+                      <span
+                        aria-hidden="true"
+                        className={[
+                          "grid h-4 w-4 place-items-center rounded border",
+                          visible
+                            ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white"
+                            : "border-[var(--color-border)] bg-white",
+                        ].join(" ")}
+                      >
+                        {visible && (
+                          <svg
+                            width="10"
+                            height="10"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="3"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            aria-hidden="true"
+                          >
+                            <path d="M20 6 9 17l-5-5" />
+                          </svg>
+                        )}
+                      </span>
+                      <span className="font-medium text-[var(--color-fg)]">
+                        {c.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </ToolbarPopover>
+          </div>
+        ) : (
+          <div />
+        )}
 
         {/* Always-visible cluster. DOM order matters for RTL flex —
             wrap toggle first (visual right), search last (visual left). */}
         <div className="flex w-full items-center gap-2 sm:w-auto">
+          <ToolbarCollapseButton
+            state={toolbar}
+            active={countConditions(filters) > 0 || !!groupKey}
+          />
           {/* Wrap-text toggle — flips `cv-grid--wrap` on the table so
               long cell content wraps instead of truncating. */}
           <button
@@ -1009,9 +1022,6 @@ export function UsersView({
           </label>
         </div>
       </div>
-
-      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
-      <AdvancedFiltersSlot state={advancedFilters} />
 
       <ActiveFiltersBar<UserColKey>
         tree={filters}

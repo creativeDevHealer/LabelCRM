@@ -97,7 +97,8 @@ import {
   HideColumnsGlyph,
   UploadGlyph,
   AdvancedFiltersButton,
-  AdvancedFiltersSlot,
+  ToolbarCollapseButton,
+  useToolbarCollapsed,
   useAdvancedFilters,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
@@ -505,6 +506,8 @@ export function TasksView({
   const [view, setView] = React.useState<ViewMode>("list");
   // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
   const advancedFilters = useAdvancedFilters();
+  // Toolbar row hidden until opened (client request, 2026-10-01).
+  const toolbar = useToolbarCollapsed();
   const [segmentsCollapsed, setSegmentsCollapsed] = React.useState(false);
   // Spec 8 §12 — an unresized column is at least as wide as its header.
   const defaultWidth = useDefaultColumnWidth();
@@ -1574,257 +1577,262 @@ export function TasksView({
               className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
             />
           </label>
+          <ToolbarCollapseButton
+            state={toolbar}
+            active={
+              countConditions(filters) > 0 || !!activeGroupKey
+            }
+          />
         </div>
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — always visible (Spec 8 §6); only the filter builder sits
-          behind the "סינונים מתקדמים" toggle. */}
-      <div className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
-        <div className="flex flex-wrap items-center gap-5 gap-y-2">
-          {canEdit && view === "list" && (
-          <button
-            type="button"
-            onClick={() => {
-              setSelectionMode((m) => {
-                // Leaving selection mode clears any current selection.
-                if (m) setSelected(new Set());
-                else setOpenContact(null);
-                return !m;
-              });
-            }}
-            aria-pressed={selectionMode}
-            className={[
-              "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
-              selectionMode
-                ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
-                : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
-            ].join(" ")}
-          >
-            <CheckCircleGlyph />
-            <span>מצב בחירה</span>
-          </button>
-          )}
+      {/* Toolbar — collapsed by default behind "סינון ומיון" in the search
+          row; "סינונים מתקדמים" inside it opens as a popover. */}
+      {toolbar.open && (
+        <div id={toolbar.rowId} className="flex flex-wrap items-center justify-between gap-4 gap-y-2 px-4 py-4 sm:px-8">
           <div className="flex flex-wrap items-center gap-5 gap-y-2">
-          {/* Filter — Spec 8 §6: expands inline under the toolbar. */}
-          <AdvancedFiltersButton
-            state={advancedFilters}
-            count={countConditions(filters)}
-          >
-            <FilterChainPanel<ColKey>
-              tree={filters}
-              currentUserName={currentUser}
-              columnDefs={[
-                ...COLUMNS.map<FilterColumnDef<ColKey>>((c) => ({
-                  value: c.key,
-                  label: c.label,
-                  type: taskColumnType(c.key, customFields),
-                  options:
-                    c.key === "status"
-                      ? STATUS_MENU.map((o) => ({
-                          value: o.value,
-                          label: o.label,
-                        }))
-                      : c.key === "priority"
-                        ? PRIORITIES.map((p) => ({ value: p, label: p }))
-                        : undefined,
-                })),
-                ...customFields.map<FilterColumnDef<ColKey>>((cf) => ({
-                  value: cf.id as ColKey,
-                  label: cf.label,
-                  type: taskColumnType(cf.id, customFields),
-                })),
-              ]}
-              onAddCondition={(gid, col) =>
-                handleAddCondition(gid, col as ColKey)
-              }
-              onAddGroup={handleAddGroup}
-              onUpdateCondition={handleUpdateCondition}
-              onUpdateGroupLogic={handleUpdateGroupLogic}
-              onRemoveNode={handleRemoveNode}
-              onClear={() => setFilters(emptyTree<ColKey>())}
-            />
-          </AdvancedFiltersButton>
-
-          {/* Sort */}
-          <ToolbarPopover
-            id="sort"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<SortGlyph />}
-            label="מיון לפי"
-            width={220}
-            scrollable
-          >
-            <SortPanel
-              columns={orderedColumns.map((c) => ({
-                key: c.key,
-                label: c.label,
-              }))}
-              value={sortKey}
-              onChange={(k) => setSortKey(k as typeof sortKey)}
-              onClose={() => setOpenTool(null)}
-              direction={sortDir}
-              onDirectionChange={setSortDir}
-            />
-          </ToolbarPopover>
-
-          {/* Group + hide-columns are table-only — in kanban the columns
-              ARE the statuses (same pattern as PipelinesView). */}
-          {view === "list" && (
-          <ToolbarPopover
-            id="group"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<LayersIcon size={16} />}
-            label="סדר לפי עמודה"
-            width={220}
-            scrollable
-            active={!!activeGroupKey}
-          >
-            <GroupPanel
-              options={groupOptions}
-              value={activeGroupKey}
-              onChange={(k) => setGroupKey(k as typeof groupKey)}
-              onClose={() => setOpenTool(null)}
-            />
-          </ToolbarPopover>
-          )}
-
-          {view === "list" && (
-          <ToolbarPopover
-            id="columns"
-            openTool={openTool}
-            setOpenTool={setOpenTool}
-            icon={<HideColumnsGlyph />}
-            label="הסתר עמודות"
-            width={260}
-            scrollable
-          >
-            <PanelHeader
-              title="עמודות פעילות"
-              action="הצג הכל"
-              onAction={() => setHiddenCols(new Set())}
-            />
-            <DndContext
-              collisionDetection={closestCenter}
-              onDragEnd={handleColumnDragEnd}
+            {canEdit && view === "list" && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode((m) => {
+                  // Leaving selection mode clears any current selection.
+                  if (m) setSelected(new Set());
+                  else setOpenContact(null);
+                  return !m;
+                });
+              }}
+              aria-pressed={selectionMode}
+              className={[
+                "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
+                selectionMode
+                  ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                  : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+              ].join(" ")}
             >
-              <div className="py-1.5">
-                <SortableContext
-                  items={coreColumnOrder}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {coreColumnOrder.map((key) => (
-                    <SortableColumnRow
-                      key={key}
-                      colKey={key}
-                      label={labelOf(key)}
-                      visible={!hiddenCols.has(key)}
-                      onToggle={() => toggleColumn(key)}
-                    />
-                  ))}
-                </SortableContext>
-              </div>
-
-              <div
-                role="separator"
-                className="border-t border-[var(--color-border-soft)]"
+              <CheckCircleGlyph />
+              <span>מצב בחירה</span>
+            </button>
+            )}
+            <div className="flex flex-wrap items-center gap-5 gap-y-2">
+            {/* Filter — opens as a popover, like sort / group / columns. */}
+            <AdvancedFiltersButton
+              state={advancedFilters}
+              count={countConditions(filters)}
+            >
+              <FilterChainPanel<ColKey>
+                tree={filters}
+                currentUserName={currentUser}
+                columnDefs={[
+                  ...COLUMNS.map<FilterColumnDef<ColKey>>((c) => ({
+                    value: c.key,
+                    label: c.label,
+                    type: taskColumnType(c.key, customFields),
+                    options:
+                      c.key === "status"
+                        ? STATUS_MENU.map((o) => ({
+                            value: o.value,
+                            label: o.label,
+                          }))
+                        : c.key === "priority"
+                          ? PRIORITIES.map((p) => ({ value: p, label: p }))
+                          : undefined,
+                  })),
+                  ...customFields.map<FilterColumnDef<ColKey>>((cf) => ({
+                    value: cf.id as ColKey,
+                    label: cf.label,
+                    type: taskColumnType(cf.id, customFields),
+                  })),
+                ]}
+                onAddCondition={(gid, col) =>
+                  handleAddCondition(gid, col as ColKey)
+                }
+                onAddGroup={handleAddGroup}
+                onUpdateCondition={handleUpdateCondition}
+                onUpdateGroupLogic={handleUpdateGroupLogic}
+                onRemoveNode={handleRemoveNode}
+                onClear={() => setFilters(emptyTree<ColKey>())}
               />
+            </AdvancedFiltersButton>
 
+            {/* Sort */}
+            <ToolbarPopover
+              id="sort"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<SortGlyph />}
+              label="מיון לפי"
+              width={220}
+              scrollable
+            >
+              <SortPanel
+                columns={orderedColumns.map((c) => ({
+                  key: c.key,
+                  label: c.label,
+                }))}
+                value={sortKey}
+                onChange={(k) => setSortKey(k as typeof sortKey)}
+                onClose={() => setOpenTool(null)}
+                direction={sortDir}
+                onDirectionChange={setSortDir}
+              />
+            </ToolbarPopover>
+
+            {/* Group + hide-columns are table-only — in kanban the columns
+                ARE the statuses (same pattern as PipelinesView). */}
+            {view === "list" && (
+            <ToolbarPopover
+              id="group"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<LayersIcon size={16} />}
+              label="סדר לפי עמודה"
+              width={220}
+              scrollable
+              active={!!activeGroupKey}
+            >
+              <GroupPanel
+                options={groupOptions}
+                value={activeGroupKey}
+                onChange={(k) => setGroupKey(k as typeof groupKey)}
+                onClose={() => setOpenTool(null)}
+              />
+            </ToolbarPopover>
+            )}
+
+            {view === "list" && (
+            <ToolbarPopover
+              id="columns"
+              openTool={openTool}
+              setOpenTool={setOpenTool}
+              icon={<HideColumnsGlyph />}
+              label="הסתר עמודות"
+              width={260}
+              scrollable
+            >
               <PanelHeader
-                title="שדות מותאמים"
-                action="הוסף עמודה חדשה"
-                actionIcon={<PlusGlyph small />}
-                onAction={() => {
-                  setOpenTool(null);
-                  setAddFieldOpen(true);
-                }}
+                title="עמודות פעילות"
+                action="הצג הכל"
+                onAction={() => setHiddenCols(new Set())}
               />
-              <div className="py-1.5">
-                {customColumnOrder.length === 0 && (
-                  <p className="px-4 py-2 text-center text-[13px] text-[var(--color-fg-subtle)]">
-                    אין שדות מותאמים
-                  </p>
-                )}
-                <SortableContext
-                  items={customColumnOrder}
-                  strategy={verticalListSortingStrategy}
-                >
-                  {customColumnOrder.map((key) => {
-                    const cf = customFields.find((f) => f.id === key);
-                    if (!cf) return null;
-                    return (
-                      <SortableCustomColumnRow
+              <DndContext
+                collisionDetection={closestCenter}
+                onDragEnd={handleColumnDragEnd}
+              >
+                <div className="py-1.5">
+                  <SortableContext
+                    items={coreColumnOrder}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {coreColumnOrder.map((key) => (
+                      <SortableColumnRow
                         key={key}
                         colKey={key}
-                        label={cf.label}
+                        label={labelOf(key)}
                         visible={!hiddenCols.has(key)}
                         onToggle={() => toggleColumn(key)}
-                        onEdit={() => {
-                          setOpenTool(null);
-                          setEditField(cf);
-                        }}
-                        onDelete={() => removeCustomField(key)}
                       />
-                    );
-                  })}
-                </SortableContext>
-              </div>
-            </DndContext>
-          </ToolbarPopover>
+                    ))}
+                  </SortableContext>
+                </div>
+
+                <div
+                  role="separator"
+                  className="border-t border-[var(--color-border-soft)]"
+                />
+
+                <PanelHeader
+                  title="שדות מותאמים"
+                  action="הוסף עמודה חדשה"
+                  actionIcon={<PlusGlyph small />}
+                  onAction={() => {
+                    setOpenTool(null);
+                    setAddFieldOpen(true);
+                  }}
+                />
+                <div className="py-1.5">
+                  {customColumnOrder.length === 0 && (
+                    <p className="px-4 py-2 text-center text-[13px] text-[var(--color-fg-subtle)]">
+                      אין שדות מותאמים
+                    </p>
+                  )}
+                  <SortableContext
+                    items={customColumnOrder}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    {customColumnOrder.map((key) => {
+                      const cf = customFields.find((f) => f.id === key);
+                      if (!cf) return null;
+                      return (
+                        <SortableCustomColumnRow
+                          key={key}
+                          colKey={key}
+                          label={cf.label}
+                          visible={!hiddenCols.has(key)}
+                          onToggle={() => toggleColumn(key)}
+                          onEdit={() => {
+                            setOpenTool(null);
+                            setEditField(cf);
+                          }}
+                          onDelete={() => removeCustomField(key)}
+                        />
+                      );
+                    })}
+                  </SortableContext>
+                </div>
+              </DndContext>
+            </ToolbarPopover>
+            )}
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
+          {view === "list" && (
+          <button
+            type="button"
+            onClick={toggleWrap}
+            aria-pressed={wrapText}
+            aria-label="גלישת טקסט"
+            title="גלישת טקסט בעמודות"
+            className={[
+              "grid h-9 w-9 place-items-center rounded-lg transition-colors",
+              wrapText
+                ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
+            ].join(" ")}
+          >
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 6h16M4 18h6" />
+              <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
+              <path d="m13 15-2.5 3 2.5 3" />
+            </svg>
+          </button>
+          )}
+          {(canEdit || canExport) && (
+            <button
+              type="button"
+              onClick={() => setExcelOpen(true)}
+              aria-label="ייבוא/ייצוא אקסל"
+              title="ייבוא/ייצוא אקסל"
+              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <UploadGlyph />
+            </button>
           )}
           </div>
         </div>
-        <div className="flex items-center gap-1">
-        {view === "list" && (
-        <button
-          type="button"
-          onClick={toggleWrap}
-          aria-pressed={wrapText}
-          aria-label="גלישת טקסט"
-          title="גלישת טקסט בעמודות"
-          className={[
-            "grid h-9 w-9 place-items-center rounded-lg transition-colors",
-            wrapText
-              ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
-              : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
-          ].join(" ")}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4 6h16M4 18h6" />
-            <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
-            <path d="m13 15-2.5 3 2.5 3" />
-          </svg>
-        </button>
-        )}
-        {(canEdit || canExport) && (
-          <button
-            type="button"
-            onClick={() => setExcelOpen(true)}
-            aria-label="ייבוא/ייצוא אקסל"
-            title="ייבוא/ייצוא אקסל"
-            className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <UploadGlyph />
-          </button>
-        )}
-        </div>
-      </div>
-
-      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
-      <AdvancedFiltersSlot state={advancedFilters} />
+      )}
 
       {/* Active filters bar — only when there are filter conditions. */}
       <ActiveFiltersBar<ColKey>

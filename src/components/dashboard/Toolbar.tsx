@@ -1,9 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { createPortal } from "react-dom";
 import { CheckIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
+import { isWithinDatePicker } from "@/components/ui/DatePicker";
 
 /**
  * Shared toolbar primitives used by ContactsView, TasksView, DocumentsView,
@@ -14,9 +14,10 @@ import { Dropdown } from "@/components/ui/Dropdown";
  * What lives here:
  *   - `ToolbarPopover` — the plain text + icon trigger that opens a panel
  *     (hide-columns / sort / group affordances).
- *   - `AdvancedFiltersButton` / `AdvancedFiltersSlot` / `useAdvancedFilters`
- *     — the labelled "סינונים מתקדמים" toggle and the inline filter area it
- *     expands under the toolbar (Spec 8 §6).
+ *   - `AdvancedFiltersButton` / `useAdvancedFilters` — the labelled
+ *     "סינונים מתקדמים" trigger and its filter-builder popover.
+ *   - `ToolbarCollapseButton` / `useToolbarCollapsed` — shows/hides the whole
+ *     toolbar row; collapsed by default.
  *   - `PanelHeader` — title + optional right-side action link, used as the
  *     panel's top row.
  *   - `PanelItem` — a single selectable row inside a panel (with active
@@ -215,33 +216,29 @@ export function PanelSelect({
 }
 
 /* ===========================================================================
- * "סינונים מתקדמים" — Spec 8 §6
+ * "סינונים מתקדמים"
  * =========================================================================
  *
- * Every table screen used to hide its WHOLE toolbar row behind an unlabelled
- * chevron next to the search box. Now the toolbar (selection mode, sort,
- * "סדר לפי עמודה", columns, wrap, Excel…) is always visible and only the
- * filter builder sits behind a labelled toggle — collapsed by default on
- * every visit (deliberately not persisted), click to expand, click again to
- * collapse, identical on every screen that uses it.
+ * The filter builder opens as a popover under its trigger, exactly like sort,
+ * group and hide-columns (client request, 2026-10-01). It used to expand
+ * inline under the toolbar (Spec 8 §6), pushing the table down the page.
  *
- * `AdvancedFiltersButton` is a drop-in replacement for the old filter
- * `ToolbarPopover`: the filter panel stays declared as its child, next to
- * the trigger, and is portaled into `AdvancedFiltersSlot` — rendered once
- * under the toolbar row — so the expanded area spans the page width instead
- * of floating over the table.
+ * The builder's own pickers (`Dropdown`, `DatePicker`) portal to <body>, so
+ * the outside-click check below has to recognise them — otherwise picking a
+ * column or a date would close the popover mid-edit. `Dropdown` stops its
+ * mousedown from propagating; `DatePicker` is recognised by its marker.
  * ========================================================================= */
 
-/** True inside the inline filter area — lets `FilterChainPanel` lay its
- *  conditions out in a row instead of the narrow popover column. */
+/** True when `FilterChainPanel` should lay conditions out in a wide row
+ *  rather than the popover column. No caller sets it any more — kept so the
+ *  panel's wide layout stays available. */
 export const AdvancedFiltersInlineContext = React.createContext(false);
 
 export function useAdvancedFilters() {
   const [open, setOpen] = React.useState(false);
-  const [slot, setSlot] = React.useState<HTMLDivElement | null>(null);
   const panelId = React.useId();
   const toggle = React.useCallback(() => setOpen((o) => !o), []);
-  return { open, setOpen, toggle, slot, slotRef: setSlot, panelId };
+  return { open, setOpen, toggle, panelId };
 }
 
 export type AdvancedFiltersState = ReturnType<typeof useAdvancedFilters>;
@@ -253,15 +250,36 @@ export function AdvancedFiltersButton({
 }: {
   state: AdvancedFiltersState;
   /** Active filter conditions — shown as a badge so applied filters stay
-   *  discoverable while the area is collapsed. */
+   *  discoverable while the popover is closed. */
   count: number;
   /** The filter panel (normally `FilterChainPanel`). */
   children: React.ReactNode;
 }) {
-  const { open, toggle, slot, panelId } = state;
+  const { open, setOpen, toggle, panelId } = state;
   const active = count > 0;
+  const ref = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (isWithinDatePicker(e.target)) return;
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, setOpen]);
+
   return (
-    <>
+    <div ref={ref} className="relative">
       <button
         type="button"
         onClick={toggle}
@@ -290,52 +308,91 @@ export function AdvancedFiltersButton({
             <span className="sr-only">{`(${count} פעילים)`}</span>
           </span>
         )}
-        <ChevronGlyph open={open} />
       </button>
 
-      {open &&
-        slot &&
-        createPortal(
-          <div
-            id={panelId}
-            role="region"
-            aria-label="סינונים מתקדמים"
-            className="border-t border-[var(--color-border-soft)] bg-[var(--color-bg-soft)]/40 px-4 py-3 sm:px-8"
-          >
-            <div className="w-full max-w-[860px] overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgba(15,17,21,0.06)] ring-1 ring-[var(--color-border-soft)]">
-              <AdvancedFiltersInlineContext.Provider value={true}>
-                {children}
-              </AdvancedFiltersInlineContext.Provider>
-            </div>
-          </div>,
-          slot,
-        )}
-    </>
+      {open && (
+        <div
+          id={panelId}
+          role="dialog"
+          aria-label="סינונים מתקדמים"
+          className="absolute right-0 top-full z-50 mt-2 flex max-h-[min(70vh,36rem)] w-[460px] max-w-[calc(100vw-2rem)] flex-col overflow-hidden rounded-2xl bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]"
+        >
+          <div className="scrollbar-modern min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            {children}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
-/** Where the expanded filter area renders. Place it directly under the
- *  toolbar row, above `ActiveFiltersBar`; it is empty while collapsed. */
-export function AdvancedFiltersSlot({ state }: { state: AdvancedFiltersState }) {
-  return <div ref={state.slotRef} />;
+/* ===========================================================================
+ * Collapsible toolbar row (client request, 2026-10-01)
+ * =========================================================================
+ *
+ * The row of table tools (selection mode, filters, sort, group, columns,
+ * wrap, Excel) is hidden by default on every module and opened from one
+ * labelled button in the search row. Not persisted: it starts collapsed on
+ * every visit, as asked. Applied filters stay visible either way — the
+ * `ActiveFiltersBar` lives outside the row — and the button carries a dot
+ * while a filter or grouping is applied, so nothing is applied invisibly.
+ * ========================================================================= */
+
+export function useToolbarCollapsed() {
+  const [open, setOpen] = React.useState(false);
+  const rowId = React.useId();
+  const toggle = React.useCallback(() => setOpen((o) => !o), []);
+  return { open, setOpen, toggle, rowId };
 }
 
-function ChevronGlyph({ open }: { open: boolean }) {
+export type ToolbarCollapsedState = ReturnType<typeof useToolbarCollapsed>;
+
+export function ToolbarCollapseButton({
+  state,
+  active = false,
+}: {
+  state: ToolbarCollapsedState;
+  /** Something in the row is applied (filters / grouping). */
+  active?: boolean;
+}) {
+  const { open, toggle, rowId } = state;
   return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className={["transition-transform", open ? "rotate-180" : ""].join(" ")}
+    <button
+      type="button"
+      onClick={toggle}
+      aria-expanded={open}
+      aria-controls={open ? rowId : undefined}
+      className={[
+        "inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border px-3.5 text-[13px] font-medium transition-colors",
+        open
+          ? "border-[var(--color-primary)]/40 bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+          : "border-[var(--color-border-soft)] bg-white text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+      ].join(" ")}
     >
-      <path d="m6 9 6 6 6-6" />
-    </svg>
+      <FilterGlyph />
+      <span>סינון ומיון</span>
+      {active && (
+        <span
+          aria-hidden="true"
+          className="h-2 w-2 shrink-0 rounded-full bg-[var(--color-primary)]"
+        />
+      )}
+      {active && <span className="sr-only">(פעיל)</span>}
+      <svg
+        width="14"
+        height="14"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        className={["transition-transform", open ? "rotate-180" : ""].join(" ")}
+      >
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </button>
   );
 }
 

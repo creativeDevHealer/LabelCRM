@@ -68,7 +68,8 @@ import {
 import { ExcelImportExportDialog } from "@/components/dashboard/ExcelImportExportDialog";
 import {
   AdvancedFiltersButton,
-  AdvancedFiltersSlot,
+  ToolbarCollapseButton,
+  useToolbarCollapsed,
   HideColumnsGlyph,
   SortGlyph,
   useAdvancedFilters,
@@ -503,6 +504,8 @@ export function PipelinesView({
   const [query, setQuery] = React.useState("");
   // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
   const advancedFilters = useAdvancedFilters();
+  // Tools hidden until opened (client request, 2026-10-01).
+  const toolbar = useToolbarCollapsed();
   const [openItem, setOpenItem] = React.useState<PipelineItem | null>(null);
   // Auto-open the item drawer when arriving via an `@mention` link from
   // another view (URL carries `?openItem=<id>`). Strip the param after
@@ -1855,9 +1858,9 @@ export function PipelinesView({
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — always visible (Spec 8 §6): pipeline picker pill,
-          "סינונים מתקדמים" toggle, sort / group / columns, view-toggle pill —
-          all on a single (wrapping) row, right-aligned (RTL-start). */}
+      {/* Toolbar: pipeline picker pill, "סינון ומיון" (filters / sort / group /
+          columns, collapsed by default), view-toggle pill — one wrapping row,
+          right-aligned (RTL-start). */}
       <div className="flex flex-wrap items-center justify-start gap-3 gap-y-2 px-4 py-3 sm:px-8">
         {/* Pipeline picker on the RTL-start (right) side. */}
         <PipelinePicker
@@ -1877,85 +1880,96 @@ export function PipelinesView({
           onAdd={handleAddPipeline}
         />
 
-        {/* Filter → Sort → Group → Hide-columns — same order as Contacts /
-            Tasks / Documents so the four views read identically. */}
-        <FilterButton
-          state={advancedFilters}
-          pipeline={activePipeline}
-          tree={filters}
-          currentUserName={currentUser}
-          onAddCondition={handleAddCondition}
-          onAddGroup={handleAddGroup}
-          onUpdateCondition={handleUpdateCondition}
-          onUpdateGroupLogic={handleUpdateGroupLogic}
-          onRemoveNode={handleRemoveNode}
-          onClear={clearFilters}
+        {/* Picker + view toggle stay visible; the table tools sit behind
+            this button, collapsed by default. */}
+        <ToolbarCollapseButton
+          state={toolbar}
+          active={countConditions(filters) > 0 || !!activeGroupKey}
         />
 
-        <SortMenuButton
-          open={openTool === "sort"}
-          onOpenChange={(o) => setOpenTool(o ? "sort" : null)}
-          // The toolbar menu only surfaces the typed PIPELINE_SORT_KEYS. If
-          // the header-click cycle picked a column outside that set, show
-          // the menu as "none" so it doesn't try to highlight an entry it
-          // doesn't render.
-          value={
-            PIPELINE_SORT_KEYS.some((s) => s.key === sortKey)
-              ? (sortKey as PipelineSortKey)
-              : "none"
-          }
-          direction={sortDir}
-          onChange={(k, d) => setSort(k, d)}
-        />
+        {toolbar.open && (
+          <>
+            {/* Filter → Sort → Group → Hide-columns — same order as Contacts /
+                Tasks / Documents so the four views read identically. */}
+            <FilterButton
+              state={advancedFilters}
+              pipeline={activePipeline}
+              tree={filters}
+              currentUserName={currentUser}
+              onAddCondition={handleAddCondition}
+              onAddGroup={handleAddGroup}
+              onUpdateCondition={handleUpdateCondition}
+              onUpdateGroupLogic={handleUpdateGroupLogic}
+              onRemoveNode={handleRemoveNode}
+              onClear={clearFilters}
+            />
 
-        {/* In kanban view "group by" makes no sense — the columns ARE
-            the stages — so we swap it for a "show/hide stage" picker
-            that lets the user collapse columns they don't want to see.
-            In list view, the original group-by button is kept. */}
-        {view === "kanban" ? (
-          <StageVisibilityButton
-            open={openTool === "stages"}
-            onOpenChange={(o) => setOpenTool(o ? "stages" : null)}
-            stages={activePipeline?.stages ?? []}
-            hidden={hiddenStages}
-            onToggle={toggleStageHidden}
-            onShowAll={showAllStages}
-          />
-        ) : (
-          <GroupMenuButton
-            open={openTool === "group"}
-            onOpenChange={(o) => setOpenTool(o ? "group" : null)}
-            value={activeGroupKey}
-            options={groupOptions}
-            onChange={setGroup}
-          />
+            <SortMenuButton
+              open={openTool === "sort"}
+              onOpenChange={(o) => setOpenTool(o ? "sort" : null)}
+              // The toolbar menu only surfaces the typed PIPELINE_SORT_KEYS. If
+              // the header-click cycle picked a column outside that set, show
+              // the menu as "none" so it doesn't try to highlight an entry it
+              // doesn't render.
+              value={
+                PIPELINE_SORT_KEYS.some((s) => s.key === sortKey)
+                  ? (sortKey as PipelineSortKey)
+                  : "none"
+              }
+              direction={sortDir}
+              onChange={(k, d) => setSort(k, d)}
+            />
+
+            {/* In kanban view "group by" makes no sense — the columns ARE
+                the stages — so we swap it for a "show/hide stage" picker
+                that lets the user collapse columns they don't want to see.
+                In list view, the original group-by button is kept. */}
+            {view === "kanban" ? (
+              <StageVisibilityButton
+                open={openTool === "stages"}
+                onOpenChange={(o) => setOpenTool(o ? "stages" : null)}
+                stages={activePipeline?.stages ?? []}
+                hidden={hiddenStages}
+                onToggle={toggleStageHidden}
+                onShowAll={showAllStages}
+              />
+            ) : (
+              <GroupMenuButton
+                open={openTool === "group"}
+                onOpenChange={(o) => setOpenTool(o ? "group" : null)}
+                value={activeGroupKey}
+                options={groupOptions}
+                onChange={setGroup}
+              />
+            )}
+
+            <HideColumnsButton
+              open={openTool === "columns"}
+              onOpenChange={(o) => setOpenTool(o ? "columns" : null)}
+              pipeline={activePipeline}
+              hidden={hiddenCols}
+              columnOrder={columnOrder}
+              onToggle={toggleColumn}
+              onReorder={(next) => {
+                setColumnOrder(next);
+                persistColumnOrder(next);
+              }}
+              onShowAll={showAllColumns}
+              onAddField={() => {
+                setOpenTool(null);
+                setEditingField(null);
+                setAddFieldOpen(true);
+              }}
+              onEditField={(f) => {
+                setOpenTool(null);
+                setEditingField(f);
+                setAddFieldOpen(true);
+              }}
+              onDeleteField={(key) => deleteDynamicField(key)}
+              onReorderFields={(keys) => reorderDynamicFields(keys)}
+            />
+          </>
         )}
-
-        <HideColumnsButton
-          open={openTool === "columns"}
-          onOpenChange={(o) => setOpenTool(o ? "columns" : null)}
-          pipeline={activePipeline}
-          hidden={hiddenCols}
-          columnOrder={columnOrder}
-          onToggle={toggleColumn}
-          onReorder={(next) => {
-            setColumnOrder(next);
-            persistColumnOrder(next);
-          }}
-          onShowAll={showAllColumns}
-          onAddField={() => {
-            setOpenTool(null);
-            setEditingField(null);
-            setAddFieldOpen(true);
-          }}
-          onEditField={(f) => {
-            setOpenTool(null);
-            setEditingField(f);
-            setAddFieldOpen(true);
-          }}
-          onDeleteField={(key) => deleteDynamicField(key)}
-          onReorderFields={(keys) => reorderDynamicFields(keys)}
-        />
 
         {/* Kanban / list toggle pill. */}
         <div className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-bg-soft)] p-1">
@@ -1993,44 +2007,20 @@ export function PipelinesView({
 
         {/* RTL-end cluster — wrap-text toggle + Excel import/export, both
             matching the Tasks/Contacts pattern. */}
-        <div className="ms-auto flex items-center gap-1">
-          <button
-            type="button"
-            onClick={toggleWrap}
-            aria-pressed={wrapText}
-            aria-label="גלישת טקסט"
-            title="גלישת טקסט בעמודות"
-            className={[
-              "grid h-9 w-9 place-items-center rounded-lg transition-colors",
-              wrapText
-                ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
-                : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
-            ].join(" ")}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4 6h16M4 18h6" />
-              <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
-              <path d="m13 15-2.5 3 2.5 3" />
-            </svg>
-          </button>
-          {/* Export-only dialog — gated by the export/import system permission. */}
-          {canExport && (
+        {toolbar.open && (
+          <div className="ms-auto flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setExcelOpen(true)}
-              aria-label="ייבוא/ייצוא אקסל"
-              title="ייבוא/ייצוא אקסל"
-              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+              onClick={toggleWrap}
+              aria-pressed={wrapText}
+              aria-label="גלישת טקסט"
+              title="גלישת טקסט בעמודות"
+              className={[
+                "grid h-9 w-9 place-items-center rounded-lg transition-colors",
+                wrapText
+                  ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                  : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
+              ].join(" ")}
             >
               <svg
                 width="16"
@@ -2043,17 +2033,40 @@ export function PipelinesView({
                 strokeLinejoin="round"
                 aria-hidden="true"
               >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <path d="M17 8l-5-5-5 5" />
-                <path d="M12 3v12" />
+                <path d="M4 6h16M4 18h6" />
+                <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
+                <path d="m13 15-2.5 3 2.5 3" />
               </svg>
             </button>
-          )}
-        </div>
+            {/* Export-only dialog — gated by the export/import system permission. */}
+            {canExport && (
+              <button
+                type="button"
+                onClick={() => setExcelOpen(true)}
+                aria-label="ייבוא/ייצוא אקסל"
+                title="ייבוא/ייצוא אקסל"
+                className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <path d="M17 8l-5-5-5 5" />
+                  <path d="M12 3v12" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
       </div>
-
-      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
-      <AdvancedFiltersSlot state={advancedFilters} />
 
       {/* Active filters bar — shared chip layout with Tasks/Documents/Contacts. */}
       <ActiveFiltersBar<PipelineColKey>
@@ -3733,9 +3746,8 @@ function PipelineSortArrowsGlyph({
   );
 }
 
-/** Spec 8 §6 — the shared "סינונים מתקדמים" toggle; the filter builder
- *  expands inline under the toolbar like on every other table screen. This
- *  wrapper only derives the board-specific column definitions. */
+/** The shared "סינונים מתקדמים" popover, as on every other table screen.
+ *  This wrapper only derives the board-specific column definitions. */
 function FilterButton({
   state,
   pipeline,

@@ -33,7 +33,8 @@ import {
   SortGlyph,
   HideColumnsGlyph,
   AdvancedFiltersButton,
-  AdvancedFiltersSlot,
+  ToolbarCollapseButton,
+  useToolbarCollapsed,
   useAdvancedFilters,
 } from "@/components/dashboard/Toolbar";
 import { FilterChainPanel } from "@/components/dashboard/FilterChainPanel";
@@ -291,6 +292,8 @@ export function DocumentsView({
   } | null>(null);
   // Spec 8 §6 — "סינונים מתקדמים": collapsed on every visit, not persisted.
   const advancedFilters = useAdvancedFilters();
+  // Toolbar row hidden until opened (client request, 2026-10-01).
+  const toolbar = useToolbarCollapsed();
   const [wrapText, setWrapText] = React.useState(false);
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
   const tableRef = React.useRef<HTMLTableElement>(null);
@@ -1083,217 +1086,223 @@ export function DocumentsView({
               className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-[var(--color-fg-muted)]"
             />
           </label>
+          <ToolbarCollapseButton
+            state={toolbar}
+            active={
+              countConditions(filters) > 0 ||
+              !!resolveGroupKey(groupKey, DOC_GROUP_OPTIONS)
+            }
+          />
         </div>
       </div>
 
       <div className="border-t border-[var(--color-border-soft)]" />
 
-      {/* Toolbar — always visible (Spec 8 §6); only the filter builder sits
-          behind the "סינונים מתקדמים" toggle. */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8">
-        <div className="flex flex-wrap items-center gap-3 sm:gap-5">
-          {canEdit && (
+      {/* Toolbar — collapsed by default behind "סינון ומיון" in the search
+          row; "סינונים מתקדמים" inside it opens as a popover. */}
+      {toolbar.open && (
+        <div id={toolbar.rowId} className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:gap-4 sm:px-8">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectionMode((m) => {
+                    if (m) setSelected(new Set());
+                    return !m;
+                  });
+                }}
+                aria-pressed={selectionMode}
+                className={[
+                  "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
+                  selectionMode
+                    ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
+                    : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+                ].join(" ")}
+              >
+                <CheckCircleGlyph />
+                <span>מצב בחירה</span>
+              </button>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+              {/* Filter — opens as a popover, like sort / group / columns. */}
+              <AdvancedFiltersButton
+                state={advancedFilters}
+                count={countConditions(filters)}
+              >
+                <FilterChainPanel<DocColKey>
+                  tree={filters}
+                  currentUserName={currentUser}
+                  columnDefs={DOCUMENT_COLUMNS.map<FilterColumnDef<DocColKey>>(
+                    (c) => ({
+                      value: c.key,
+                      label: c.label,
+                      type: docColumnType(c.key),
+                      options:
+                        c.key === "status"
+                          ? DOCUMENT_STATUSES.map((s) => ({
+                              value: s,
+                              label: s,
+                            }))
+                          : undefined,
+                    }),
+                  )}
+                  onAddCondition={(gid, col) =>
+                    handleAddCondition(gid, col as DocColKey)
+                  }
+                  onAddGroup={handleAddGroup}
+                  onUpdateCondition={handleUpdateCondition}
+                  onUpdateGroupLogic={handleUpdateGroupLogic}
+                  onRemoveNode={handleRemoveNode}
+                  onClear={() => setFilters(emptyTree<DocColKey>())}
+                />
+              </AdvancedFiltersButton>
+
+              {/* Sort */}
+              <ToolbarPopover
+                id="sort"
+                openTool={openTool}
+                setOpenTool={setOpenTool}
+                icon={<SortGlyph />}
+                label="מיון לפי"
+                width={220}
+                scrollable
+                active={sortKey !== null}
+              >
+                <SortPanel
+                  columns={orderedColumns.map((c) => ({
+                    key: c.key,
+                    label: c.label,
+                  }))}
+                  value={sortKey}
+                  onChange={(k) => setSortKey(k as typeof sortKey)}
+                  onClose={() => setOpenTool(null)}
+                  direction={sortDir}
+                  onDirectionChange={setSortDir}
+                />
+              </ToolbarPopover>
+
+              {/* Group */}
+              <ToolbarPopover
+                id="group"
+                openTool={openTool}
+                setOpenTool={setOpenTool}
+                icon={<LayersIcon size={16} />}
+                label="סדר לפי עמודה"
+                width={220}
+                scrollable
+                active={!!groupKey}
+              >
+                <GroupPanel
+                  options={DOC_GROUP_OPTIONS}
+                  value={groupKey}
+                  onChange={(k) => setGroupKey(k as typeof groupKey)}
+                  onClose={() => setOpenTool(null)}
+                />
+              </ToolbarPopover>
+
+              {/* Hide columns */}
+              <ToolbarPopover
+                id="columns"
+                openTool={openTool}
+                setOpenTool={setOpenTool}
+                icon={<HideColumnsGlyph />}
+                label="הסתר עמודות"
+                width={260}
+                scrollable
+                active={hiddenCols.size > 0}
+              >
+                <PanelHeader
+                  title="עמודות פעילות"
+                  action="הצג הכל"
+                  onAction={() => setHiddenCols(new Set())}
+                />
+                <DndContext
+                  collisionDetection={closestCenter}
+                  onDragEnd={handleColumnDragEnd}
+                >
+                  {/* Iterate `orderedColumns` (the merged set) rather than
+                      `columnOrder` (the raw stored order) so any registry
+                      columns auto-appended for new features are also listed
+                      here. Otherwise users with an old saved column order
+                      would never see the toggle for newly-added columns. */}
+                  <div className="py-1.5">
+                    <SortableContext
+                      items={orderedColumns.map((c) => c.key)}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {orderedColumns.map((c) => (
+                        <SortableColumnRow
+                          key={c.key}
+                          colKey={c.key}
+                          label={labelOf(c.key)}
+                          visible={!hiddenCols.has(c.key)}
+                          onToggle={() => toggleColumn(c.key)}
+                        />
+                      ))}
+                    </SortableContext>
+                  </div>
+                </DndContext>
+              </ToolbarPopover>
+            </div>
+          </div>
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => {
-                setSelectionMode((m) => {
-                  if (m) setSelected(new Set());
-                  return !m;
-                });
-              }}
-              aria-pressed={selectionMode}
+              onClick={toggleWrap}
+              aria-pressed={wrapText}
+              aria-label="גלישת טקסט"
+              title="גלישת טקסט בעמודות"
               className={[
-                "inline-flex h-9 items-center gap-2 rounded-full px-4 text-[13px] font-bold transition-colors",
-                selectionMode
-                  ? "bg-[var(--color-primary)] text-white ring-4 ring-[var(--color-primary-bg)]"
-                  : "border border-[var(--color-border)] bg-white font-medium text-[var(--color-fg)] hover:bg-[var(--color-bg-soft)]",
+                "grid h-9 w-9 place-items-center rounded-lg transition-colors",
+                wrapText
+                  ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
+                  : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
               ].join(" ")}
             >
-              <CheckCircleGlyph />
-              <span>מצב בחירה</span>
-            </button>
-          )}
-
-          <div className="flex flex-wrap items-center gap-3 sm:gap-5">
-            {/* Filter — Spec 8 §6: expands inline under the toolbar. */}
-            <AdvancedFiltersButton
-              state={advancedFilters}
-              count={countConditions(filters)}
-            >
-              <FilterChainPanel<DocColKey>
-                tree={filters}
-                currentUserName={currentUser}
-                columnDefs={DOCUMENT_COLUMNS.map<FilterColumnDef<DocColKey>>(
-                  (c) => ({
-                    value: c.key,
-                    label: c.label,
-                    type: docColumnType(c.key),
-                    options:
-                      c.key === "status"
-                        ? DOCUMENT_STATUSES.map((s) => ({
-                            value: s,
-                            label: s,
-                          }))
-                        : undefined,
-                  }),
-                )}
-                onAddCondition={(gid, col) =>
-                  handleAddCondition(gid, col as DocColKey)
-                }
-                onAddGroup={handleAddGroup}
-                onUpdateCondition={handleUpdateCondition}
-                onUpdateGroupLogic={handleUpdateGroupLogic}
-                onRemoveNode={handleRemoveNode}
-                onClear={() => setFilters(emptyTree<DocColKey>())}
-              />
-            </AdvancedFiltersButton>
-
-            {/* Sort */}
-            <ToolbarPopover
-              id="sort"
-              openTool={openTool}
-              setOpenTool={setOpenTool}
-              icon={<SortGlyph />}
-              label="מיון לפי"
-              width={220}
-              scrollable
-              active={sortKey !== null}
-            >
-              <SortPanel
-                columns={orderedColumns.map((c) => ({
-                  key: c.key,
-                  label: c.label,
-                }))}
-                value={sortKey}
-                onChange={(k) => setSortKey(k as typeof sortKey)}
-                onClose={() => setOpenTool(null)}
-                direction={sortDir}
-                onDirectionChange={setSortDir}
-              />
-            </ToolbarPopover>
-
-            {/* Group */}
-            <ToolbarPopover
-              id="group"
-              openTool={openTool}
-              setOpenTool={setOpenTool}
-              icon={<LayersIcon size={16} />}
-              label="סדר לפי עמודה"
-              width={220}
-              scrollable
-              active={!!groupKey}
-            >
-              <GroupPanel
-                options={DOC_GROUP_OPTIONS}
-                value={groupKey}
-                onChange={(k) => setGroupKey(k as typeof groupKey)}
-                onClose={() => setOpenTool(null)}
-              />
-            </ToolbarPopover>
-
-            {/* Hide columns */}
-            <ToolbarPopover
-              id="columns"
-              openTool={openTool}
-              setOpenTool={setOpenTool}
-              icon={<HideColumnsGlyph />}
-              label="הסתר עמודות"
-              width={260}
-              scrollable
-              active={hiddenCols.size > 0}
-            >
-              <PanelHeader
-                title="עמודות פעילות"
-                action="הצג הכל"
-                onAction={() => setHiddenCols(new Set())}
-              />
-              <DndContext
-                collisionDetection={closestCenter}
-                onDragEnd={handleColumnDragEnd}
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
               >
-                {/* Iterate `orderedColumns` (the merged set) rather than
-                    `columnOrder` (the raw stored order) so any registry
-                    columns auto-appended for new features are also listed
-                    here. Otherwise users with an old saved column order
-                    would never see the toggle for newly-added columns. */}
-                <div className="py-1.5">
-                  <SortableContext
-                    items={orderedColumns.map((c) => c.key)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    {orderedColumns.map((c) => (
-                      <SortableColumnRow
-                        key={c.key}
-                        colKey={c.key}
-                        label={labelOf(c.key)}
-                        visible={!hiddenCols.has(c.key)}
-                        onToggle={() => toggleColumn(c.key)}
-                      />
-                    ))}
-                  </SortableContext>
-                </div>
-              </DndContext>
-            </ToolbarPopover>
+                <path d="M4 6h16M4 18h6" />
+                <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
+                <path d="m13 15-2.5 3 2.5 3" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              onClick={() => setExcelOpen(true)}
+              aria-label="ייבוא/ייצוא אקסל"
+              title="ייבוא/ייצוא אקסל"
+              className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <path d="M17 8l-5-5-5 5" />
+                <path d="M12 3v12" />
+              </svg>
+            </button>
           </div>
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={toggleWrap}
-            aria-pressed={wrapText}
-            aria-label="גלישת טקסט"
-            title="גלישת טקסט בעמודות"
-            className={[
-              "grid h-9 w-9 place-items-center rounded-lg transition-colors",
-              wrapText
-                ? "bg-[var(--color-primary-bg)] text-[var(--color-primary-strong)]"
-                : "text-[var(--color-fg-subtle)] hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]",
-            ].join(" ")}
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4 6h16M4 18h6" />
-              <path d="M4 12h13a3 3 0 0 1 0 6h-3" />
-              <path d="m13 15-2.5 3 2.5 3" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            onClick={() => setExcelOpen(true)}
-            aria-label="ייבוא/ייצוא אקסל"
-            title="ייבוא/ייצוא אקסל"
-            className="grid h-9 w-9 place-items-center rounded-lg text-[var(--color-fg-subtle)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
-          >
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <path d="M17 8l-5-5-5 5" />
-              <path d="M12 3v12" />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      {/* Expanded "סינונים מתקדמים" area (Spec 8 §6). */}
-      <AdvancedFiltersSlot state={advancedFilters} />
+      )}
 
       <ActiveFiltersBar<DocColKey>
         tree={filters}
