@@ -6,6 +6,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { BrandIcon } from "@/components/dashboard/IntegrationBrandIcons";
 import { CircleCheckIcon, SpinnerIcon } from "@/components/icons";
+import { TutorialVideoButton } from "@/components/help/TutorialVideo";
+import { tutorialForIntegration } from "@/lib/help/tutorial-videos";
 
 /**
  * Onboarding integrations — Dev Corrections §32–§35, reworked per QA 31/08 §7.
@@ -172,6 +174,15 @@ export function IntegrationsStepClient({
                       <p className="mt-0.5 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                         {integration.body}
                       </p>
+                      {(() => {
+                        const video = tutorialForIntegration(integration.brandId);
+                        return video ? (
+                          <TutorialVideoButton
+                            video={video}
+                            className="mt-2 h-8 px-3 text-[12.5px]"
+                          />
+                        ) : null;
+                      })()}
                       {signedInGoogle && (
                         <p className="mt-1 text-[12.5px] font-medium text-[var(--color-primary-strong)]">
                           נכנסתם עם <bdi>{signedInGoogle}</bdi> — נשאר רק לאשר

@@ -18,10 +18,50 @@
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { notificationDomain } from "@/lib/db/notification-types";
 import { isResendConfigured, sendResendEmail } from "@/lib/email/resend-client";
-import { renderBrandedEmail } from "@/lib/email/templates";
+import { renderBrandedEmail, type EmailDetail } from "@/lib/email/templates";
 import { dueRecurringOccurrence, parseCustomRecurrenceRule } from "@/lib/reminders/occurrence";
 
 const RECURRING_KINDS = ["daily", "weekly", "monthly", "yearly", "custom"];
+
+/** Israel time, always. The cron runs on a UTC server, and formatting without
+ *  a zone printed every reminder three hours early ("8:20" for an 11:20
+ *  meeting). */
+const IL_TZ = "Asia/Jerusalem";
+
+function formatWhen(iso: string): string {
+  return new Date(iso).toLocaleString("he-IL", {
+    timeZone: IL_TZ,
+    dateStyle: "short",
+    timeStyle: "short",
+  });
+}
+
+/** The facts a meeting reminder email lists. A location that is a link (a
+ *  Meet / Zoom URL) is made clickable. */
+function meetingDetails(ev: {
+  title: string;
+  location?: string | null;
+  meetLink?: string | null;
+  when: string;
+}): EmailDetail[] {
+  const location = ev.location?.trim() || null;
+  const meet = ev.meetLink?.trim() || null;
+  const isUrl = (v: string) => /^https?:\/\//i.test(v);
+  const link = meet ?? (location && isUrl(location) ? location : null);
+  const place = location && location !== link ? location : null;
+  return [
+    { label: "פגישה", value: ev.title },
+    { label: "מועד", value: ev.when },
+    ...(place
+      ? [
+          isUrl(place)
+            ? { label: "מיקום", value: place, href: place }
+            : { label: "מיקום", value: place },
+        ]
+      : []),
+    ...(link ? [{ label: "קישור לפגישה", value: link, href: link }] : []),
+  ];
+}
 
 export type ReminderRunResult = {
   ok: boolean;
@@ -177,10 +217,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
   /* ---- Deliver event reminders ---- */
   let eventsReminded = 0;
   for (const ev of eventsToRemind) {
-    const when = new Date(ev.startsAt).toLocaleString("he-IL", {
-      dateStyle: "short",
-      timeStyle: "short",
-    });
+    const when = formatWhen(ev.startsAt);
     const title = "תזכורת לפגישה";
     const body = `הפגישה "${ev.title}" מתחילה ב-${when}.${
       ev.location ? ` מיקום: ${ev.location}.` : ""
@@ -190,6 +227,11 @@ export async function runReminders(): Promise<ReminderRunResult> {
       type: "calendar.reminder",
       title,
       body,
+      email: {
+        intro: "יש לך פגישה שמתחילה בקרוב.",
+        details: meetingDetails({ ...ev, when }),
+        ctaLabel: "פתיחת היומן",
+      },
       linkUrl: "/dashboard/calendar",
       muted,
       emailCache,
@@ -205,10 +247,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
 
   /* ---- Deliver recurring-event reminders (per occurrence) ---- */
   for (const ev of recurringToRemind) {
-    const when = new Date(ev.occurrenceIso).toLocaleString("he-IL", {
-      dateStyle: "short",
-      timeStyle: "short",
-    });
+    const when = formatWhen(ev.occurrenceIso);
     const delivered = await deliver(admin, {
       userId: ev.userId,
       type: "calendar.reminder",
@@ -216,6 +255,11 @@ export async function runReminders(): Promise<ReminderRunResult> {
       body: `הפגישה "${ev.title}" מתחילה ב-${when}.${
         ev.location ? ` מיקום: ${ev.location}.` : ""
       }`,
+      email: {
+        intro: "יש לך פגישה שמתחילה בקרוב.",
+        details: meetingDetails({ ...ev, when }),
+        ctaLabel: "פתיחת היומן",
+      },
       linkUrl: "/dashboard/calendar",
       muted,
       emailCache,
@@ -232,14 +276,23 @@ export async function runReminders(): Promise<ReminderRunResult> {
   /* ---- Deliver task reminders ---- */
   let tasksReminded = 0;
   for (const t of tasksToRemind) {
-    const dueLabel = t.dueDate
-      ? ` (יעד: ${new Date(t.dueDate).toLocaleDateString("he-IL")})`
-      : "";
+    const due = t.dueDate
+      ? new Date(t.dueDate).toLocaleDateString("he-IL", { timeZone: IL_TZ })
+      : null;
+    const dueLabel = due ? ` (יעד: ${due})` : "";
     const delivered = await deliver(admin, {
       userId: t.userId,
       type: "task.due_soon",
       title: "תזכורת למשימה",
       body: `הגיע מועד התזכורת למשימה "${t.title}"${dueLabel}.`,
+      email: {
+        intro: "הגיע מועד התזכורת למשימה.",
+        details: [
+          { label: "משימה", value: t.title },
+          ...(due ? [{ label: "תאריך יעד", value: due }] : []),
+        ],
+        ctaLabel: "פתיחת המשימות",
+      },
       linkUrl: "/dashboard/tasks",
       muted,
       emailCache,
@@ -284,6 +337,8 @@ async function deliver(
     type: string;
     title: string;
     body: string;
+    /** Email layout; without it the email repeats the in-app `body`. */
+    email?: { intro: string; details: EmailDetail[]; ctaLabel: string };
     linkUrl: string;
     muted: Set<string>;
     emailCache: Map<string, string | null>;
@@ -313,8 +368,9 @@ async function deliver(
   const ctaUrl = `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}${opts.linkUrl}`;
   const branded = renderBrandedEmail({
     heading: opts.title,
-    paragraphs: [opts.body],
-    cta: { label: "פתיחת המערכת", url: ctaUrl },
+    paragraphs: [opts.email?.intro ?? opts.body],
+    details: opts.email?.details,
+    cta: { label: opts.email?.ctaLabel ?? "פתיחת המערכת", url: ctaUrl },
   });
   const res = await sendResendEmail({
     to: email,

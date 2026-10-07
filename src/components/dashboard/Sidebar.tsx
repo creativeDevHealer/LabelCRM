@@ -209,10 +209,7 @@ export function Sidebar({
       ? pathname === "/dashboard"
       : pathname === href || pathname.startsWith(`${href}/`);
 
-  // Client request — "עזרה" opens the team's Monday support form with the
-  // requester's phone and email already filled in. Appended to the fixed footer
-  // group rather than the reorderable one, so it always sits last and can't be
-  // hidden from the menu.
+  // "עזרה" is rendered after these by `HelpMenu` (always last, never hidable).
   const footerItems = React.useMemo<NavItem[]>(
     () => [
       // Super Admin spec §3 — the console entry point, shown only to Label
@@ -233,14 +230,8 @@ export function Sidebar({
           ]
         : []),
       ...FOOTER_GROUP,
-      {
-        label: "עזרה",
-        href: buildHelpUrl(helpPhone, helpEmail),
-        icon: `${ICON_BASE}/help.svg`,
-        external: true,
-      },
     ],
-    [isSuperAdmin, helpPhone, helpEmail],
+    [isSuperAdmin],
   );
 
   const toggleHidden = (href: string) => {
@@ -460,6 +451,11 @@ export function Sidebar({
               collapsed={collapsed}
             />
           ))}
+          <HelpMenu
+            collapsed={collapsed}
+            supportUrl={buildHelpUrl(helpPhone, helpEmail)}
+            active={isActive(LIBRARY_HREF)}
+          />
         </div>
 
         {showUpgrade && (
@@ -691,6 +687,134 @@ const NavRowVisual = React.forwardRef<HTMLAnchorElement, NavRowVisualProps>(
     );
   },
 );
+
+const LIBRARY_HREF = "/dashboard/library";
+
+/**
+ * "עזרה" — a small menu rather than a single link (client video-library
+ * brief, 2026-10-08): the tutorial "ספריית תוכן" page, and the team's Monday
+ * support form with the requester's phone and email already filled in.
+ * Opens upward (it is the last row), or beside the icon when collapsed.
+ */
+function HelpMenu({
+  collapsed,
+  supportUrl,
+  active,
+}: {
+  collapsed: boolean;
+  supportUrl: string;
+  active: boolean;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const ref = React.useRef<HTMLDivElement>(null);
+  const menuId = React.useId();
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointer = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const itemCls =
+    "flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-right text-[13.5px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]";
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-controls={open ? menuId : undefined}
+        title={collapsed ? "עזרה" : undefined}
+        className="group relative block w-full text-right"
+      >
+        <div
+          className={[
+            "relative flex h-11 items-center gap-3 overflow-hidden rounded-[20px] text-[14px] transition-colors",
+            collapsed ? "justify-center px-0" : "justify-start px-3",
+            active || open
+              ? "bg-[var(--color-primary-bg)] font-medium text-[var(--color-primary-strong)]"
+              : "text-[var(--color-fg-muted)] group-hover:bg-[var(--color-bg-soft)] group-hover:text-[var(--color-fg)]",
+          ].join(" ")}
+        >
+          <MaskedIcon
+            src={`${ICON_BASE}/help.svg`}
+            active={active || open}
+            collapsed={collapsed}
+          />
+          {!collapsed && <span className="flex-1 truncate">עזרה</span>}
+          {!collapsed && (
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+              className={["shrink-0 transition-transform", open ? "" : "rotate-180"].join(" ")}
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          )}
+        </div>
+      </button>
+
+      {open && (
+        <div
+          id={menuId}
+          role="menu"
+          dir="rtl"
+          className={[
+            "dialog-anim-card absolute z-50 rounded-2xl bg-white p-1.5 shadow-[0_12px_32px_rgba(15,17,21,0.16)] ring-1 ring-[var(--color-border-soft)]",
+            collapsed
+              ? "bottom-0 right-full mr-3 w-56"
+              : "bottom-full left-0 right-0 mb-2",
+          ].join(" ")}
+        >
+          <Link
+            role="menuitem"
+            href={LIBRARY_HREF}
+            onClick={() => setOpen(false)}
+            className={itemCls}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-[var(--color-primary-accessible)]">
+              <rect x="2.5" y="4.5" width="19" height="15" rx="3" />
+              <path d="m10 9.5 4.5 2.5-4.5 2.5z" fill="currentColor" />
+            </svg>
+            <span>ספריית תוכן</span>
+          </Link>
+          <a
+            role="menuitem"
+            href={supportUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => setOpen(false)}
+            className={itemCls}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-[var(--color-primary-accessible)]">
+              <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z" />
+            </svg>
+            <span>פנייה לתמיכה</span>
+          </a>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /**
  * Renders an SVG via CSS `mask-image` so its color follows `background-color`.

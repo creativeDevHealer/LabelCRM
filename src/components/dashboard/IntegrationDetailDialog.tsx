@@ -13,6 +13,8 @@ import { WahaConnectPanel } from "@/components/dashboard/WahaConnectPanel";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
+import { TutorialVideoButton } from "@/components/help/TutorialVideo";
+import { tutorialForIntegration } from "@/lib/help/tutorial-videos";
 
 /**
  * Per-integration detail / configuration dialog.
@@ -127,6 +129,14 @@ export function IntegrationDetailDialog({
             <p className="mt-4 text-[13.5px] leading-relaxed text-[var(--color-fg-muted)]">
               {integration.longDescription ?? integration.description}
             </p>
+
+            {/* Client video library — how to connect this integration. */}
+            {(() => {
+              const video = tutorialForIntegration(integration.id);
+              return video ? (
+                <TutorialVideoButton video={video} className="mt-4" />
+              ) : null;
+            })()}
 
             {integration.features && integration.features.length > 0 && (
               <div className="mt-5">
