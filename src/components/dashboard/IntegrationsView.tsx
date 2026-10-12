@@ -308,7 +308,7 @@ function ctaLabelFor(i: Integration): string {
 
 /** Filter-pill icon. Stroke uses `currentColor` so the icon inherits
  *  the pill's foreground tone (white when active, dark when not). */
-function CategoryGlyph({ kind }: { kind: CategoryIconKind }) {
+export function CategoryGlyph({ kind }: { kind: CategoryIconKind }) {
   const p = {
     width: 14,
     height: 14,

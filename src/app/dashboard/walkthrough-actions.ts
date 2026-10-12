@@ -61,9 +61,16 @@ export async function getWalkthroughStateAction(): Promise<WalkthroughState> {
       return { disabled: true, seen: [] };
     }
 
+    // No profile row at all (an account older than the profiles table, which
+    // was never backfilled — Ron's, 2026-10-12): every "seen" write updates
+    // zero rows without an error, so the tour replayed on every page. Same
+    // rule as a read error. 20261012120000_backfill_missing_profiles.sql
+    // creates the missing rows.
+    if (!data) return { disabled: true, seen: [] };
+
     return {
-      disabled: data?.walkthroughs_disabled ?? false,
-      seen: Object.keys(data?.walkthrough_state ?? {}),
+      disabled: data.walkthroughs_disabled ?? false,
+      seen: Object.keys(data.walkthrough_state ?? {}),
     };
   } catch {
     // Fail as "everything already seen" rather than as "nothing seen": a

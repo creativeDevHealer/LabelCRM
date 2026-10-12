@@ -106,7 +106,7 @@ const WIDGET_CATALOG: WidgetMeta[] = [
   },
   {
     key: "monthly_revenue",
-    label: "הכנסות מול יעד",
+    label: "הכנסות",
     description: "מגמה חצי-שנתית של הכנסות",
     span: "half",
   },
@@ -1073,7 +1073,7 @@ function Donut({
 function MonthlyRevenueWidget({ points }: { points: MonthlyRevenuePoint[] }) {
   return (
     <WidgetShell
-      title="הכנסות מול יעד"
+      title="הכנסות"
       subtitle="מגמה חצי-שנתית"
       linkTo="monthly_revenue"
     >
