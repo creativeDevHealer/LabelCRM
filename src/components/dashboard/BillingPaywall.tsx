@@ -200,10 +200,12 @@ export function BillingPaywall({
           <Spinner />
           <div>
             <p className="text-[16px] font-semibold text-[var(--color-fg)]">
-              מאמתים את התשלום…
+              {/* QA 29-09 §4.4 — about preparing the account, never about
+                  a payment: a trial charges nothing at this point. */}
+              מכינים את המערכת עבורך...
             </p>
             <p className="mt-1 text-[13.5px] text-[var(--color-fg-muted)]">
-              רק רגע, אנחנו מפעילים את המנוי שלך.
+              תכף מתחילים
             </p>
           </div>
         </div>

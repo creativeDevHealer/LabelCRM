@@ -25,8 +25,12 @@ describe("renderBrandedEmail", () => {
     expect(html).toContain('<p dir="rtl"');
   });
 
-  it("uses the brand lavender for the button", () => {
-    expect(email().html).toContain('bgcolor="#8B9BFF"');
+  it("follows the reference design: strip, gradient button with solid fallback, footer", () => {
+    const { html } = email();
+    expect(html).toContain("#B9E9FF 0%, #8FA8FF 30%, #A78BFA 60%, #E99DDF 100%");
+    expect(html).toContain('bgcolor="#A78BFA"');
+    expect(html).toContain("פחות לרדוף אחרי העסק. יותר לנהל אותו.");
+    expect(html).toContain("כל הזכויות שמורות");
   });
 
   it("isolates and escapes detail values, and links URLs", () => {

@@ -438,11 +438,30 @@ export function BillingTab() {
 
               {subscription && hasAccess && (
                 <div className="text-right">
+                  {/* QA 29-09 §13 — the monthly equivalent is always the
+                      headline; a yearly plan explains the ×12 beneath it.
+                      Derived from the subscription's real amount (seats
+                      included), never a catalogue constant. */}
                   {subscription.amount != null && (
-                    <div className="text-[28px] font-bold text-[var(--color-fg)]">
-                      <bdi>{subscription.amount.toFixed(2)}</bdi>{" "}
-                      <span className="text-[18px]">₪</span>
-                    </div>
+                    <>
+                      <div className="text-[28px] font-bold text-[var(--color-fg)]">
+                        <bdi>
+                          {(subscription.cadence === "yearly"
+                            ? subscription.amount / 12
+                            : subscription.amount
+                          ).toFixed(2)}
+                        </bdi>{" "}
+                        <span className="text-[18px]">₪</span>{" "}
+                        <span className="text-[14px] font-semibold text-[var(--color-fg-muted)]">
+                          / חודש
+                        </span>
+                      </div>
+                      {subscription.cadence === "yearly" && (
+                        <div className="text-[12.5px] font-medium text-[var(--color-fg-muted)]">
+                          ×12 – חיוב שנתי
+                        </div>
+                      )}
+                    </>
                   )}
                   <div className="mt-1 text-[11.5px] text-[var(--color-fg-subtle)]">
                     {subscription.trialActive
@@ -695,9 +714,11 @@ function PlanChangeSummary({
 }) {
   const target = BILLING_PLANS.find((p) => p.id === plan);
   const raw = cadence === "yearly" ? target?.priceYearly : target?.priceMonthly;
+  // QA 29-09 §13 — quoted as the monthly equivalent, like the billing card.
+  const monthly = raw == null ? null : cadence === "yearly" ? raw / 12 : raw;
   const price =
-    raw == null ? "" : raw % 1 === 0 ? String(raw) : raw.toFixed(2);
-  const per = cadence === "yearly" ? "לשנה" : "לחודש";
+    monthly == null ? "" : monthly % 1 === 0 ? String(monthly) : monthly.toFixed(2);
+  const per = cadence === "yearly" ? "לחודש (×12 – חיוב שנתי)" : "לחודש";
   const seatsNote = extraSeats > 0 ? ", בנוסף למשתמשים הפעילים הנוספים" : "";
 
   if (subscription?.trialActive) {

@@ -54,7 +54,8 @@ import {
  * worse than one without the arrow.
  */
 
-const CARD_W = 360;
+// QA 29-09 §5 — widened with the larger desktop text so steps stay 2–3 lines.
+const CARD_W = 400;
 /** How long a missing anchor is waited for before the unanchored layout. */
 const LOCATE_MS = 500;
 /** A late anchor (data-driven content) still takes over up to this point. */
@@ -456,7 +457,7 @@ export function Spotlight({
   if (!wrapH) wrapStyle = { ...wrapStyle, visibility: "hidden" };
 
   const btn =
-    "inline-flex h-11 items-center justify-center rounded-full text-[13.5px] font-semibold transition-colors lg:h-10";
+    "inline-flex h-11 items-center justify-center rounded-full text-[14px] font-semibold lg:text-[14.5px] transition-colors lg:h-10";
 
   return (
     <div ref={overlayRef} dir="rtl" className="pointer-events-none fixed inset-0 z-[300]">
@@ -506,7 +507,7 @@ export function Spotlight({
             {step.title && (
               <h2
                 id={titleId}
-                className="text-[16px] font-bold leading-snug text-[var(--color-fg)]"
+                className="text-[17px] font-bold lg:text-[20px] leading-snug text-[var(--color-fg)]"
               >
                 {step.title}
               </h2>
@@ -515,7 +516,7 @@ export function Spotlight({
               {step.body.map((p, i) => (
                 <p
                   key={i}
-                  className="text-[13.5px] leading-relaxed text-[var(--color-fg-muted)]"
+                  className="text-[15px] leading-relaxed lg:text-[16.5px] text-[var(--color-fg-muted)]"
                 >
                   {p}
                 </p>
@@ -552,7 +553,7 @@ export function Spotlight({
             <div className="mt-3 flex items-center justify-between gap-3 border-t border-[var(--color-border-soft)] pt-1.5">
               {/* §18 — optional progress. Hidden for a one-step contextual
                   tour, where "1 מתוך 1" is noise rather than orientation. */}
-              <span className="text-[11.5px] font-medium text-[var(--color-fg-subtle)]">
+              <span className="text-[12.5px] font-medium lg:text-[13px] text-[var(--color-fg-subtle)]">
                 {total > 1 ? progressLabel(index, total) : ""}
               </span>
               {/* §19 — the permanent opt-out, offered next to דלג. Spec 8

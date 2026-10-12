@@ -43,6 +43,17 @@ const ASSET_BY_ID: Record<string, AssetSpec> = {
  * true to brand. Takes precedence over ASSET_BY_ID.
  */
 const SVG_BY_ID: Record<string, ReactElement> = {
+  // QA 29-09 §3.2 — a calendar mark for the onboarding row, where the
+  // connection is presented as the user's calendar specifically.
+  "google-calendar-app": (
+    <svg viewBox="0 0 48 48" className="h-[62%] w-[62%]" aria-hidden="true">
+      <rect x="6" y="6" width="36" height="36" rx="5" fill="#FFFFFF" stroke="#4285F4" strokeWidth="3" />
+      <path d="M6 15h36" stroke="#4285F4" strokeWidth="3" />
+      <rect x="6" y="6" width="36" height="9" rx="5" fill="#4285F4" />
+      <path d="M33 42h4a5 5 0 0 0 5-5v-4z" fill="#34A853" />
+      <text x="24" y="35" textAnchor="middle" fontFamily="Arial, Helvetica, sans-serif" fontSize="15" fontWeight="700" fill="#4285F4">31</text>
+    </svg>
+  ),
   // Google — the canonical 4-colour "G" (one Google connection powers
   // both Calendar sync and Gmail email).
   "google-calendar": (

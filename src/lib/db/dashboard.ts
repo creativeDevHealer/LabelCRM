@@ -29,7 +29,7 @@ import {
 } from "@/lib/db/pipelines";
 import { listTasks, rowToTask } from "@/lib/db/tasks";
 import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
-import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
+import { withoutGoogleOriginData } from "@/lib/ai/google-origin";
 import {
   stageLifecycleCategory,
   type Pipeline,
@@ -250,7 +250,9 @@ export async function getDashboardSnapshot(
       items,
       tasks,
       pipelines,
-      events,
+      // AI boundary: only meetings that did not come from Google (QA 29-09
+      // §15 — Label meetings synced to Google still count).
+      await withoutGoogleOriginData(events),
       leadSources,
       monthlyRevenue,
       effectiveRange,
@@ -1197,7 +1199,9 @@ function buildInsightMetrics(
   // data — a count computed over Google rows is derived Workspace data.
   // The dashboard's own meetings list (buildUpcomingMeetings) is unaffected
   // and still shows everything.
-  const upcomingMeetings = withoutGoogleData(events).filter((e) => {
+  // `events` arrives already stripped of Google-origin rows (the caller runs
+  // withoutGoogleOriginData — this function is synchronous).
+  const upcomingMeetings = events.filter((e) => {
     const t = new Date(e.startsAt).getTime();
     return t >= now && t <= now + WEEK_MS;
   }).length;

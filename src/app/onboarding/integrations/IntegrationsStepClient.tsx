@@ -53,10 +53,10 @@ const INTEGRATIONS: {
     href: "/api/integrations/facebook/connect?from=/onboarding/integrations",
   },
   {
-    // §34
+    // §34 — QA 29-09 §3.2: presented as the calendar connection it is here.
     id: "google",
     brandId: "google-calendar",
-    title: "Google",
+    title: "יומן Google",
     body: "סנכרון היומן והפגישות שלכם עם Label, בשני הכיוונים.",
     href: "/api/integrations/google-calendar/connect?from=/onboarding/integrations",
   },
@@ -95,7 +95,19 @@ export function IntegrationsStepClient({
   // never sees it at all.
   const [showWhatsApp, setShowWhatsApp] = React.useState(false);
 
-  const anyConnected = INTEGRATIONS.some((i) => connected[i.id]);
+  // QA 29-09 §3.4 — WhatsApp connects in place (QR scan), so its "connected"
+  // state is learned live from the panel rather than from the server render.
+  const [liveConnected, setLiveConnected] = React.useState<
+    Partial<Record<IntegrationId, boolean>>
+  >({});
+  const markWhatsAppConnected = React.useCallback(
+    () => setLiveConnected((c) => (c.whatsapp ? c : { ...c, whatsapp: true })),
+    [],
+  );
+  const isConnectedId = (id: IntegrationId) =>
+    Boolean(connected[id] || liveConnected[id]);
+
+  const anyConnected = INTEGRATIONS.some((i) => isConnectedId(i.id));
 
   const finish = React.useCallback(() => {
     setLeaving(true);
@@ -149,7 +161,7 @@ export function IntegrationsStepClient({
 
           <ul className="flex flex-col gap-3">
             {INTEGRATIONS.map((integration) => {
-              const isConnected = Boolean(connected[integration.id]);
+              const isConnected = isConnectedId(integration.id);
               const expanded =
                 integration.id === "whatsapp" && showWhatsApp && !isConnected;
               const signedInGoogle =
@@ -164,7 +176,13 @@ export function IntegrationsStepClient({
                 >
                   <div className="flex flex-wrap items-center gap-3 sm:flex-nowrap">
                     <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-white ring-1 ring-[var(--color-border-soft)]">
-                      <BrandIcon id={integration.brandId} />
+                      <BrandIcon
+                        id={
+                          integration.id === "google"
+                            ? "google-calendar-app"
+                            : integration.brandId
+                        }
+                      />
                     </span>
 
                     <div className="min-w-0 flex-1">
@@ -226,13 +244,22 @@ export function IntegrationsStepClient({
 
                   {expanded && (
                     <div className="mt-4 border-t border-[var(--color-border-soft)] pt-4">
-                      <WahaConnectPanel heading="סרקו את הקוד מהוואטסאפ שלכם" />
+                      <WahaConnectPanel
+                        heading="סרקו את הקוד מהוואטסאפ שלכם"
+                        onConnected={markWhatsAppConnected}
+                      />
                     </div>
                   )}
                 </li>
               );
             })}
           </ul>
+
+          {/* QA 29-09 §3.1 — a quiet pointer, not a primary element. */}
+          <p className="text-[12.5px] leading-relaxed text-[var(--color-fg-muted)]">
+            חיבורים נוספים ניתן לבצע בהמשך, כולל חיבור דפי נחיתה ואתרי אינטרנט
+            באמצעות Webhook בצורה קלה ופשוטה.
+          </p>
         </div>
 
         <div className="mt-6 flex shrink-0 flex-col gap-3 sm:flex-row-reverse sm:items-center">

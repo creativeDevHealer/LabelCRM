@@ -86,7 +86,7 @@ export const INCLUDED_SEATS = 1;
  */
 export const FAIR_USE_CEILING: Record<MonthlyMetric, number> = {
   documents_monthly: 2000,
-  broadcasts_monthly: 50000,
+  broadcasts_monthly: 500,
   ai_monthly: 5000,
 };
 
@@ -106,7 +106,7 @@ export type PlanEntitlements = {
  *   משימות פעילות    עד 500       עד 2,500     ללא הגבלה*
  *   פרויקטים פעילים  לא כלול      עד 100       ללא הגבלה*
  *   מסמכים לחתימה    עד 10 בחודש  עד 50 בחודש  ללא הגבלה*
- *   תפוצות           מכסה חודשית  מכסה חודשית  ללא הגבלה*
+ *   תפוצות           2 בחודש      מכסה חודשית  ללא הגבלה*
  *   שימוש בעוזר AI   מכסה בסיסית  מכסה מורחבת  ללא הגבלה* / שימוש הוגן
  *   וואטסאפ          כלול         כלול         כלול
  *
@@ -127,9 +127,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanId, PlanEntitlements> = {
       tasks: 500,
       projects: 0,
       documents_monthly: 10,
-      // Recipients per billing month — a fifth of צמיחה's, so the tiers still
-      // differ on volume now that both include the feature.
-      broadcasts_monthly: 1000,
+      // QA 29-09 §14 — 2 broadcasts per billing month, one shared allowance
+      // across email and WhatsApp.
+      broadcasts_monthly: 2,
       // מכסה בסיסית — assistant messages per billing month.
       ai_monthly: 200,
     },
@@ -141,8 +141,9 @@ export const PLAN_ENTITLEMENTS: Record<PlanId, PlanEntitlements> = {
       tasks: 2500,
       projects: 100,
       documents_monthly: 50,
-      // מכסה חודשית — recipients per billing month, not sends.
-      broadcasts_monthly: 5000,
+      // מכסה חודשית — broadcasts per billing month. The spec leaves the
+      // number open; 30 is ours, overridable per team.
+      broadcasts_monthly: 30,
       // מכסה מורחבת.
       ai_monthly: 1000,
     },

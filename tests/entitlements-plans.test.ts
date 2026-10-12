@@ -60,7 +60,7 @@ describe("plan catalogue (§2.1, §3–§5)", () => {
       .map((f) => f.label);
     expect(excluded).toEqual(["פרויקטים"]);
     const included = basic.features.filter((f) => f.included).map((f) => f.label);
-    expect(included).toContain("תפוצות באימייל ובוואטסאפ");
+    expect(included).toContain("2 תפוצות בחודש (אימייל + וואטסאפ)");
     expect(included).toContain("צ'אט וואטסאפ בתוך המערכת");
   });
 
@@ -107,8 +107,9 @@ describe("usage limits (§7)", () => {
     expect(planQuota("advanced", "documents_monthly")).toBeNull();
 
     // תפוצות           מכסה    מכסה גדולה ללא הגבלה
+    // QA 29-09 §14 — 2 broadcasts a month on בסיסי, shared by both channels.
     const basicBroadcasts = planQuota("basic", "broadcasts_monthly") as number;
-    expect(basicBroadcasts).toBeGreaterThan(0);
+    expect(basicBroadcasts).toBe(2);
     expect(planQuota("growth", "broadcasts_monthly")).toBeGreaterThan(
       basicBroadcasts,
     );

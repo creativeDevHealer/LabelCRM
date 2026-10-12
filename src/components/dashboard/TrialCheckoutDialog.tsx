@@ -135,14 +135,15 @@ function appFonts(): CustomFontSource[] {
 }
 
 /**
- * Card first — it is the tab the design opens on — then the wallets, which
- * Stripe shows only where the device can pay with them. Link is off: it would
- * add a "save with Link" email field to the card form, the exact re-asking
- * §2 rules out.
+ * Wallets first (QA 29-09 §4.3, Spec 8 §3.1): Stripe only renders a wallet tab
+ * where the device can actually pay with it, and selects the FIRST available
+ * tab — so Apple Pay / Google Pay open by default where supported and the
+ * card form everywhere else. Link is off: it would add a "save with Link"
+ * email field to the card form, the exact re-asking §2 rules out.
  */
 const PAYMENT_OPTIONS: StripeCheckoutPaymentElementOptions = {
   layout: { type: "tabs" },
-  paymentMethodOrder: ["card", "apple_pay", "google_pay"],
+  paymentMethodOrder: ["apple_pay", "google_pay", "card"],
   wallets: { applePay: "auto", googlePay: "auto", link: "never" },
 };
 
@@ -491,12 +492,18 @@ function PlanSummary({
       <p className="mt-3 text-center text-[13.5px] font-semibold text-[#11985A]">
         ניסיון חינם ל-{days} ימים, ללא עלות וללא התחייבות.
       </p>
-      <p className="mx-auto mt-1 max-w-[300px] text-center text-[13px] leading-relaxed text-[#4B5063]">
-        לאחר {days} ימים תתחיל החבילה הבסיסית בחיוב שנתי בסך{" "}
-        <bdi className="font-semibold text-[#0E1015]">
-          {formatShekels(charged)} ₪
-        </bdi>{" "}
-        (<bdi>{formatShekels(charged / 12)} ₪</bdi> לחודש).
+      {/* QA 29-09 §4.2 — the monthly equivalent is the headline price; the
+          yearly total is only explained beneath it. Both follow `charged`
+          (the live Stripe figure), never a hard-coded amount. */}
+      <p className="mt-3 text-center text-[13px] text-[#4B5063]">
+        לאחר {days} ימים תתחיל החבילה הבסיסית:
+      </p>
+      <p className="mt-1 text-center text-[#0E1015]">
+        <bdi className="text-[26px] font-bold">{formatShekels(charged / 12)} ₪</bdi>{" "}
+        <span className="text-[14px] font-semibold">/ לחודש</span>
+      </p>
+      <p className="mt-0.5 text-center text-[12.5px] text-[#6B7280]">
+        ×12 – חיוב שנתי (<bdi>{formatShekels(charged)} ₪</bdi> לשנה)
       </p>
     </div>
   );

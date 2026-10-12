@@ -139,7 +139,7 @@ export async function createBroadcast(input: {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
 
-  // §8.5 — תפוצות are not included in בסיסי at all.
+  // A plan without the broadcasts feature cannot send at all.
   const locked = await requireFeature("broadcasts");
   if (locked) return { error: locked.message };
 
@@ -149,17 +149,10 @@ export async function createBroadcast(input: {
   if (!input.message.trim() && !input.isHtml)
     return { error: "יש להזין תוכן הודעה" };
 
-  // §8.5 — the monthly quota is counted in RECIPIENTS, not in sends: one
-  // button press can be five thousand messages, and both the cost to us and
-  // the abuse surface scale with the list, not with the click.
-  //
-  // Spent up-front so a list that would overrun the allowance is refused
-  // before any message goes out. A partially-sent broadcast cannot be
-  // un-sent, so refusing the whole thing is the only honest option.
-  const denied = await consumeMonthlyQuota(
-    "broadcasts_monthly",
-    input.recipients.length,
-  );
+  // QA 29-09 §14 — the monthly quota counts BROADCASTS, one per send, across
+  // both channels (it used to count recipients). Spent up-front, before any
+  // message goes out, and refunded below if the broadcast is never created.
+  const denied = await consumeMonthlyQuota("broadcasts_monthly", 1);
   if (denied) return { error: denied.message };
 
   const supabase = await createClient();
@@ -183,7 +176,7 @@ export async function createBroadcast(input: {
     .single();
   if (error || !data) {
     // Nothing was sent, so nothing should have been charged.
-    await refundMonthlyQuota("broadcasts_monthly", input.recipients.length);
+    await refundMonthlyQuota("broadcasts_monthly", 1);
     const msg = error?.message ?? "יצירת התפוצה נכשלה";
     return {
       // The partial unique index enforces one running broadcast per channel.

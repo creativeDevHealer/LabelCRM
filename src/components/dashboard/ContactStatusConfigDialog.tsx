@@ -1,6 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { StageColorPicker } from "@/components/dashboard/PipelineConfigDialog";
+import { buildStatusColorMap } from "@/lib/contact-status-colors";
 import {
   DndContext,
   closestCenter,
@@ -77,6 +79,7 @@ export function ContactStatusConfigDialog({
   // Ids currently awaiting a server round-trip (rename / retype / delete).
   const [busyIds, setBusyIds] = React.useState<Set<string>>(new Set());
   const [reordering, setReordering] = React.useState(false);
+  const colorMap = React.useMemo(() => buildStatusColorMap(statuses), [statuses]);
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -123,6 +126,21 @@ export function ContactStatusConfigDialog({
       setWarning(res.warning ?? null);
     } finally {
       markBusy(id, false);
+    }
+  };
+
+  // QA 29-09 §11 — a colour per status, shown as the status dot everywhere.
+  const recolor = async (id: string, color: string) => {
+    const status = statuses.find((s) => s.id === id);
+    if (!status || status.color.toLowerCase() === color.toLowerCase()) return;
+    setError(null);
+    // Optimistic: the swatch updates at once; reverted if the save fails.
+    const before = statuses;
+    apply(statuses.map((s) => (s.id === id ? { ...s, color } : s)));
+    const res = await updateContactStatusAction(id, { color });
+    if (res.error || !res.data) {
+      apply(before);
+      setError(res.error ?? "עדכון הצבע נכשל");
     }
   };
 
@@ -256,6 +274,8 @@ export function ContactStatusConfigDialog({
                   <SortableStatusRow
                     key={s.id}
                     status={s}
+                    color={colorMap[s.name]?.dot ?? "#9CA3AF"}
+                    onRecolor={(c) => void recolor(s.id, c)}
                     index={idx}
                     busy={busyIds.has(s.id) || reordering}
                     canRemove={statuses.length > 1}
@@ -346,6 +366,8 @@ export function ContactStatusConfigDialog({
 
 function SortableStatusRow({
   status,
+  color,
+  onRecolor,
   index,
   busy,
   canRemove,
@@ -354,6 +376,9 @@ function SortableStatusRow({
   onRemove,
 }: {
   status: ContactStatusDef;
+  /** The colour this status currently renders with (saved or fallback). */
+  color: string;
+  onRecolor: (color: string) => void;
   index: number;
   busy: boolean;
   canRemove: boolean;
@@ -412,6 +437,7 @@ function SortableStatusRow({
       <span className="w-6 text-center text-[12px] font-bold text-[var(--color-fg-muted)]">
         {index + 1}.
       </span>
+      <StageColorPicker value={color} onChange={onRecolor} />
       <input
         value={draft}
         disabled={busy}

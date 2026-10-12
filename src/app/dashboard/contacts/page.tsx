@@ -7,6 +7,7 @@ import {
 } from "@/lib/db/contacts";
 import { listPipelines, listProjectLinks } from "@/lib/db/pipelines";
 import { createClient } from "@/lib/supabase/server";
+import { currentTeamHasLeadSource } from "@/lib/db/dashboard-setup";
 
 export default async function ContactsPage() {
   const supabase = await createClient();
@@ -33,6 +34,7 @@ export default async function ContactsPage() {
     contactStatuses,
     meetingCounts,
     openTaskCounts,
+    hasLeadSource,
   ] = await Promise.all([
     supabase.auth.getClaims(),
     listContacts(),
@@ -45,6 +47,8 @@ export default async function ContactsPage() {
     // Lee §6 — the kanban card relation chips.
     getContactMeetingCounts(),
     getContactOpenTaskCounts(),
+    // QA 29-09 §9 — drives the lead-source button's emphasis.
+    currentTeamHasLeadSource(),
   ]);
   const userId = claims.data?.claims?.sub ?? "";
 
@@ -57,6 +61,7 @@ export default async function ContactsPage() {
       openTaskCounts={openTaskCounts}
       meetingCounts={meetingCounts}
       userId={userId}
+      hasLeadSource={hasLeadSource}
     />
   );
 }

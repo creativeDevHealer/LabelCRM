@@ -228,6 +228,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
       title,
       body,
       email: {
+        badge: "פגישה קרובה",
         intro: "יש לך פגישה שמתחילה בקרוב.",
         details: meetingDetails({ ...ev, when }),
         ctaLabel: "פתיחת היומן",
@@ -256,6 +257,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
         ev.location ? ` מיקום: ${ev.location}.` : ""
       }`,
       email: {
+        badge: "פגישה קרובה",
         intro: "יש לך פגישה שמתחילה בקרוב.",
         details: meetingDetails({ ...ev, when }),
         ctaLabel: "פתיחת היומן",
@@ -286,6 +288,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
       title: "תזכורת למשימה",
       body: `הגיע מועד התזכורת למשימה "${t.title}"${dueLabel}.`,
       email: {
+        badge: "משימה לביצוע",
         intro: "הגיע מועד התזכורת למשימה.",
         details: [
           { label: "משימה", value: t.title },
@@ -338,7 +341,12 @@ async function deliver(
     title: string;
     body: string;
     /** Email layout; without it the email repeats the in-app `body`. */
-    email?: { intro: string; details: EmailDetail[]; ctaLabel: string };
+    email?: {
+      badge?: string;
+      intro: string;
+      details: EmailDetail[];
+      ctaLabel: string;
+    };
     linkUrl: string;
     muted: Set<string>;
     emailCache: Map<string, string | null>;
@@ -368,6 +376,7 @@ async function deliver(
   const ctaUrl = `${process.env.NEXT_PUBLIC_SITE_URL ?? ""}${opts.linkUrl}`;
   const branded = renderBrandedEmail({
     heading: opts.title,
+    badge: opts.email?.badge,
     paragraphs: [opts.email?.intro ?? opts.body],
     details: opts.email?.details,
     cta: { label: opts.email?.ctaLabel ?? "פתיחת המערכת", url: ctaUrl },

@@ -43,7 +43,7 @@ import {
   createContact,
   updateContact,
 } from "@/lib/db/contacts";
-import { withoutGoogleData } from "@/lib/ai/workspace-isolation";
+import { withoutGoogleOriginData } from "@/lib/ai/google-origin";
 import {
   dateRangeBounds,
   meetingOccurrencesBetween,
@@ -1215,9 +1215,10 @@ async function exec_meetings_list(args: Record<string, unknown>): Promise<ToolCa
   const to = typeof args.to === "string" ? args.to.trim() : "";
   const contact = typeof args.contact === "string" ? args.contact.trim().toLowerCase() : "";
 
-  // Limited Use / privacy policy: Google-synced events must never reach a
-  // model provider. Filtered at the boundary — see workspace-isolation.
-  let events = withoutGoogleData(await listCalendarEvents());
+  // Limited Use / privacy policy: events that came FROM Google must never
+  // reach a model provider. Meetings created in Label stay visible even once
+  // synced to Google (QA 29-09 §15) — see lib/ai/google-origin.
+  let events = await withoutGoogleOriginData(await listCalendarEvents());
   if (contact) {
     events = events.filter(
       (e) =>
@@ -1480,8 +1481,8 @@ async function exec_contacts_get(args: Record<string, unknown>): Promise<ToolCal
     ]);
   const chat = phone && whatsappIncluded ? await findWhatsAppChatByPhone(phone) : null;
 
-  // Same boundary as meetings_list: Google-synced meetings never reach the model.
-  const events = withoutGoogleData(linkedEvents);
+  // Same boundary as meetings_list: Google-origin meetings never reach the model.
+  const events = await withoutGoogleOriginData(linkedEvents);
   const now = Date.now();
   const quarter = 90 * 86_400_000;
   const upcoming = meetingOccurrencesBetween(events, now, now + quarter).slice(0, 5);

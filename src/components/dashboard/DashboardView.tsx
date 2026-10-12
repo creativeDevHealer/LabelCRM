@@ -2068,6 +2068,78 @@ function isoFromDate(d: Date): string {
  * Customize drawer
  * ========================================================================= */
 
+/** Customize-drawer icons — 18px, stroke 1.8, matching the app's glyphs. */
+function WidgetGlyph({ kind }: { kind: WidgetKey }) {
+  const p = {
+    width: 18,
+    height: 18,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+  switch (kind) {
+    case "kpis":
+      return (
+        <svg {...p}>
+          <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />
+        </svg>
+      );
+    case "lead_sources":
+      return (
+        <svg {...p}>
+          <path d="M21 12a9 9 0 1 1-9-9v9z" />
+          <path d="M15 3.5A9 9 0 0 1 20.5 9H15z" />
+        </svg>
+      );
+    case "monthly_revenue":
+      return (
+        <svg {...p}>
+          <path d="m3 17 6-6 4 4 8-8" />
+          <path d="M14 7h7v7" />
+        </svg>
+      );
+    case "urgent_tasks":
+      return (
+        <svg {...p}>
+          <rect x="3.5" y="3.5" width="17" height="17" rx="4" />
+          <path d="m8 12 3 3 5-6" />
+        </svg>
+      );
+    case "upcoming_meetings":
+      return (
+        <svg {...p}>
+          <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
+          <path d="M3.5 10h17M8 3v4M16 3v4" />
+        </svg>
+      );
+    case "active_pipeline":
+      return (
+        <svg {...p}>
+          <rect x="3" y="7" width="18" height="13" rx="3" />
+          <path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 12.5h18" />
+        </svg>
+      );
+    case "ai_insights":
+      return (
+        <svg {...p}>
+          <path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" />
+          <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+        </svg>
+      );
+    case "team_members":
+      return (
+        <svg {...p}>
+          <circle cx="9" cy="8" r="3.5" />
+          <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18.5 20a6.5 6.5 0 0 0-3-5.5" />
+        </svg>
+      );
+  }
+}
+
 function CustomizeDrawer({
   open,
   onClose,
@@ -2268,6 +2340,18 @@ function CustomizeDrawer({
                     <circle cx="3" cy="11" r="1.3" />
                     <circle cx="9" cy="11" r="1.3" />
                   </svg>
+                </span>
+                {/* QA 29-09 §6.2 — one icon per widget, same stroke set. */}
+                <span
+                  aria-hidden="true"
+                  className={[
+                    "grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors",
+                    isHidden
+                      ? "bg-[var(--color-bg-soft)] text-[var(--color-fg-subtle)]"
+                      : "bg-[var(--color-primary-bg)] text-[var(--color-primary-accessible)]",
+                  ].join(" ")}
+                >
+                  <WidgetGlyph kind={meta.key} />
                 </span>
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13.5px] font-semibold text-[var(--color-fg)]">

@@ -168,7 +168,8 @@ export const BILLING_PLANS: BillingPlan[] = [
     description: "כל מה שצריך כדי לנהל את הלקוחות והמשימות במקום אחד.",
     features: [
       ...CORE_FEATURES,
-      { label: "תפוצות באימייל ובוואטסאפ", included: true },
+      // QA 29-09 §14 — the cap is stated on the card, not only enforced.
+      { label: "2 תפוצות בחודש (אימייל + וואטסאפ)", included: true },
       { label: "צ'אט וואטסאפ בתוך המערכת", included: true },
       { label: "פרויקטים", included: false },
     ],

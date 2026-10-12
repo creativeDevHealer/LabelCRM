@@ -427,7 +427,11 @@ export function ContactsView({
   openTaskCounts = NO_COUNTS,
   meetingCounts = NO_COUNTS,
   userId = "",
+  hasLeadSource = true,
 }: {
+  /** QA 29-09 §9 — false while the team has no lead source connected; the
+   *  "חיבור מקור לידים" button is then the prominent purple CTA. */
+  hasLeadSource?: boolean;
   initialContacts?: Contact[];
   /** Configured contact statuses (Dev Corrections §6) — table dropdown
    *  options + kanban columns, in configured order. */
@@ -1932,7 +1936,11 @@ export function ContactsView({
               onClick={() => setLeadSourceOpen(true)}
               data-tour="contacts-lead-source"
               title="חיבור מקור לידים חדש"
-              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+              className={
+                hasLeadSource
+                  ? "inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-[var(--color-border-soft)] bg-white px-3.5 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+                  : "inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-[var(--color-primary)] px-4 text-[13px] font-semibold text-white shadow-[0_6px_16px_-6px_rgba(139,155,255,0.9)] ring-4 ring-[var(--color-primary-bg)] transition-[filter] hover:brightness-105"
+              }
             >
               <PlugGlyph />
               <span>חיבור מקור לידים</span>

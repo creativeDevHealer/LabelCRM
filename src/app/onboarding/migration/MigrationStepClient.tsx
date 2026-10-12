@@ -12,11 +12,14 @@ import {
 } from "@/components/icons";
 import { OnboardingStepper } from "@/components/onboarding/OnboardingStepper";
 import {
+  clearOnboardingDraft,
   readOnboardingDraft,
   takeOnboardingError,
   writePendingOnboarding,
 } from "@/lib/onboarding/draft";
+import { createClient } from "@/lib/supabase/client";
 import {
+  completeOnboarding,
   previewMigrationStatusesAction,
   type OnboardingPayload,
 } from "./actions";
@@ -54,7 +57,6 @@ export function MigrationStepClient({ userId }: { userId: string }) {
   const [hasFile, setHasFile] = React.useState(false);
   const [parsing, setParsing] = React.useState(false);
   const [parsedContacts, setParsedContacts] = React.useState<ContactInput[]>([]);
-  const [showSkipModal, setShowSkipModal] = React.useState(false);
   // Spec 8 §10 — rows whose status the team doesn't have are imported into
   // the new-lead status. Said up front, like the contacts Excel import.
   const [statusNotice, setStatusNotice] = React.useState<string | null>(null);
@@ -148,11 +150,32 @@ export function MigrationStepClient({ userId }: { userId: string }) {
       contacts: parsedContacts,
     };
 
-    // Hand the resolved payload to the /processing screen. That screen
-    // runs `completeOnboarding` and shows the spinner for as long as the
-    // real work takes — no fake timer, and the draft is only cleared once
-    // the write actually succeeds.
     setPending(true);
+
+    // QA 29-09 §2 — nothing to import (the user skipped the file): save the
+    // onboarding answers right here and go straight to the next step. The
+    // "הקסם קורה..." screen exists to show a real import running; with no
+    // file there is nothing to show, so it is not passed through at all.
+    if (!payload.contacts?.length) {
+      void (async () => {
+        const result = await completeOnboarding(payload);
+        if (result && "error" in result && result.error) {
+          setPending(false);
+          setError(result.error);
+          return;
+        }
+        // Same as the processing screen: refresh the in-memory JWT so the
+        // next navigation's middleware sees onboarding_completed.
+        await createClient().auth.refreshSession();
+        clearOnboardingDraft(userId);
+        router.replace("/onboarding/integrations");
+      })();
+      return;
+    }
+
+    // A file was uploaded: hand the payload to the /processing screen, which
+    // runs `completeOnboarding` and shows the loader for as long as the real
+    // import takes. The draft is only cleared once the write succeeds.
     writePendingOnboarding({ payload, userId });
     router.push("/onboarding/processing");
   };
@@ -162,10 +185,6 @@ export function MigrationStepClient({ userId }: { userId: string }) {
     proceed();
   };
 
-  const confirmSkip = () => {
-    setShowSkipModal(false);
-    proceed();
-  };
 
   return (
     // Spec 8 §22 — block padding floored by the iOS safe-area insets.
@@ -248,7 +267,8 @@ export function MigrationStepClient({ userId }: { userId: string }) {
           <div className="mt-4 flex justify-end">
             <button
               type="button"
-              onClick={() => setShowSkipModal(true)}
+              // QA 29-09 §2 — no confirmation popup: skipping continues.
+              onClick={proceed}
               disabled={pending}
               className="text-[12px] text-[var(--color-fg-muted)] underline-offset-4 transition-colors hover:text-[var(--color-fg)] hover:underline disabled:cursor-not-allowed disabled:opacity-60"
             >
@@ -347,59 +367,6 @@ export function MigrationStepClient({ userId }: { userId: string }) {
         </div>
       </aside>
 
-      {showSkipModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="skip-modal-title"
-          onClick={() => !pending && setShowSkipModal(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
-        >
-          <div
-            dir="rtl"
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
-          >
-            {/* Names the decision instead of asking "are you sure?" about
-                nothing in particular — with a vague title the buttons carry
-                the entire meaning, which is how "המשך העלאה" (stay and
-                upload) got read as "המשך הלאה" (carry on / skip). */}
-            <h2
-              id="skip-modal-title"
-              className="text-[22px] font-bold text-[var(--color-fg)]"
-            >
-              לדלג על ייבוא הנתונים?
-            </h2>
-            <p className="mt-2 text-[14px] leading-relaxed text-[var(--color-fg-muted)]">
-              העלאת קובץ Excel תעזור לארגן את כל הנתונים אוטומטית ב-CRM. ללא
-              קובץ, תצטרך להוסיף את הלקוחות והלידים באופן ידני.
-            </p>
-            {/* Both labels name their OUTCOME rather than a direction.
-                "המשך" is deliberately absent from the button that does not
-                move the user forward — it was one letter away from "המשך
-                הלאה" and sat on the dark button, so the safe choice looked
-                like the one that proceeds. */}
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={confirmSkip}
-                disabled={pending}
-                className="inline-flex h-[44px] items-center rounded-xl border border-[var(--color-border)] bg-white px-5 text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                {pending ? <SpinnerIcon size={16} /> : "להמשיך בלי קובץ"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSkipModal(false)}
-                disabled={pending}
-                className="inline-flex h-[44px] items-center rounded-xl bg-[var(--color-fg)] px-5 text-[14px] font-medium text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
-              >
-                העלאת קובץ
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

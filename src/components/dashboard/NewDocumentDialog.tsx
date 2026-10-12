@@ -34,7 +34,8 @@ function fmtExpiresWithTime(value: string): string {
 
 type Props = {
   linkableContacts: Contact[];
-  /** Pipeline items offered by the "linked project" field. */
+  /** @deprecated — the "linked project" field was removed (QA 29-09 §12.1);
+   *  still accepted so existing callers compile. */
   opportunities?: { id: string; title: string; contactId: string | null }[];
   /** Pre-add a recipient by contact id when the dialog opens. Used by
    *  the contact drawer's "Create Document" quick action. */
@@ -65,7 +66,6 @@ type Props = {
  */
 export function NewDocumentDialog({
   linkableContacts,
-  opportunities = [],
   initialRecipientId,
   hideRecipients = false,
   onClose,
@@ -87,7 +87,6 @@ export function NewDocumentDialog({
       ];
     },
   );
-  const [linkedPipeline, setLinkedPipeline] = React.useState("");
   // Spec 7.7 — Default expiry is 30 days from creation. ISO yyyy-mm-dd
   // so the existing DatePicker renders the right initial selection.
   const defaultExpiresAt = React.useMemo(() => {
@@ -243,7 +242,8 @@ export function NewDocumentDialog({
     const input: DocumentInput = {
       title: primary.name,
       recipients,
-      linkedPipeline: linkedPipeline.trim(),
+      // QA 29-09 §12.1 — no linked-project field in this flow any more.
+      linkedPipeline: "",
       expiresAt: expiresAt || null,
       notes: notes.trim(),
       emailNotes: emailNotes.trim(),
@@ -296,6 +296,16 @@ export function NewDocumentDialog({
         <div className="grid max-h-[calc(100dvh-200px)] grid-cols-1 gap-0 overflow-y-auto py-6 md:grid-cols-2">
           {/* Form */}
           <div className="flex flex-col gap-4 px-4 sm:px-6 md:border-l md:border-[var(--color-border-soft)] md:pl-8">
+            {/* QA 29-09 §12.2 — the flow starts with the document itself
+                (Spec 7.7: required), then the contact and the rest. */}
+            <Field
+              label="קובץ PDF"
+              required
+              tooltip="קובץ ה-PDF הוא חובה לחתימה דיגיטלית. מקסימום 10MB."
+            >
+              <FileDropZone file={pdfFile} onPick={onPickPdf} />
+            </Field>
+
             <Field label="סוג מסמך">
               <Dropdown
                 value="signature"
@@ -322,17 +332,6 @@ export function NewDocumentDialog({
                 />
               </Field>
             )}
-
-            <Field label="פרויקט מקושר (אופציונלי)">
-              <PipelineChipInput
-                value={linkedPipeline}
-                onChange={setLinkedPipeline}
-                projects={opportunities}
-                preferredContactIds={recipients
-                  .map((r) => r.contactId)
-                  .filter((id): id is string => !!id)}
-              />
-            </Field>
 
             <Field
               label="תאריך פג תוקף"
@@ -456,16 +455,6 @@ export function NewDocumentDialog({
               )}
             </div>
 
-            {/* Spec 7.7 — File upload is required. Wrap the drop zone
-                in a Field so the asterisk + label match the other
-                required rows above. */}
-            <Field
-              label="קובץ PDF"
-              required
-              tooltip="קובץ ה-PDF הוא חובה לחתימה דיגיטלית. מקסימום 10MB."
-            >
-              <FileDropZone file={pdfFile} onPick={onPickPdf} />
-            </Field>
           </div>
 
           {/* Preview pane (RTL end = left). */}
@@ -1278,157 +1267,5 @@ function avatarInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length >= 2) return parts[0][0] + parts[1][0];
   return name.trim().slice(0, 2) || "?";
-}
-
-/* -------------------------------------------------------------------------
- * Pipeline chip input — when the field has text, it renders as a chip
- * prefixed with a small link-chain icon (matches the design's
- * "פייפליין מקושר" field). Empty state shows a plain placeholder.
- * ----------------------------------------------------------------------- */
-function PipelineChipInput({
-  value,
-  onChange,
-  projects = [],
-  preferredContactIds = [],
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  /** Projects to offer. Typing a name that isn't in the list still works —
-   *  the field stores a title string, so a free-text value is never lost. */
-  projects?: { id: string; title: string; contactId: string | null }[];
-  /** Projects belonging to the chosen recipients float to the top: when you
-   *  are sending a document to someone, the project it concerns is almost
-   *  always one of theirs. */
-  preferredContactIds?: string[];
-}) {
-  const [editing, setEditing] = React.useState(value.trim().length === 0);
-  const [open, setOpen] = React.useState(false);
-  const wrapRef = React.useRef<HTMLDivElement>(null);
-  const inputRef = React.useRef<HTMLInputElement>(null);
-
-  React.useEffect(() => {
-    if (!open) return;
-    const onPointer = (e: MouseEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onPointer);
-    return () => document.removeEventListener("mousedown", onPointer);
-  }, [open]);
-
-  const preferredKey = preferredContactIds.join(",");
-  const preferred = React.useMemo(
-    () => new Set(preferredKey ? preferredKey.split(",") : []),
-    [preferredKey],
-  );
-  const suggestions = React.useMemo(() => {
-    const q = value.trim().toLowerCase();
-    const matches = projects.filter(
-      (p) => !q || p.title.toLowerCase().includes(q),
-    );
-    // Stable partition — the recipient's own projects first, rest after.
-    return [
-      ...matches.filter((p) => p.contactId && preferred.has(p.contactId)),
-      ...matches.filter((p) => !p.contactId || !preferred.has(p.contactId)),
-    ].slice(0, 20);
-  }, [projects, value, preferred]);
-
-  if (!editing && value.trim()) {
-    return (
-      <div
-        onClick={() => {
-          setEditing(true);
-          requestAnimationFrame(() => inputRef.current?.focus());
-        }}
-        className="flex min-h-[44px] w-full cursor-text flex-wrap items-center gap-1.5 rounded-xl border border-[var(--color-border)] bg-white px-3 py-2 text-[14px] hover:border-[var(--color-fg-muted)]"
-      >
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--color-bg-soft)] py-1 pl-1.5 pr-2 text-[12px] font-medium text-[var(--color-fg)]">
-          <LinkChainGlyph />
-          <span>{value}</span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onChange("");
-              setEditing(true);
-            }}
-            aria-label="הסר"
-            className="grid h-4 w-4 place-items-center rounded-full text-[var(--color-fg-subtle)] transition-colors hover:bg-white hover:text-[var(--color-fg)]"
-          >
-            <XIcon size={11} />
-          </button>
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <div ref={wrapRef} className="relative">
-      <input
-        ref={inputRef}
-        value={value}
-        onChange={(e) => {
-          onChange(e.target.value);
-          setOpen(true);
-        }}
-        onFocus={() => setOpen(true)}
-        onBlur={() => {
-          // Only collapse to a chip once the menu is gone, otherwise picking
-          // an option would race the blur.
-          if (!open && value.trim()) setEditing(false);
-        }}
-        placeholder="בחר פרויקט או הקלד שם…"
-        className="h-11 w-full rounded-xl border border-[var(--color-border)] bg-white px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-primary)]"
-      />
-      {open && suggestions.length > 0 && (
-        <div className="absolute inset-x-0 top-full z-10 mt-1 max-h-[220px] overflow-y-auto rounded-xl border border-[var(--color-border)] bg-white shadow-[0_12px_32px_rgba(15,17,21,0.16)]">
-          {suggestions.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              // Same reason as the recipient menu: click loses the race
-              // against blur, pointer-down does not.
-              onPointerDown={(e) => {
-                e.preventDefault();
-                onChange(p.title);
-                setOpen(false);
-                setEditing(false);
-              }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-right text-[13px] transition-colors hover:bg-[var(--color-bg-soft)]"
-            >
-              <LinkChainGlyph />
-              <span className="min-w-0 flex-1 truncate font-medium text-[var(--color-fg)]">
-                {p.title}
-              </span>
-              {p.contactId && preferred.has(p.contactId) && (
-                <span className="shrink-0 rounded-full bg-[var(--color-primary-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--color-primary-strong)]">
-                  של הנמען
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function LinkChainGlyph() {
-  return (
-    <svg
-      width="12"
-      height="12"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      className="text-[var(--color-fg-muted)]"
-    >
-      <path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1" />
-      <path d="M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1" />
-    </svg>
-  );
 }
 

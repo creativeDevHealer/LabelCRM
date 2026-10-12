@@ -38,7 +38,15 @@ const STATUS_LABEL: Record<string, string> = {
   DISCONNECTED: "לא מחובר",
 };
 
-export function WahaConnectPanel({ heading }: { heading: string }) {
+export function WahaConnectPanel({
+  heading,
+  onConnected,
+}: {
+  heading: string;
+  /** Fired once the session reaches WORKING, so a host screen (onboarding)
+   *  can show "מחובר" without waiting for a reload. */
+  onConnected?: () => void;
+}) {
   const [status, setStatus] = React.useState<WahaStatus | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -64,6 +72,11 @@ export function WahaConnectPanel({ heading }: { heading: string }) {
     status?.status === "STARTING" ||
     status?.status === "PASSKEY_REQUIRED" ||
     status?.status === "PASSKEY_CONFIRMATION_REQUIRED";
+
+  const isWorking = status?.status === "WORKING";
+  React.useEffect(() => {
+    if (isWorking) onConnected?.();
+  }, [isWorking, onConnected]);
 
   React.useEffect(() => {
     if (!pending) return;

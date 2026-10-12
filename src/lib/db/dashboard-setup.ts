@@ -80,6 +80,17 @@ export async function getDashboardSetup(): Promise<DashboardSetup> {
   };
 }
 
+/**
+ * QA 29-09 §9 — whether the current team has ANY lead source, for the
+ * Contacts screen's "חיבור מקור לידים" emphasis. Unknown (no team, or the
+ * check failed) answers true: a missed nudge beats a wrong one.
+ */
+export async function currentTeamHasLeadSource(): Promise<boolean> {
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return true;
+  return teamHasLeadSource(teamId).catch(() => true);
+}
+
 /** Webhooks are team rows (readable through team RLS); Facebook is checked
  *  across the team's members. Either one is enough. */
 async function teamHasLeadSource(teamId: string): Promise<boolean> {

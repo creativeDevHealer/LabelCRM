@@ -821,7 +821,7 @@ function toSixDigitHex(color: string): string {
 
 /** Spec 8 §10 — each status carries its own colour (it used to be implied
  *  by the category). Palette swatches plus a free pick. */
-function StageColorPicker({
+export function StageColorPicker({
   value,
   onChange,
 }: {
