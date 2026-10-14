@@ -33,6 +33,11 @@ import {
 } from "@/app/dashboard/settings/stripe-billing-actions";
 import type { SeatBreakdown } from "@/lib/entitlements/seats";
 import { SEAT_PRICING_NOTE } from "@/lib/db/settings-types";
+import {
+  captureAttribution,
+  trackPlanCheckout,
+  trackStripeSubscribe,
+} from "@/lib/tracking/meta/client";
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
@@ -168,6 +173,7 @@ export function BillingTab() {
       return;
     }
     if (stripe !== "success" || !session) return;
+    trackStripeSubscribe(session);
 
     void (async () => {
       setBusy(true);
@@ -258,12 +264,14 @@ export function BillingTab() {
         plan,
         cadence,
         mode: canStartTrial ? "trial" : "immediate",
+        tracking: captureAttribution(),
       });
       setBusy(false);
       if (!stripeRes.ok) {
         setMessage({ tone: "error", text: stripeRes.error });
         return;
       }
+      trackPlanCheckout(stripeRes.sessionId, plan, cadence);
       if (stripeRes.kind === "embedded") setStripeSecret(stripeRes.clientSecret);
       else window.location.assign(stripeRes.url);
       return;

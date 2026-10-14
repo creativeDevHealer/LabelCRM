@@ -38,6 +38,53 @@ import {
   subscriptionLineItems,
 } from "@/lib/stripe/subscription";
 import { teamActiveSeats } from "@/lib/entitlements/seats";
+import { asAttribution, type Attribution } from "@/lib/tracking/meta/attribution";
+
+/** Stripe caps metadata values at 500 characters. */
+const META_VALUE_MAX = 500;
+
+/**
+ * Browser attribution + request signals, flattened into `meta_*` metadata
+ * keys. The webhook has no browser, so this is the only way its Subscribe /
+ * InitialPayment / Purchase events can carry _fbp/_fbc, UTMs and the buyer's
+ * IP/UA for Meta matching. Read back by `trackingFromMetadata`.
+ */
+function trackingMetadata(t: CheckoutTracking | undefined): Record<string, string> {
+  if (!t) return {};
+  const out: Record<string, string> = {};
+  const put = (k: string, v: string | null | undefined) => {
+    if (v) out[`meta_${k}`] = v.slice(0, META_VALUE_MAX);
+  };
+  for (const [k, v] of Object.entries(t.attribution ?? {})) {
+    if (typeof v === "string") put(k, v);
+  }
+  put("ip", t.clientIpAddress);
+  put("ua", t.clientUserAgent);
+  return out;
+}
+
+export type CheckoutTracking = {
+  attribution?: Attribution | null;
+  clientIpAddress?: string | null;
+  clientUserAgent?: string | null;
+};
+
+/** Inverse of `trackingMetadata`, for the webhook. */
+export function trackingFromMetadata(
+  metadata: Record<string, string> | null | undefined,
+): Required<CheckoutTracking> {
+  const attribution: Record<string, string> = {};
+  for (const [k, v] of Object.entries(metadata ?? {})) {
+    if (k.startsWith("meta_") && k !== "meta_ip" && k !== "meta_ua" && v) {
+      attribution[k.slice(5)] = v;
+    }
+  }
+  return {
+    attribution: asAttribution(attribution),
+    clientIpAddress: metadata?.meta_ip || null,
+    clientUserAgent: metadata?.meta_ua || null,
+  };
+}
 
 type AdminClient = NonNullable<ReturnType<typeof tryCreateAdminClient>>;
 
@@ -69,6 +116,7 @@ export async function createStripeCheckoutSession(
     email?: string;
     name?: string;
     phone?: string;
+    tracking?: CheckoutTracking;
   },
 ): Promise<StripeCheckoutResult> {
   try {
@@ -90,6 +138,7 @@ export async function createStripeCheckoutSession(
       user_id: args.userId,
       plan_id: args.plan,
       cadence: args.cadence,
+      ...trackingMetadata(args.tracking),
     };
 
     // Embedded renders inside our own dialog; hosted redirects to Stripe. The

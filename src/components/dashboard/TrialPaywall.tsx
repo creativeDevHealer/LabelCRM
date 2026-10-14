@@ -141,7 +141,7 @@ export function TrialPaywall({
     setError(null);
     // UTM / fbclid context for the server-side revenue events, captured while
     // we still have the browser.
-    captureAttribution();
+    const tracking = captureAttribution();
 
     setPending(true);
     const useStripe = stripeActive ?? (await stripeIsActiveAction());
@@ -159,6 +159,7 @@ export function TrialPaywall({
         plan: TRIAL_OFFER_PLAN,
         cadence: TRIAL_OFFER_CADENCE,
         mode: "trial",
+        tracking,
       });
       if (attempt !== attemptRef.current) return;
       if (!res.ok) {

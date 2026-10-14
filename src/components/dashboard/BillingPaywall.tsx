@@ -23,6 +23,11 @@ import {
   stripeIsActiveAction,
 } from "@/app/dashboard/settings/stripe-billing-actions";
 import { LockIcon } from "@/components/icons";
+import {
+  captureAttribution,
+  trackPlanCheckout,
+  trackStripeSubscribe,
+} from "@/lib/tracking/meta/client";
 import { Spinner } from "@/components/ui/Spinner";
 
 /**
@@ -102,12 +107,14 @@ export function BillingPaywall({
         plan,
         cadence,
         mode: "immediate",
+        tracking: captureAttribution(),
       });
       setBusy(false);
       if (!res.ok) {
         setError(res.error);
         return;
       }
+      trackPlanCheckout(res.sessionId, plan, cadence);
       // Embedded when a publishable key is configured — the payment form opens
       // in a dialog over the wall. Hosted is the fallback and still redirects.
       if (res.kind === "embedded") setStripeSecret(res.clientSecret);
@@ -152,6 +159,7 @@ export function BillingPaywall({
     if (!sessionId) return;
 
     setReconciling(true);
+    trackStripeSubscribe(sessionId);
     void (async () => {
       const res = await reconcileStripeCheckoutAction(sessionId);
       if (res.error) {

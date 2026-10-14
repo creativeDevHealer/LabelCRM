@@ -6,6 +6,7 @@ import { reconcileStripeCheckoutAction } from "@/app/dashboard/settings/stripe-b
 import type { BillingGrace, BillingSubscription } from "@/lib/db/billing-types";
 import { graceRemaining, subscriptionGrantsAccess } from "@/lib/db/billing-types";
 import { BillingSuccessDialog } from "@/components/dashboard/BillingSuccessDialog";
+import { trackStripeSubscribe } from "@/lib/tracking/meta/client";
 
 function daysUntil(iso: string | null): number | null {
   if (!iso) return null;
@@ -69,6 +70,7 @@ export function BillingGuard({
       // the new plan only appeared once the webhook arrived (and never on a
       // machine Stripe cannot reach). Reconcile, then re-read the layout.
       if (stripeStatus === "success" && sessionId) {
+        trackStripeSubscribe(sessionId);
         void reconcileStripeCheckoutAction(sessionId).then(() =>
           router.refresh(),
         );

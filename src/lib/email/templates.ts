@@ -67,6 +67,8 @@ export function renderBrandedEmail(opts: {
   paragraphs: string[];
   /** Small pill above the heading, e.g. "תזכורת". */
   badge?: string;
+  /** One-time code shown large in a card, e.g. a signup OTP. */
+  code?: string;
   details?: EmailDetail[];
   cta?: { label: string; url: string };
   /** Muted closing lines in the grey band above the footer. */
@@ -123,6 +125,17 @@ export function renderBrandedEmail(opts: {
         </table>`
       : "";
 
+  // letter-spacing also trails the last digit, so the matching padding-left
+  // keeps the code optically centred. dir="ltr" stops RTL from reordering it.
+  const code = opts.code
+    ? `<table role="presentation" dir="rtl" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;background-color:${CARD_BG};border:1px solid ${CARD_BORDER};border-radius:16px;margin-bottom:28px;">
+        <tr><td align="center" style="padding:24px 16px;">
+          <p dir="rtl" style="margin:0 0 10px 0;font-size:13px;color:${LABEL};text-align:center;">קוד האימות שלך</p>
+          <p dir="ltr" style="margin:0;padding-left:10px;font-family:${FONT};font-size:36px;line-height:44px;font-weight:700;letter-spacing:10px;color:${ACCENT};text-align:center;">${escapeHtml(opts.code)}</p>
+        </td></tr>
+      </table>`
+    : "";
+
   const button = opts.cta
     ? `<table role="presentation" dir="rtl" width="100%" cellspacing="0" cellpadding="0" border="0">
         <tr><td align="center" bgcolor="${warning ? WARNING : BUTTON_SOLID}" style="border-radius:12px;background-color:${warning ? WARNING : BUTTON_SOLID};${warning ? "" : `background-image:${BUTTON};`}">
@@ -151,7 +164,7 @@ export function renderBrandedEmail(opts: {
         <tr><td dir="rtl" style="padding:36px;text-align:right;">
           ${badge}
           <h1 dir="rtl" style="margin:0 0 16px 0;font-size:27px;line-height:38px;color:${HEADING};font-weight:700;text-align:right;">${escapeHtml(opts.heading)}</h1>
-          ${paras}${details}${button}
+          ${paras}${code}${details}${button}
         </td></tr>
         ${support}
         <tr><td align="center" style="padding:28px 30px 32px 30px;border-top:1px solid ${RULE};">
@@ -169,6 +182,7 @@ export function renderBrandedEmail(opts: {
     opts.heading,
     "",
     ...opts.paragraphs,
+    opts.code ? `\nקוד האימות שלך: ${opts.code}` : "",
     ...rows.map((d) => `${d.label}: ${d.href ?? d.value}`),
     opts.cta ? `\n${opts.cta.label}: ${opts.cta.url}` : "",
     opts.supportNote ? `\n${opts.supportNote}` : "",

@@ -13,6 +13,7 @@
  */
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 
 import { createClient } from "@/lib/supabase/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
@@ -42,6 +43,16 @@ import {
 } from "@/lib/stripe/subscription";
 import { teamActiveSeats } from "@/lib/entitlements/seats";
 import { trialAlreadyUsed } from "@/lib/billing/team-scope";
+import { resolveProductIdentifier } from "@/lib/tranzila/config";
+import { planListAmount } from "@/lib/stripe/config";
+import type { Attribution } from "@/lib/tracking/meta/attribution";
+import { requestSignals, sendMetaCapiEvent } from "@/lib/tracking/meta/capi";
+import {
+  ContentType,
+  eventId,
+  META_CURRENCY,
+  MetaEvent,
+} from "@/lib/tracking/meta/constants";
 
 /**
  * Re-exported rather than redeclared. It was a hand-copied duplicate of
@@ -66,6 +77,8 @@ export async function createStripeCheckoutAction(input: {
   plan: string;
   cadence: string;
   mode?: CheckoutMode;
+  /** Browser attribution (captureAttribution) for the Meta events. */
+  tracking?: Attribution;
 }): Promise<StripeCheckoutActionResult> {
   if (!isStripeConfigured()) {
     return { ok: false, error: "מערכת התשלומים אינה מוגדרת בשרת." };
@@ -133,7 +146,11 @@ export async function createStripeCheckoutAction(input: {
 
   const profile = await getCurrentProfile();
 
-  return createStripeCheckoutSession(admin, {
+  const sig = requestSignals(await headers());
+  const buyerEmail = email || profile?.email?.trim() || undefined;
+  const buyerPhone = profile?.phone?.trim() || undefined;
+
+  const res = await createStripeCheckoutSession(admin, {
     teamId: target.teamId,
     userId,
     plan: input.plan,
@@ -142,10 +159,37 @@ export async function createStripeCheckoutAction(input: {
     // Dev Corrections (10) §2 — what signup and onboarding already collected.
     // The auth email is the one the user verified by OTP, so it wins; the
     // profile's copy is only a fallback.
-    email: email || profile?.email?.trim() || undefined,
+    email: buyerEmail,
     name: profile?.full_name ?? undefined,
-    phone: profile?.phone?.trim() || undefined,
+    phone: buyerPhone,
+    tracking: { attribution: input.tracking, ...sig },
   });
+
+  // Meta InitiateCheckout, server half (brief guideline #2). The browser fires
+  // the same event id once this returns, so Meta keeps one of the pair.
+  if (res.ok) {
+    await sendMetaCapiEvent({
+      eventName: MetaEvent.InitiateCheckout,
+      eventId: eventId.initiateCheckout(res.sessionId),
+      actionSource: "website",
+      eventSourceUrl: input.tracking?.event_source_url ?? null,
+      user: {
+        email: buyerEmail,
+        phone: buyerPhone,
+        externalId: userId,
+        ...sig,
+      },
+      attribution: input.tracking ?? null,
+      customData: {
+        content_type: ContentType.subscription,
+        content_ids: [resolveProductIdentifier(input.plan, input.cadence as Cadence)],
+        value: planListAmount(input.plan, input.cadence as Cadence),
+        currency: META_CURRENCY,
+      },
+    });
+  }
+
+  return res;
 }
 
 /** The team's live Stripe subscription, if it has a Stripe customer at all. */

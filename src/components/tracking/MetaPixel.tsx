@@ -5,6 +5,9 @@
  * (the brief's "Landing page view") after hydration, without blocking paint —
  * the same non-blocking approach as the GTM loader in the root layout.
  *
+ * Events fired before this script ran are buffered by `trackMeta` and replayed
+ * right after `init` (see lib/tracking/meta/client).
+ *
  * Rendered only when NEXT_PUBLIC_META_PIXEL_ID is set (see layout.tsx), so
  * staging/dev stay silent.
  */
@@ -23,7 +26,9 @@ n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;
 t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,
 document,'script','https://connect.facebook.net/en_US/fbevents.js');
 fbq('init','${META_PIXEL_ID}');
-fbq('track','PageView');`}
+fbq('track','PageView');
+(window.__metaPending||[]).forEach(function(a){fbq.apply(null,a)});
+window.__metaPending=[];`}
       </Script>
       <noscript>
         {/* eslint-disable-next-line @next/next/no-img-element */}

@@ -7,12 +7,15 @@
  * CompleteRegistration: the OTP verify server action can't call the pixel, and
  * it redirects, so it drops a short-lived `meta_cr=<userId>` cookie on success
  * (see verify/actions.ts). This component — mounted app-wide in the root layout
- * — reads that cookie on the next page, fires CompleteRegistration once, then
- * clears it. The event id is derived from the user id so a repeat page load
+ * — reads that cookie on every route change, fires CompleteRegistration once,
+ * then clears it. It must re-check per pathname: the root layout never
+ * remounts, and the verify action's redirect is a client-side navigation, so
+ * a mount-only effect missed nearly every registration. The event id is derived from the user id so a repeat page load
  * can't double-count.
  */
 
 import * as React from "react";
+import { usePathname } from "next/navigation";
 import { trackMeta } from "@/lib/tracking/meta/client";
 import { eventId, REGISTRATION_METHOD } from "@/lib/tracking/meta/constants";
 
@@ -31,6 +34,7 @@ function clearCookie(name: string): void {
 }
 
 export function MetaFunnelFlags() {
+  const pathname = usePathname();
   React.useEffect(() => {
     const userId = readCookie(CR_COOKIE);
     if (!userId) return;
@@ -40,6 +44,6 @@ export function MetaFunnelFlags() {
       { registration_method: REGISTRATION_METHOD, status: true },
       eventId.completeRegistration(userId),
     );
-  }, []);
+  }, [pathname]);
   return null;
 }

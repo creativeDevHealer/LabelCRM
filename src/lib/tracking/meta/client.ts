@@ -7,6 +7,8 @@
  */
 
 import type { Attribution } from "./attribution";
+import { META_PIXEL_ID } from "./config";
+import { ContentType, eventId, META_CURRENCY } from "./constants";
 import { utmsFromStoredLanding } from "@/lib/tracking/landing-attribution";
 
 type Fbq = ((...args: unknown[]) => void) & { queue?: unknown[] };
@@ -14,6 +16,8 @@ type Fbq = ((...args: unknown[]) => void) & { queue?: unknown[] };
 declare global {
   interface Window {
     fbq?: Fbq;
+    /** Calls made before the base pixel ran; MetaPixel replays them. */
+    __metaPending?: unknown[][];
   }
 }
 
@@ -22,15 +26,62 @@ function fbq(): Fbq | null {
   return window.fbq ?? null;
 }
 
-/** Fire a standard/custom Meta event with dedup `eventID`. No-op if unloaded. */
+/**
+ * Fire a standard/custom Meta event with dedup `eventID`.
+ *
+ * The base pixel loads `afterInteractive`, i.e. after hydration — so an event
+ * fired from a mount effect on a hard page load (ViewContent on a direct
+ * /signup visit, CompleteRegistration after a redirect) runs BEFORE `fbq`
+ * exists. Those used to be dropped silently; now they wait in
+ * `__metaPending` and MetaPixel replays them right after `init`. A stub `fbq`
+ * can't be used instead: the base snippet bails out when `fbq` is already set,
+ * and would then never load the SDK or call `init`.
+ */
 export function trackMeta(
   eventName: string,
   params?: Record<string, unknown>,
   eventID?: string,
 ): void {
+  if (typeof window === "undefined" || !META_PIXEL_ID) return;
+  const args: unknown[] = [
+    "track",
+    eventName,
+    params ?? {},
+    ...(eventID ? [{ eventID }] : []),
+  ];
   const q = fbq();
-  if (!q) return;
-  q("track", eventName, params ?? {}, eventID ? { eventID } : undefined);
+  if (q) q(...args);
+  else (window.__metaPending ??= []).push(args);
+}
+
+/** Browser half of InitiateCheckout for a plan-picker Stripe checkout. */
+export function trackPlanCheckout(
+  checkoutSessionId: string,
+  plan: string,
+  cadence: string,
+): void {
+  trackMeta(
+    "InitiateCheckout",
+    {
+      content_type: ContentType.subscription,
+      content_ids: [`label.${plan}.${cadence}`],
+      currency: META_CURRENCY,
+    },
+    eventId.initiateCheckout(checkoutSessionId),
+  );
+}
+
+/**
+ * Browser half of Subscribe for a Stripe checkout, deduplicated against the
+ * webhook's server event by the checkout session id. Value is left to the
+ * server event, which knows what Stripe actually charged.
+ */
+export function trackStripeSubscribe(checkoutSessionId: string): void {
+  trackMeta(
+    "Subscribe",
+    { content_type: ContentType.subscription, currency: META_CURRENCY },
+    eventId.subscribe(checkoutSessionId),
+  );
 }
 
 function readCookie(name: string): string | undefined {

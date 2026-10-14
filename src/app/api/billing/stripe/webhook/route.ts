@@ -26,6 +26,7 @@ import {
 } from "@/lib/stripe/subscription";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { reportError } from "@/lib/observability/report";
+import { emitStripeMetaEvents } from "@/lib/stripe/meta-events";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -139,6 +140,18 @@ export async function POST(request: Request) {
     if (error) {
       console.error("stripe webhook: persist failed", subscriptionId, error);
       return new Response("persist failed", { status: 500 });
+    }
+
+    // Meta Subscribe / InitialPayment / Purchase. Marketing must never fail a
+    // billing webhook, so this is contained here rather than left to the
+    // outer catch, whose 500 would make Stripe redeliver.
+    try {
+      await emitStripeMetaEvents(event, sub);
+    } catch (err) {
+      console.warn(
+        "stripe webhook: meta events failed (non-fatal)",
+        err instanceof Error ? err.message : String(err),
+      );
     }
 
     return ok();

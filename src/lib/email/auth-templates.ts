@@ -2,6 +2,8 @@
  * Hebrew auth email templates for Supabase Send Email Hook → Resend.
  */
 
+import { renderBrandedEmail } from "@/lib/email/templates";
+
 export type AuthEmailPayload = {
   user: {
     email: string;
@@ -34,20 +36,14 @@ export function buildSupabaseVerifyUrl(
 
 type RenderedEmail = { subject: string; text: string; html: string };
 
-function wrapHtml(body: string): string {
-  return `<!doctype html>
-<html dir="rtl" lang="he">
-<head><meta charset="utf-8" /></head>
-<body style="margin:0;background:#F4F5F8;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#0F1115;">
-  <div style="max-width:560px;margin:32px auto;background:#fff;border-radius:16px;padding:32px;text-align:right;">
-    <p style="margin:0 0 20px;font-size:13px;font-weight:700;color:#7C5CFF;">Label</p>
-    ${body}
-    <p style="margin:28px 0 0;font-size:12px;color:#9CA3AF;line-height:1.5;">
-      אם לא ביקשת פעולה זו, אפשר להתעלם מהמייל.
-    </p>
-  </div>
-</body>
-</html>`;
+const IGNORE_NOTE = "אם לא ביקשת פעולה זו, אפשר להתעלם מהמייל.";
+
+/** The shared branded layout, with the "didn't ask for this?" note. */
+function branded(
+  subject: string,
+  opts: Omit<Parameters<typeof renderBrandedEmail>[0], "supportNote">,
+): RenderedEmail {
+  return { subject, ...renderBrandedEmail({ ...opts, supportNote: IGNORE_NOTE }) };
 }
 
 export function renderAuthEmail(
@@ -67,114 +63,77 @@ export function renderAuthEmail(
 
   switch (d.email_action_type) {
     case "signup":
-      return {
-        subject: "קוד אימות להרשמה ל-Label",
-        text: `שלום,\n\nקוד האימות שלך: ${token}\n\nהזן את הקוד בדף האימות כדי להשלים את ההרשמה.\n\nLabel`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">ברוכים הבאים ל-Label</h1>
-          <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">הזן את קוד האימות הבא כדי להשלים את ההרשמה:</p>
-          <p style="margin:0;font-size:32px;font-weight:800;letter-spacing:6px;color:#0F1115;" dir="ltr">${escapeHtml(token)}</p>
-        `),
-      };
+      return branded("קוד אימות להרשמה ל-Label", {
+        badge: "אימות הרשמה",
+        heading: "ברוכים הבאים ל-Label",
+        paragraphs: ["הזן את קוד האימות הבא כדי להשלים את ההרשמה:"],
+        code: token,
+      });
 
     case "recovery":
-      return {
-        subject: "איפוס סיסמה — Label",
-        text: `שלום,\n\nלאיפוס הסיסמה לחץ על הקישור:\n${verifyUrl}\n\nLabel`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">איפוס סיסמה</h1>
-          <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">קיבלנו בקשה לאיפוס הסיסמה שלך. לחץ על הכפתור כדי לבחור סיסמה חדשה.</p>
-          <a href="${verifyUrl}" style="display:inline-block;background:#7C5CFF;color:#fff;font-weight:600;padding:12px 24px;border-radius:9999px;text-decoration:none;">איפוס סיסמה</a>
-          <p style="margin:20px 0 0;font-size:13px;color:#6B7280;word-break:break-all;" dir="ltr">${verifyUrl}</p>
-        `),
-      };
+      return branded("איפוס סיסמה — Label", {
+        heading: "איפוס סיסמה",
+        paragraphs: [
+          "קיבלנו בקשה לאיפוס הסיסמה שלך. לחץ על הכפתור כדי לבחור סיסמה חדשה.",
+        ],
+        cta: { label: "איפוס סיסמה", url: verifyUrl },
+      });
 
     case "magiclink":
-      return {
-        subject: "קישור התחברות ל-Label",
-        text: `שלום,\n\nלהתחברות לחץ על הקישור:\n${verifyUrl}\n\nLabel`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">התחברות ל-Label</h1>
-          <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">לחץ על הכפתור כדי להתחבר. הקישור חד-פעמי ותקף לזמן מוגבל.</p>
-          <a href="${verifyUrl}" style="display:inline-block;background:#7C5CFF;color:#fff;font-weight:600;padding:12px 24px;border-radius:9999px;text-decoration:none;">התחברות</a>
-        `),
-      };
+      return branded("קישור התחברות ל-Label", {
+        heading: "התחברות ל-Label",
+        paragraphs: [
+          "לחץ על הכפתור כדי להתחבר. הקישור חד-פעמי ותקף לזמן מוגבל.",
+        ],
+        cta: { label: "התחברות", url: verifyUrl },
+      });
 
     case "invite":
-      return {
-        subject: "הזמנה ל-Label",
-        text: `שלום,\n\nהוזמנת ליצור חשבון ב-Label:\n${verifyUrl}\n\nLabel`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">הוזמנת ל-Label</h1>
-          <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">לחץ על הכפתור כדי לקבל את ההזמנה ולהשלים את ההרשמה.</p>
-          <a href="${verifyUrl}" style="display:inline-block;background:#7C5CFF;color:#fff;font-weight:600;padding:12px 24px;border-radius:9999px;text-decoration:none;">קבלת ההזמנה</a>
-        `),
-      };
+      return branded("הזמנה ל-Label", {
+        heading: "הוזמנת ל-Label",
+        paragraphs: ["לחץ על הכפתור כדי לקבל את ההזמנה ולהשלים את ההרשמה."],
+        cta: { label: "קבלת ההזמנה", url: verifyUrl },
+      });
 
     case "email_change":
-      return {
-        subject:
-          opts?.variant === "new"
-            ? "אימות כתובת אימייל חדשה — Label"
-            : "אישור שינוי אימייל — Label",
-        text: `שלום,\n\nלאישור שינוי האימייל לחץ על הקישור:\n${verifyUrl}\n\nLabel`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">אישור שינוי אימייל</h1>
-          <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">לאישור כתובת האימייל ${escapeHtml(user.email_new ?? to)} לחץ על הכפתור.</p>
-          <a href="${verifyUrl}" style="display:inline-block;background:#7C5CFF;color:#fff;font-weight:600;padding:12px 24px;border-radius:9999px;text-decoration:none;">אישור אימייל</a>
-        `),
-      };
+      return branded(
+        opts?.variant === "new"
+          ? "אימות כתובת אימייל חדשה — Label"
+          : "אישור שינוי אימייל — Label",
+        {
+          heading: "אישור שינוי אימייל",
+          paragraphs: ["לאישור כתובת האימייל החדשה לחץ על הכפתור."],
+          details: [{ label: "כתובת חדשה", value: user.email_new ?? to }],
+          cta: { label: "אישור אימייל", url: verifyUrl },
+        },
+      );
 
     case "reauthentication":
-      return {
-        subject: "קוד אימות — Label",
-        text: `קוד האימות שלך: ${token}\n\nLabel`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">אימות זהות</h1>
-          <p style="margin:0 0 20px;color:#4B5563;line-height:1.55;">הזן את הקוד הבא כדי לאשר את הפעולה:</p>
-          <p style="margin:0;font-size:32px;font-weight:800;letter-spacing:6px;" dir="ltr">${escapeHtml(token)}</p>
-        `),
-      };
+      return branded("קוד אימות — Label", {
+        heading: "אימות זהות",
+        paragraphs: ["הזן את הקוד הבא כדי לאשר את הפעולה:"],
+        code: token,
+      });
 
     case "password_changed_notification":
-      return {
-        subject: "הסיסמה שלך עודכנה — Label",
-        text: "הסיסמה של חשבון Label שלך עודכנה בהצלחה.",
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">הסיסמה עודכנה</h1>
-          <p style="margin:0;color:#4B5563;line-height:1.55;">הסיסמה של חשבון Label שלך עודכנה בהצלחה.</p>
-        `),
-      };
+      return branded("הסיסמה שלך עודכנה — Label", {
+        heading: "הסיסמה עודכנה",
+        paragraphs: ["הסיסמה של חשבון Label שלך עודכנה בהצלחה."],
+      });
 
     case "email_changed_notification":
-      return {
-        subject: "כתובת האימייל עודכנה — Label",
-        text: `כתובת האימייל של חשבון Label עודכנה ל-${to}.`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">אימייל עודכן</h1>
-          <p style="margin:0;color:#4B5563;line-height:1.55;">כתובת האימייל של החשבון עודכנה ל-<strong dir="ltr">${escapeHtml(to)}</strong>.</p>
-        `),
-      };
+      return branded("כתובת האימייל עודכנה — Label", {
+        heading: "אימייל עודכן",
+        paragraphs: ["כתובת האימייל של החשבון עודכנה."],
+        details: [{ label: "כתובת חדשה", value: to }],
+      });
 
     default:
-      return {
-        subject: "הודעה מ-Label",
-        text: token
-          ? `קוד: ${token}\n${verifyUrl}`
-          : `הודעה מ-Label.\n${verifyUrl}`,
-        html: wrapHtml(`
-          <h1 style="margin:0 0 12px;font-size:22px;">הודעה מ-Label</h1>
-          ${token ? `<p dir="ltr" style="font-size:24px;font-weight:700;">${escapeHtml(token)}</p>` : ""}
-          ${verifyUrl ? `<p dir="ltr" style="font-size:13px;color:#6B7280;">${verifyUrl}</p>` : ""}
-        `),
-      };
+      return branded("הודעה מ-Label", {
+        heading: "הודעה מ-Label",
+        paragraphs: [],
+        code: token || undefined,
+        cta: verifyUrl ? { label: "המשך", url: verifyUrl } : undefined,
+      });
   }
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
