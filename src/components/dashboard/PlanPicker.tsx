@@ -135,11 +135,13 @@ function PlanCard({
       <h3 className="text-[16px] font-bold text-[var(--color-fg)]">
         {plan.name}
       </h3>
-      <div className="mt-4 flex items-baseline justify-center gap-1.5">
-        <span className="text-[42px] font-bold leading-none tracking-tight text-[var(--color-fg)]">
+      {/* Prices stay modest across the app (Adir) — readable, not a display
+          headline competing with the plan name. */}
+      <div className="mt-3 flex items-baseline justify-center gap-1">
+        <span className="text-[24px] font-semibold leading-none text-[var(--color-fg)]">
           {priceText}
         </span>
-        <span className="text-[20px] font-semibold text-[var(--color-fg)]">
+        <span className="text-[15px] font-medium text-[var(--color-fg)]">
           ₪
         </span>
         <span className="text-[13px] text-[var(--color-fg-muted)]">

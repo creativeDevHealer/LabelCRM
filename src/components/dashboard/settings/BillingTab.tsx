@@ -444,15 +444,17 @@ export function BillingTab() {
                       included), never a catalogue constant. */}
                   {subscription.amount != null && (
                     <>
-                      <div className="text-[28px] font-bold text-[var(--color-fg)]">
+                      {/* Modest on purpose (Adir): below the plan name in
+                          weight, not a display figure. */}
+                      <div className="text-[18px] font-semibold text-[var(--color-fg)]">
                         <bdi>
                           {(subscription.cadence === "yearly"
                             ? subscription.amount / 12
                             : subscription.amount
                           ).toFixed(2)}
                         </bdi>{" "}
-                        <span className="text-[18px]">₪</span>{" "}
-                        <span className="text-[14px] font-semibold text-[var(--color-fg-muted)]">
+                        <span>₪</span>{" "}
+                        <span className="text-[13px] font-normal text-[var(--color-fg-muted)]">
                           / חודש
                         </span>
                       </div>
@@ -499,7 +501,7 @@ export function BillingTab() {
                   <dt className="font-semibold text-[var(--color-fg)]">
                     {`סה"כ (${seats.activeSeats} משתמשים פעילים)`}
                   </dt>
-                  <dd className="font-bold text-[var(--color-fg)]">
+                  <dd className="font-semibold text-[var(--color-fg)]">
                     <bdi>{seats.total.toFixed(2)} ₪</bdi>
                   </dd>
                 </div>
@@ -663,7 +665,7 @@ function InvoiceRow({ invoice }: { invoice: BillingInvoice }) {
         <span className="text-[var(--color-fg-muted)]">
           {fmtDate(invoice.date)}
         </span>
-        <span className="font-bold">{invoice.amount.toFixed(2)} ₪</span>
+        <span className="font-medium">{invoice.amount.toFixed(2)} ₪</span>
         <span
           className={[
             "inline-flex items-center gap-1",

@@ -499,8 +499,8 @@ function PlanSummary({
         לאחר {days} ימים תתחיל החבילה הבסיסית:
       </p>
       <p className="mt-1 text-center text-[#0E1015]">
-        <bdi className="text-[26px] font-bold">{formatShekels(charged / 12)} ₪</bdi>{" "}
-        <span className="text-[14px] font-semibold">/ לחודש</span>
+        <bdi className="text-[18px] font-semibold">{formatShekels(charged / 12)} ₪</bdi>{" "}
+        <span className="text-[13px] text-[#4B5063]">/ לחודש</span>
       </p>
       <p className="mt-0.5 text-center text-[12.5px] text-[#6B7280]">
         ×12 – חיוב שנתי (<bdi>{formatShekels(charged)} ₪</bdi> לשנה)
