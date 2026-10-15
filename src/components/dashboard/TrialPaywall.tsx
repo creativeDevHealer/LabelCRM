@@ -76,7 +76,7 @@ const STEPS = [
   },
   {
     title: `לאחר ${TRIAL_OFFER_DAYS} ימים`,
-    body: `אם לא תבטלו, המנוי ימשיך בחיוב שנתי של ${formatShekels(TRIAL_OFFER_YEARLY_PRICE)} ₪ (${formatShekels(TRIAL_OFFER_YEARLY_PRICE / 12)} ₪ לחודש). אפשר לבטל בכל עת במהלך תקופת הניסיון.`,
+    body: `${formatShekels(TRIAL_OFFER_YEARLY_PRICE / 12)} ₪ לחודש במסלול שנתי, בחיוב מראש. ניתן לבטל בכל עת לפני החיוב.`,
   },
 ];
 
