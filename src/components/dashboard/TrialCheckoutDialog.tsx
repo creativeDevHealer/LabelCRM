@@ -409,13 +409,6 @@ export function TrialCheckoutDialog({
                 </>
               )}
 
-              {compact && (
-                <div className="mb-4 rounded-xl bg-[var(--color-primary-bg)] px-3 py-2 text-[13px] leading-relaxed text-[var(--color-primary-accessible)]">
-                  לאחר {days} ימים: {formatShekels(charged / 12)} ₪ לחודש,
-                  בחיוב שנתי של {formatShekels(charged)} ₪.
-                </div>
-              )}
-
               {!compact && (
                 <p className="mt-2 text-[12.5px] leading-relaxed text-[#6B7280]">
                   על ידי הרשמה אתם מסכימים ל
