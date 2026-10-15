@@ -33,6 +33,8 @@ import {
   TRIAL_OFFER_CONTENT_ID,
   TRIAL_OFFER_DAYS,
   TRIAL_OFFER_PLAN,
+  TRIAL_OFFER_YEARLY_PRICE,
+  formatShekels,
 } from "@/lib/billing/trial-offer";
 import { TESTIMONIALS } from "@/components/landing/data";
 
@@ -74,7 +76,7 @@ const STEPS = [
   },
   {
     title: `לאחר ${TRIAL_OFFER_DAYS} ימים`,
-    body: "אם תבחרו להמשיך, תתחיל החבילה הבסיסית בחיוב שנתי. אפשר לבטל בכל שלב במהלך תקופת הניסיון.",
+    body: `אם לא תבטלו, המנוי ימשיך בחיוב שנתי של ${formatShekels(TRIAL_OFFER_YEARLY_PRICE)} ₪ (${formatShekels(TRIAL_OFFER_YEARLY_PRICE / 12)} ₪ לחודש). אפשר לבטל בכל עת במהלך תקופת הניסיון.`,
   },
 ];
 
