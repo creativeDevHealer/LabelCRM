@@ -322,11 +322,7 @@ export function TrialCheckoutDialog({
       }}
     >
       <div
-        className={
-          compact
-            ? "flex min-h-full items-center justify-center p-3 sm:p-6"
-            : "flex min-h-full items-stretch justify-center sm:items-center"
-        }
+        className="flex min-h-full items-center justify-center p-3 sm:p-6"
         onClick={(e) => {
           if (e.target === e.currentTarget && !submitting) onClose();
         }}
@@ -335,32 +331,43 @@ export function TrialCheckoutDialog({
           className={`dialog-anim-card relative flex w-full flex-col bg-white shadow-[0_30px_80px_-20px_rgba(17,19,43,0.45)] ${
             compact
               ? "max-w-[460px] rounded-[28px]"
-              : "sm:max-w-[1000px] sm:rounded-[28px]"
+              : "max-w-[460px] rounded-[28px] lg:max-w-[1000px]"
           }`}
         >
           <div
             className={`sticky top-0 z-10 items-start gap-3 border-b border-[#EDEEF3] bg-white px-4 pb-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:static sm:px-7 sm:py-4 ${
               compact
                 ? "flex flex-row-reverse justify-between rounded-t-[28px]"
-                : "grid grid-cols-[1fr_auto_1fr] sm:rounded-t-[28px]"
+                : "flex flex-row-reverse justify-between rounded-t-[28px] lg:grid lg:grid-cols-[1fr_auto_1fr] lg:rounded-t-[28px]"
             }`}
           >
             <div
               className={
-                compact ? "text-start" : "col-start-2 text-center"
+                compact
+                  ? "text-start"
+                  : "text-start lg:col-start-2 lg:text-center"
               }
             >
               <h2
                 id={titleId}
                 className="text-[16px] font-bold text-[#0E1015] sm:text-[17px]"
               >
-                {compact ? "התחילו את תקופת הניסיון בחינם" : "סיכום הזמנה"}
+                {compact ? (
+                  "התחילו את תקופת הניסיון בחינם"
+                ) : (
+                  <>
+                    <span className="lg:hidden">התחילו את תקופת הניסיון בחינם</span>
+                    <span className="hidden lg:inline">סיכום הזמנה</span>
+                  </>
+                )}
               </h2>
-              {compact && (
-                <p className="mt-1 text-[13.5px] leading-relaxed text-[#4B5063]">
-                  לא יבוצע חיוב היום. אמצעי התשלום יישמר לסיום תקופת הניסיון.
-                </p>
-              )}
+              <p
+                className={`mt-1 text-[13.5px] leading-relaxed text-[#4B5063] ${
+                  compact ? "" : "lg:hidden"
+                }`}
+              >
+                לא יבוצע חיוב היום. אמצעי התשלום יישמר לסיום תקופת הניסיון.
+              </p>
             </div>
             <button
               type="button"
@@ -368,7 +375,7 @@ export function TrialCheckoutDialog({
               disabled={submitting}
               aria-label="סגירה"
               className={`grid h-9 w-9 place-items-center rounded-full text-[#6B7280] outline-none transition-colors hover:bg-[#F3F4F8] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-40 ${
-                compact ? "" : "col-start-3 justify-self-end"
+                compact ? "" : "lg:col-start-3 lg:justify-self-end"
               }`}
             >
               <XIcon size={18} />
@@ -379,14 +386,14 @@ export function TrialCheckoutDialog({
             className={`flex-1 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-7 ${
               compact
                 ? ""
-                : "grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-x-8"
+                : "flex flex-col gap-4 sm:gap-5 lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-x-8"
             }`}
           >
             {!compact && (
               <PlanSummary
                 charged={charged}
                 days={days}
-                className="lg:col-start-2 lg:row-start-1"
+                className="hidden lg:col-start-2 lg:row-start-1 lg:block"
               />
             )}
 
@@ -399,10 +406,10 @@ export function TrialCheckoutDialog({
             >
               {!compact && (
                 <>
-                  <h3 className="text-[24px] font-bold leading-tight text-[#0E1015] sm:text-[28px]">
+                  <h3 className="hidden text-[24px] font-bold leading-tight text-[#0E1015] sm:text-[28px] lg:block">
                     אימות פרטים
                   </h3>
-                  <p className="mt-2 text-[14.5px] leading-relaxed text-[#4B5063]">
+                  <p className="mt-2 hidden text-[14.5px] leading-relaxed text-[#4B5063] lg:block">
                     הזינו את פרטי אמצעי התשלום שלכם כדי להתחיל את תקופת הניסיון
                     החינמית.
                   </p>
@@ -410,7 +417,7 @@ export function TrialCheckoutDialog({
               )}
 
               {!compact && (
-                <p className="mt-2 text-[12.5px] leading-relaxed text-[#6B7280]">
+                <p className="mt-2 hidden text-[12.5px] leading-relaxed text-[#6B7280] lg:block">
                   על ידי הרשמה אתם מסכימים ל
                   <a
                     href="/terms"
@@ -445,7 +452,7 @@ export function TrialCheckoutDialog({
                   className={`relative mt-3 min-h-[188px] rounded-2xl border p-3 sm:p-4 ${
                     compact
                       ? "border-[var(--color-primary)] bg-white"
-                      : "border-[#EDEEF3] bg-[#FCFCFE]"
+                      : "border-[var(--color-primary)] bg-white lg:border-[#EDEEF3] lg:bg-[#FCFCFE]"
                   }`}
                 >
                   {loading && (
@@ -464,30 +471,32 @@ export function TrialCheckoutDialog({
                 </div>
               </div>
 
-              {compact && (
-                <p className="mt-4 text-[12.5px] leading-relaxed text-[#4B5063]">
-                  בהרשמה אתם מאשרים ל-Label לחייב בהתאם לתנאים עד לביטול.
-                  קראו את{" "}
-                  <a
-                    href="/terms"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
-                  >
-                    תנאי השימוש
-                  </a>{" "}
-                  ואת{" "}
-                  <a
-                    href="/privacy"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
-                  >
-                    מדיניות הפרטיות
-                  </a>
-                  .
-                </p>
-              )}
+              <p
+                className={`mt-4 text-[12.5px] leading-relaxed text-[#4B5063] ${
+                  compact ? "" : "lg:hidden"
+                }`}
+              >
+                בהרשמה אתם מאשרים ל-Label לחייב בהתאם לתנאים עד לביטול.
+                קראו את{" "}
+                <a
+                  href="/terms"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
+                >
+                  תנאי השימוש
+                </a>{" "}
+                ואת{" "}
+                <a
+                  href="/privacy"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
+                >
+                  מדיניות הפרטיות
+                </a>
+                .
+              </p>
 
               {shownError && (
                 <p
@@ -517,8 +526,9 @@ export function TrialCheckoutDialog({
                 <span>התשלום מאובטח ומוצפן בתקן PCI</span>
               </p>
 
-              {compact && (
-                <>
+              <div
+                className={`flex flex-col ${compact ? "" : "lg:hidden"}`}
+              >
                   <a
                     href="/terms"
                     className="mt-3 self-center text-[12.5px] text-[var(--color-primary-accessible)] underline underline-offset-2"
@@ -540,12 +550,11 @@ export function TrialCheckoutDialog({
                       </li>
                     ))}
                   </ul>
-                </>
-              )}
+              </div>
             </section>
 
             {!compact && (
-              <IncludedFeatures className="lg:col-start-2 lg:row-start-2" />
+              <IncludedFeatures className="hidden lg:col-start-2 lg:row-start-2 lg:block" />
             )}
           </div>
         </div>
