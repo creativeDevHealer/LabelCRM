@@ -322,7 +322,7 @@ export function TrialCheckoutDialog({
       }}
     >
       <div
-        className="flex min-h-full items-center justify-center p-3 sm:p-6"
+        className="flex min-h-full items-start justify-center px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-6"
         onClick={(e) => {
           if (e.target === e.currentTarget && !submitting) onClose();
         }}
