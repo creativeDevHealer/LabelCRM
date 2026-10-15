@@ -44,13 +44,9 @@ import { TESTIMONIALS } from "@/components/landing/data";
  * Basic plan." There is one offer and one CTA; the CTA opens the §2 payment
  * popup (`TrialCheckoutDialog`).
  *
- * Rendered in two places, which is why the checkout lives here rather than in
- * a page:
- *   - /onboarding/plan, the last onboarding step (with a "חזור" back to the
- *     integrations step), and
- *   - the dashboard's hard paywall, for an owner whose one trial is still
- *     unclaimed — otherwise onboarding's screen and the wall they hit a click
- *     later would sell two different things.
+ * Rendered on /onboarding/plan and the dashboard's hard paywall, for an owner
+ * whose one trial is still unclaimed — otherwise onboarding's screen and the
+ * wall they hit a click later would sell two different things.
  *
  * Provider routing matches the rest of billing: Stripe when configured, the
  * legacy Tranzila hosted fields otherwise.
@@ -85,14 +81,13 @@ const STEPS = [
 type TranzilaSession = Extract<HostedFieldsCheckoutResult, { ok: true }>;
 
 export function TrialPaywall({
-  onBack,
+  compactCheckout = false,
   notice,
   secondary,
   footer,
 }: {
-  /** Renders the "חזור" button. Onboarding passes one; the dashboard wall
-   *  has nowhere to go back to, so it offers sign-out in `footer` instead. */
-  onBack?: () => void;
+  /** Uses the compact checkout layout shown at the end of onboarding. */
+  compactCheckout?: boolean;
   /** A line above the offer explaining why the user is here (e.g. a spent
    *  "pay later" grant). */
   notice?: string | null;
@@ -280,17 +275,6 @@ export function TrialPaywall({
               {pending ? <SpinnerIcon size={18} /> : <ArrowLeftIcon size={18} />}
             </button>
 
-            {onBack && (
-              <button
-                type="button"
-                onClick={onBack}
-                disabled={pending}
-                className="mt-3 inline-flex h-12 w-full items-center justify-center rounded-2xl border border-[var(--color-primary)]/30 bg-white text-[15px] font-medium text-[var(--color-primary-strong)] outline-none transition-colors hover:bg-[var(--color-primary-bg)] focus-visible:ring-4 focus-visible:ring-[var(--color-primary)]/30 disabled:opacity-60"
-              >
-                חזור
-              </button>
-            )}
-
             {error && (
               <p
                 role="alert"
@@ -330,6 +314,7 @@ export function TrialPaywall({
         open={dialogOpen}
         clientSecret={clientSecret}
         error={dialogError}
+        compact={compactCheckout}
         onClose={closeDialog}
       />
 

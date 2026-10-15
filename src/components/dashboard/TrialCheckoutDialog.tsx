@@ -10,7 +10,7 @@ import type {
   StripeCheckoutPaymentElementOptions,
   StripeCheckoutSession,
 } from "@stripe/stripe-js";
-import { ArrowRightIcon, CrownIcon, LockIcon, XIcon } from "@/components/icons";
+import { CrownIcon, LockIcon, XIcon } from "@/components/icons";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { getStripeJs } from "@/lib/stripe/browser";
 import {
@@ -24,8 +24,8 @@ import {
  * The trial payment popup — Dev Corrections (10) §2, §3.
  *
  * "30-day free trial → Basic plan billed annually", opened from the CTA on the
- * post-onboarding paywall. Two columns on desktop: the payment form, and an
- * order summary that shows only what the Basic plan includes.
+ * paywall. The dashboard uses an order summary beside the payment form; the
+ * onboarding flow uses a compact single-column checkout.
  *
  * What the popup does NOT ask for is as deliberate as what it shows. §2: the
  * email and phone were collected at signup/onboarding, and the brief says not
@@ -151,6 +151,7 @@ export function TrialCheckoutDialog({
   open,
   clientSecret,
   error: sessionError,
+  compact = false,
   onClose,
 }: {
   open: boolean;
@@ -159,6 +160,8 @@ export function TrialCheckoutDialog({
   clientSecret: string | null;
   /** The session could not be created. */
   error?: string | null;
+  /** Compact single-column checkout used at the end of onboarding. */
+  compact?: boolean;
   onClose: () => void;
 }) {
   const [session, setSession] = React.useState<StripeCheckoutSession | null>(
@@ -319,81 +322,125 @@ export function TrialCheckoutDialog({
       }}
     >
       <div
-        className="flex min-h-full items-stretch justify-center sm:items-center"
+        className={
+          compact
+            ? "flex min-h-full items-center justify-center p-3 sm:p-6"
+            : "flex min-h-full items-stretch justify-center sm:items-center"
+        }
         onClick={(e) => {
           if (e.target === e.currentTarget && !submitting) onClose();
         }}
       >
-        <div className="dialog-anim-card relative flex w-full flex-col bg-white shadow-[0_30px_80px_-20px_rgba(17,19,43,0.45)] sm:max-w-[1000px] sm:rounded-[28px]">
-          {/* Header — back (start), title (centre), close (end). */}
-          <div className="sticky top-0 z-10 grid grid-cols-[1fr_auto_1fr] items-center gap-2 border-b border-[#EDEEF3] bg-white px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] sm:static sm:rounded-t-[28px] sm:px-7 sm:py-4">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={submitting}
-              className="inline-flex items-center gap-1.5 justify-self-start rounded-lg px-1 py-1 text-[13.5px] font-medium text-[#5B5F73] outline-none transition-colors hover:text-[#0E1015] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-40"
+        <div
+          className={`dialog-anim-card relative flex w-full flex-col bg-white shadow-[0_30px_80px_-20px_rgba(17,19,43,0.45)] ${
+            compact
+              ? "max-w-[460px] rounded-[28px]"
+              : "sm:max-w-[1000px] sm:rounded-[28px]"
+          }`}
+        >
+          <div
+            className={`sticky top-0 z-10 items-start gap-3 border-b border-[#EDEEF3] bg-white px-4 pb-4 pt-[max(0.75rem,env(safe-area-inset-top))] sm:static sm:px-7 sm:py-4 ${
+              compact
+                ? "flex flex-row-reverse justify-between rounded-t-[28px]"
+                : "grid grid-cols-[1fr_auto_1fr] sm:rounded-t-[28px]"
+            }`}
+          >
+            <div
+              className={
+                compact ? "text-start" : "col-start-2 text-center"
+              }
             >
-              <ArrowRightIcon size={16} />
-              <span>חזור</span>
-            </button>
-            <h2
-              id={titleId}
-              className="text-[16px] font-bold text-[#0E1015] sm:text-[17px]"
-            >
-              סיכום הזמנה
-            </h2>
+              <h2
+                id={titleId}
+                className="text-[16px] font-bold text-[#0E1015] sm:text-[17px]"
+              >
+                {compact ? "התחילו את תקופת הניסיון בחינם" : "סיכום הזמנה"}
+              </h2>
+              {compact && (
+                <p className="mt-1 text-[13.5px] leading-relaxed text-[#4B5063]">
+                  לא יבוצע חיוב היום. אמצעי התשלום יישמר לסיום תקופת הניסיון.
+                </p>
+              )}
+            </div>
             <button
               type="button"
               onClick={onClose}
               disabled={submitting}
               aria-label="סגירה"
-              className="grid h-9 w-9 place-items-center justify-self-end rounded-full text-[#6B7280] outline-none transition-colors hover:bg-[#F3F4F8] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-40"
+              className={`grid h-9 w-9 place-items-center rounded-full text-[#6B7280] outline-none transition-colors hover:bg-[#F3F4F8] focus-visible:ring-2 focus-visible:ring-[var(--color-primary-soft)] disabled:opacity-40 ${
+                compact ? "" : "col-start-3 justify-self-end"
+              }`}
             >
               <XIcon size={18} />
             </button>
           </div>
 
-          {/* Mobile: plan → form → what's included, so the price is read
-              before the card is entered. Desktop: the form fills the start
-              column and both summary cards stack in the end column. */}
-          <div className="grid flex-1 gap-4 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:gap-5 sm:p-7 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-x-8">
-            <PlanSummary
-              charged={charged}
-              days={days}
-              className="lg:col-start-2 lg:row-start-1"
-            />
+          <div
+            className={`flex-1 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-7 ${
+              compact
+                ? ""
+                : "grid gap-4 sm:gap-5 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-x-8"
+            }`}
+          >
+            {!compact && (
+              <PlanSummary
+                charged={charged}
+                days={days}
+                className="lg:col-start-2 lg:row-start-1"
+              />
+            )}
 
-            <section className="flex flex-col lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:border-e lg:border-[#EDEEF3] lg:pe-8">
-              <h3 className="text-[24px] font-bold leading-tight text-[#0E1015] sm:text-[28px]">
-                אימות פרטים
-              </h3>
-              <p className="mt-2 text-[14.5px] leading-relaxed text-[#4B5063]">
-                הזינו את פרטי אמצעי התשלום שלכם כדי להתחיל את תקופת הניסיון
-                החינמית.
-              </p>
-              <p className="mt-2 text-[12.5px] leading-relaxed text-[#6B7280]">
-                על ידי הרשמה אתם מסכימים ל
-                <a
-                  href="/terms"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
-                >
-                  תנאי השימוש
-                </a>{" "}
-                ול
-                <a
-                  href="/privacy"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
-                >
-                  מדיניות הפרטיות
-                </a>{" "}
-                שלנו.
-              </p>
+            <section
+              className={
+                compact
+                  ? "flex flex-col"
+                  : "flex flex-col lg:col-start-1 lg:row-span-2 lg:row-start-1 lg:border-e lg:border-[#EDEEF3] lg:pe-8"
+              }
+            >
+              {!compact && (
+                <>
+                  <h3 className="text-[24px] font-bold leading-tight text-[#0E1015] sm:text-[28px]">
+                    אימות פרטים
+                  </h3>
+                  <p className="mt-2 text-[14.5px] leading-relaxed text-[#4B5063]">
+                    הזינו את פרטי אמצעי התשלום שלכם כדי להתחיל את תקופת הניסיון
+                    החינמית.
+                  </p>
+                </>
+              )}
 
-              <div className="mt-6">
+              {compact && (
+                <div className="mb-4 rounded-xl bg-[var(--color-primary-bg)] px-3 py-2 text-[13px] leading-relaxed text-[var(--color-primary-accessible)]">
+                  לאחר {days} ימים: {formatShekels(charged / 12)} ₪ לחודש,
+                  בחיוב שנתי של {formatShekels(charged)} ₪.
+                </div>
+              )}
+
+              {!compact && (
+                <p className="mt-2 text-[12.5px] leading-relaxed text-[#6B7280]">
+                  על ידי הרשמה אתם מסכימים ל
+                  <a
+                    href="/terms"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
+                  >
+                    תנאי השימוש
+                  </a>{" "}
+                  ול
+                  <a
+                    href="/privacy"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
+                  >
+                    מדיניות הפרטיות
+                  </a>{" "}
+                  שלנו.
+                </p>
+              )}
+
+              <div className={compact ? "" : "mt-6"}>
                 <p className="text-[15px] font-bold text-[#0E1015]">
                   פרטי אמצעי תשלום
                 </p>
@@ -401,7 +448,13 @@ export function TrialCheckoutDialog({
                   לא ייגבה תשלום במהלך {days} ימי הניסיון.
                 </p>
 
-                <div className="relative mt-3 min-h-[188px] rounded-2xl border border-[#EDEEF3] bg-[#FCFCFE] p-3 sm:p-4">
+                <div
+                  className={`relative mt-3 min-h-[188px] rounded-2xl border p-3 sm:p-4 ${
+                    compact
+                      ? "border-[var(--color-primary)] bg-white"
+                      : "border-[#EDEEF3] bg-[#FCFCFE]"
+                  }`}
+                >
                   {loading && (
                     <div className="absolute inset-0 flex items-center justify-center gap-2 text-[13.5px] text-[#6B7280]">
                       <ButtonSpinner loading />
@@ -417,6 +470,31 @@ export function TrialCheckoutDialog({
                   />
                 </div>
               </div>
+
+              {compact && (
+                <p className="mt-4 text-[12.5px] leading-relaxed text-[#4B5063]">
+                  בהרשמה אתם מאשרים ל-Label לחייב בהתאם לתנאים עד לביטול.
+                  קראו את{" "}
+                  <a
+                    href="/terms"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
+                  >
+                    תנאי השימוש
+                  </a>{" "}
+                  ואת{" "}
+                  <a
+                    href="/privacy"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-[var(--color-primary-accessible)] underline underline-offset-2"
+                  >
+                    מדיניות הפרטיות
+                  </a>
+                  .
+                </p>
+              )}
 
               {shownError && (
                 <p
@@ -445,9 +523,37 @@ export function TrialCheckoutDialog({
                 <LockIcon size={13} />
                 <span>התשלום מאובטח ומוצפן בתקן PCI</span>
               </p>
+
+              {compact && (
+                <>
+                  <a
+                    href="/terms"
+                    className="mt-3 self-center text-[12.5px] text-[var(--color-primary-accessible)] underline underline-offset-2"
+                  >
+                    ביטולים והחזרים
+                  </a>
+                  <ul className="mt-5 grid gap-2 border-t border-[#E7E8EC] pt-4">
+                    {[
+                      "לא יבוצע חיוב במהלך תקופת הניסיון",
+                      "אפשר לבטל בכל עת בהגדרות החיוב",
+                      "פרטי התשלום מטופלים בצורה מאובטחת",
+                    ].map((assurance) => (
+                      <li
+                        key={assurance}
+                        className="flex items-center gap-2 text-[13px] text-[#1F2233]"
+                      >
+                        <FilledCheck size={18} />
+                        <span>{assurance}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
             </section>
 
-            <IncludedFeatures className="lg:col-start-2 lg:row-start-2" />
+            {!compact && (
+              <IncludedFeatures className="lg:col-start-2 lg:row-start-2" />
+            )}
           </div>
         </div>
       </div>

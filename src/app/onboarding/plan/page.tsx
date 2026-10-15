@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { useRouter } from "next/navigation";
 import { SpinnerIcon } from "@/components/icons";
 import { TrialPaywall } from "@/components/dashboard/TrialPaywall";
 import {
@@ -18,12 +17,11 @@ import {
  * offer and its checkout lives in `TrialPaywall`, which the dashboard's hard
  * paywall renders too.
  *
- * What stays here is what only onboarding has: the way back to the previous
- * step, and the "skip and pay later" option for a user who just imported
- * their CRM (see ./actions.ts for why that exists).
+ * What stays here is what only onboarding has: the "skip and pay later"
+ * option for a user who just imported their CRM (see ./actions.ts for why
+ * that exists).
  */
 export default function PlanPage() {
-  const router = useRouter();
   // Null until the server answers. The skip control is deliberately absent
   // rather than disabled while we ask — offering it and then withdrawing it
   // would be worse than showing it a beat late.
@@ -60,7 +58,7 @@ export default function PlanPage() {
 
   return (
     <TrialPaywall
-      onBack={() => router.push("/onboarding/integrations")}
+      compactCheckout
       secondary={
         <>
           {/* "Pay later" — only for users who just imported their CRM. A text
