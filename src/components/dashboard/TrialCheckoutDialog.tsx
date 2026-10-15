@@ -313,18 +313,33 @@ export function TrialCheckoutDialog({
   const loading = !shownError && !formReady;
 
   return (
+    <>
+    {/* The dim + blur lives on its own empty layer, NOT on the scroll
+        container below. Stripe animates its iframe's height on every tab
+        switch (wallet ⇄ card); with `backdrop-filter` on an ancestor of that
+        iframe, each resize frame re-rasterises the blurred layer and some
+        GPUs (Android Chrome, emulators) drop the whole dialog for a frame —
+        the popup flickered out on every tab change. */}
+    <div
+      aria-hidden="true"
+      className="dialog-anim-backdrop fixed inset-0 z-[220] bg-[rgba(17,19,43,0.5)] backdrop-blur-[3px]"
+    />
     <div
       dir="rtl"
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      className="dialog-anim-backdrop fixed inset-0 z-[220] overflow-y-auto bg-[rgba(17,19,43,0.5)] backdrop-blur-[3px] sm:p-6"
+      className="fixed inset-0 z-[220] overflow-y-auto sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting) onClose();
       }}
     >
+      {/* Top-anchored at every width, never vertically centred: the card form
+          is taller than a wallet tab, so a centred popup jumped up and down
+          as the customer switched payment methods. Anchored, it only grows
+          downward. */}
       <div
-        className="flex min-h-full items-start justify-center px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:items-center sm:p-6"
+        className="flex min-h-full items-start justify-center px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:p-6 sm:pt-[max(1.5rem,6vh)]"
         onClick={(e) => {
           if (e.target === e.currentTarget && !submitting) onClose();
         }}
@@ -562,6 +577,7 @@ export function TrialCheckoutDialog({
         </div>
       </div>
     </div>
+    </>
   );
 }
 
