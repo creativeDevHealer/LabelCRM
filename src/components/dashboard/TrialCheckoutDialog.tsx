@@ -249,8 +249,10 @@ export function TrialCheckoutDialog({
       }
 
       actionsRef.current = loaded.actions;
-      setSession(loaded.actions.getSession());
-      sdk.on("change", (updated) => setSession(updated));
+      if (!compact) {
+        setSession(loaded.actions.getSession());
+        sdk.on("change", setSession);
+      }
 
       const slot = paymentSlot.current;
       if (!slot) return;
@@ -275,7 +277,7 @@ export function TrialCheckoutDialog({
       setError(null);
       setSubmitting(false);
     };
-  }, [open, clientSecret]);
+  }, [open, clientSecret, compact]);
 
   React.useEffect(() => {
     if (!open) return;
