@@ -28,6 +28,10 @@ const EXACT_OR_SUFFIX: { path: string; suffix?: string }[] = [
   // return page is a public browser landing — neither carries a session cookie.
   { path: "/api/billing/payplus/callback" },
   { path: "/api/billing/payplus/return" },
+  // Stripe authenticates by the `stripe-signature` header. It was missing from
+  // this list, so every delivery was 307'd to /login and Stripe recorded the
+  // endpoint as failing — no subscription change ever reached us by webhook.
+  { path: "/api/billing/stripe/webhook" },
   { path: "/api/integrations", suffix: "/callback" },
   { path: "/api/integrations", suffix: "/webhook" },
   // §12 funnel beacon. Fires from the logged-OUT landing and signup pages, so

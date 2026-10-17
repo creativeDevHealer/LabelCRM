@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { readdirSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { bypassesSessionAuth } from "@/lib/auth/session-bypass-routes";
 
 describe("bypassesSessionAuth", () => {
@@ -12,6 +14,32 @@ describe("bypassesSessionAuth", () => {
     expect(bypassesSessionAuth("/api/cron/daily-maintenance")).toBe(true);
     expect(bypassesSessionAuth("/api/billing/tranzila/notify")).toBe(true);
     expect(bypassesSessionAuth("/api/billing/tranzila/return")).toBe(true);
+    // Was missing: Stripe's deliveries were 307'd to /login for weeks.
+    expect(bypassesSessionAuth("/api/billing/stripe/webhook")).toBe(true);
+  });
+
+  it("lets every server-to-server route folder through", () => {
+    // Webhook-shaped routes are called by machines with no session cookie. A
+    // new one that is not added to the bypass list fails silently in
+    // production (the caller just sees a redirect), so catch it here.
+    const apiDir = join(process.cwd(), "src", "app", "api");
+    const machineSegment = /^(webhooks?|notify|hosted-notify|callback|hooks)$/;
+    const missing: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir)) {
+        const full = join(dir, name);
+        if (!statSync(full).isDirectory()) continue;
+        if (machineSegment.test(name)) {
+          const route = "/" + relative(join(process.cwd(), "src", "app"), full).split(sep).join("/");
+          // Dynamic segments: probe with a concrete value.
+          const probe = route.replace(/\[[^\]]+\]/g, "x");
+          if (!bypassesSessionAuth(probe)) missing.push(route);
+        }
+        walk(full);
+      }
+    };
+    walk(apiDir);
+    expect(missing).toEqual([]);
   });
 
   it("allows integration OAuth callbacks and webhooks", () => {

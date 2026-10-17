@@ -79,8 +79,9 @@ function attributionFields(a?: Attribution | null): Record<string, unknown> {
   };
 }
 
-/** "notify" is the Tranzila webhook; "callback" is the PayPlus equivalent. */
-export type CheckoutVia = "notify" | "callback" | "return";
+/** "notify" is the Tranzila webhook; "callback" is the PayPlus equivalent;
+ *  "stripe" is the Stripe webhook. */
+export type CheckoutVia = "notify" | "callback" | "return" | "stripe";
 
 /**
  * Enrich with profile + auth email so the scenario gets "all info", then POST.
