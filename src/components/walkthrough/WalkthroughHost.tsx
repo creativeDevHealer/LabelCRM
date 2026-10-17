@@ -18,6 +18,7 @@ import {
   isWelcomePreview,
   shouldAutoShowWelcome,
 } from "@/lib/walkthrough/welcome";
+import { addLocalSeen, readLocalSeen } from "@/lib/walkthrough/local-seen";
 import {
   ONBOARDING_BLOCKER_ATTR,
   requestMobileNav,
@@ -82,6 +83,8 @@ export function WalkthroughHost() {
   // Synchronous guard: the chip can be requested twice for one tap (the
   // opened-UI watcher and the route change both see it).
   const collapsedRef = React.useRef(false);
+  // Keys this browser's mirror of the seen-set (lib/walkthrough/local-seen).
+  const userIdRef = React.useRef<string | null>(null);
 
   // One fetch per mount. Starts `disabled` so nothing can flash before the
   // answer arrives — a tour that appears and vanishes is worse than one that
@@ -92,7 +95,10 @@ export function WalkthroughHost() {
       const state = await getWalkthroughStateAction();
       if (cancelled) return;
       setDisabled(state.disabled);
-      setSeen(new Set(state.seen));
+      userIdRef.current = state.userId;
+      // Union with what this browser saw closed, so a "seen" write that never
+      // reached the server cannot restart the tour on the next page.
+      setSeen(new Set([...state.seen, ...readLocalSeen(state.userId)]));
       // Checked in the same render that flips `ready`, so nothing opens for a
       // frame on top of the checkout celebration.
       setBlocked(document.querySelector(BLOCKER) !== null);
@@ -151,6 +157,7 @@ export function WalkthroughHost() {
     setStepIndex(0);
     setCollapsed(false);
     setSeen((prev) => new Set(prev).add(tour.id));
+    addLocalSeen(userIdRef.current, tour.id);
     void markWalkthroughSeenAction(tour.id);
   }, []);
 
@@ -227,6 +234,7 @@ export function WalkthroughHost() {
     setWelcomeClosed(true);
     if (preview) return; // QA preview persists nothing
     setSeen((prev) => new Set(prev).add(WELCOME_KEY));
+    addLocalSeen(userIdRef.current, WELCOME_KEY);
     void markWalkthroughSeenAction(WELCOME_KEY);
   }, [preview]);
 

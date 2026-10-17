@@ -7,6 +7,7 @@ import {
   setWalkthroughsDisabledAction,
 } from "@/app/dashboard/walkthrough-actions";
 import { ButtonSpinner } from "@/components/ui/Spinner";
+import { resetLocalSeen } from "@/lib/walkthrough/local-seen";
 
 /**
  * עזרה והדרכות — Dev Corrections §19.
@@ -66,6 +67,7 @@ export function ProfileHelpTab() {
       setBusy(null);
       return;
     }
+    resetLocalSeen();
     setDisabled(false);
     setBusy(null);
     setNote("ההדרכות יופיעו שוב במסכים הבאים שתפתחו.");

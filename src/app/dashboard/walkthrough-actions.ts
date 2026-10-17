@@ -22,9 +22,11 @@ export type WalkthroughState = {
   disabled: boolean;
   /** Tour ids already completed or skipped. */
   seen: string[];
+  /** Keys the browser-side mirror of `seen` (see WalkthroughHost). */
+  userId: string | null;
 };
 
-const EMPTY: WalkthroughState = { disabled: false, seen: [] };
+const EMPTY: WalkthroughState = { disabled: false, seen: [], userId: null };
 
 export async function getWalkthroughStateAction(): Promise<WalkthroughState> {
   try {
@@ -58,7 +60,7 @@ export async function getWalkthroughStateAction(): Promise<WalkthroughState> {
     // Better a missed tutorial than a nagging one.
     if (error) {
       console.error("walkthrough state read failed", error.message);
-      return { disabled: true, seen: [] };
+      return { disabled: true, seen: [], userId };
     }
 
     // No profile row at all (an account older than the profiles table, which
@@ -66,17 +68,18 @@ export async function getWalkthroughStateAction(): Promise<WalkthroughState> {
     // zero rows without an error, so the tour replayed on every page. Same
     // rule as a read error. 20261012120000_backfill_missing_profiles.sql
     // creates the missing rows.
-    if (!data) return { disabled: true, seen: [] };
+    if (!data) return { disabled: true, seen: [], userId };
 
     return {
       disabled: data.walkthroughs_disabled ?? false,
       seen: Object.keys(data.walkthrough_state ?? {}),
+      userId,
     };
   } catch {
     // Fail as "everything already seen" rather than as "nothing seen": a
     // transient read error must not replay the tour at someone who has
     // already dismissed it. Better a missed tutorial than a nagging one.
-    return { disabled: true, seen: [] };
+    return { disabled: true, seen: [], userId: null };
   }
 }
 
@@ -108,11 +111,21 @@ export async function markWalkthroughSeenAction(
     const next = { ...(data?.walkthrough_state ?? {}) };
     next[tourId] = new Date().toISOString();
 
-    const { error } = await supabase
+    // `.select()` so a write that matched no row is a failure, not a silent
+    // success: an update RLS filters out, or a missing profile row, returns
+    // no error from supabase-js — which is how tours replayed on every page.
+    const { data: written, error } = await supabase
       .from("profiles")
       .update({ walkthrough_state: next })
-      .eq("id", userId);
-    return error ? { error: error.message } : { ok: true };
+      .eq("id", userId)
+      .select("id");
+    const failure =
+      error?.message ?? (written?.length ? null : "no profile row updated");
+    if (failure) {
+      console.error("walkthrough seen write failed", tourId, failure);
+      return { error: failure };
+    }
+    return { ok: true };
   } catch (err) {
     return { error: err instanceof Error ? err.message : "שמירה נכשלה" };
   }
