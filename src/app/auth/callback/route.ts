@@ -4,6 +4,11 @@ import { postAuthDestination } from "@/lib/auth/redirects";
 import { recordActivity } from "@/lib/activity-log";
 import { trackLogin } from "@/lib/analytics/login";
 
+/** An account created this recently is signing UP, not in: Supabase creates
+ *  the user during this very OAuth exchange. Generous, because the event id
+ *  is per user (`cr_<id>`), so Meta collapses any repeat. */
+const NEW_ACCOUNT_WINDOW_MS = 10 * 60 * 1000;
+
 /**
  * OAuth + magic-link callback. Supabase redirects here with a `code` after the
  * user authenticates with Google or clicks an email link. We exchange the code
@@ -65,5 +70,22 @@ export async function GET(request: NextRequest) {
       ? safeNext
       : postAuthDestination(user);
 
-  return NextResponse.redirect(`${origin}${destination}`);
+  const response = NextResponse.redirect(`${origin}${destination}`);
+
+  // Meta CompleteRegistration for Google sign-ups. The email path sets this
+  // cookie after the OTP verify (verify/actions.ts); a Google sign-up never
+  // passes through verify, so registrations through Google were never
+  // reported — while their Subscribe was, leaving Meta with more subscribers
+  // than registrations. MetaFunnelFlags fires the event on the next page.
+  const createdAt = user?.created_at ? Date.parse(user.created_at) : NaN;
+  if (user && Date.now() - createdAt < NEW_ACCOUNT_WINDOW_MS) {
+    response.cookies.set("meta_cr", user.id, {
+      path: "/",
+      maxAge: 300,
+      httpOnly: false,
+      sameSite: "lax",
+    });
+  }
+
+  return response;
 }
