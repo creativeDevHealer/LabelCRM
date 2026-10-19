@@ -70,10 +70,12 @@ export function BillingGuard({
       // the new plan only appeared once the webhook arrived (and never on a
       // machine Stripe cannot reach). Reconcile, then re-read the layout.
       if (stripeStatus === "success" && sessionId) {
-        trackStripeSubscribe(sessionId);
-        void reconcileStripeCheckoutAction(sessionId).then(() =>
-          router.refresh(),
-        );
+        // Subscribe only once the session is confirmed: this URL is also
+        // where Stripe returns a 3-D Secure attempt that failed.
+        void reconcileStripeCheckoutAction(sessionId).then((res) => {
+          if (res.confirmed) trackStripeSubscribe(sessionId);
+          router.refresh();
+        });
       }
     }
   }, [trialActive, router]);

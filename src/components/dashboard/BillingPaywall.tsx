@@ -159,9 +159,10 @@ export function BillingPaywall({
     if (!sessionId) return;
 
     setReconciling(true);
-    trackStripeSubscribe(sessionId);
     void (async () => {
       const res = await reconcileStripeCheckoutAction(sessionId);
+      // Not on landing: Stripe returns failed 3-D Secure attempts here too.
+      if (res.confirmed) trackStripeSubscribe(sessionId);
       if (res.error) {
         setError(res.error);
         setReconciling(false);

@@ -297,7 +297,15 @@ export async function changeStripePlanAction(input: {
  */
 export async function reconcileStripeCheckoutAction(
   sessionId: string,
-): Promise<{ subscription: BillingSubscription | null; error?: string }> {
+): Promise<{
+  subscription: BillingSubscription | null;
+  error?: string;
+  /** This checkout session really produced a subscription. Stripe sends the
+   *  customer to the success URL after a 3-D Secure / bank-app step whether
+   *  or not the payment went through, so landing there proves nothing; the
+   *  browser's Meta Subscribe waits for this. */
+  confirmed?: true;
+}> {
   if (!isStripeConfigured() || !sessionId) {
     return { subscription: await getCurrentSubscription() };
   }
@@ -354,7 +362,10 @@ export async function reconcileStripeCheckoutAction(
 
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard");
-    return { subscription: await getCurrentSubscription() };
+    return {
+      subscription: await getCurrentSubscription(),
+      ...(state.isActive ? { confirmed: true as const } : {}),
+    };
   } catch (err) {
     console.error(
       "reconcileStripeCheckoutAction failed",

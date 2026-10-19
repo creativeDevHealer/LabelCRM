@@ -85,13 +85,15 @@ export async function isWhitelistedEmail(email: string): Promise<boolean> {
   const admin = tryCreateAdminClient();
   if (!admin) return false;
 
+  // Compared lowercased on both sides: rows are entered by hand, and one was
+  // stored as "Yuvlev1996@…", which an exact match on the lowercased login
+  // email could never find. The table is a handful of rows.
   const { data } = await admin
     .from("super_admins")
     .select("email")
-    .eq("email", normalized)
     .is("revoked_at", null)
-    .maybeSingle<{ email: string }>();
-  return Boolean(data);
+    .returns<{ email: string }[]>();
+  return (data ?? []).some((r) => r.email.trim().toLowerCase() === normalized);
 }
 
 /** Request context for login history (§5) and the audit log (§6). */

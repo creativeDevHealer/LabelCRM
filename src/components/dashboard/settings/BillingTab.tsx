@@ -173,11 +173,12 @@ export function BillingTab() {
       return;
     }
     if (stripe !== "success" || !session) return;
-    trackStripeSubscribe(session);
 
     void (async () => {
       setBusy(true);
       const res = await reconcileStripeCheckoutAction(session);
+      // Not on landing: Stripe returns failed 3-D Secure attempts here too.
+      if (res.confirmed) trackStripeSubscribe(session);
       await refresh();
       setBusy(false);
       setMessage(
