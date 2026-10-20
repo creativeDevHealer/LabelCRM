@@ -187,6 +187,20 @@ export type FunnelStage = {
   unavailable?: boolean;
 };
 
+/** One page of the signup + onboarding journey (drop-off by page). */
+export type JourneyStep = {
+  key: string;
+  label: string;
+  /** What is counted at this step, for its tooltip. */
+  hint: string;
+  /** Distinct people who reached this step in the range. */
+  count: number;
+  /** People who reached the previous step but not this one. Null for the first. */
+  dropped: number | null;
+  /** Share of the previous step that reached this one, 0–100. */
+  pctOfPrev: number | null;
+};
+
 /** §15 — revenue overview block. */
 export type RevenueOverview = {
   mrr: number;

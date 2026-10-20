@@ -34,6 +34,13 @@ export const ANALYTICS_EVENTS = [
   "landing_page_viewed",
   "signup_started",
   "user_signed_up",
+  // The signup code was accepted (or Google created the account, which
+  // verifies the address itself). Between "user_signed_up" (code sent) and
+  // the first onboarding page — where the console could not see people drop.
+  "email_verified",
+  // One per onboarding page a person opened; `metadata.step` names it.
+  // Feeds the console's drop-off-by-page view.
+  "onboarding_step_viewed",
   "onboarding_completed",
   "trial_started",
   "user_logged_in",

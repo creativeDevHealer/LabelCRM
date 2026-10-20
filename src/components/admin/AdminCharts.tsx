@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { InfoTip, formatNumber, formatPercent } from "@/components/admin/AdminUi";
-import type { FunnelStage, GrowthPoint } from "@/lib/superadmin/types";
+import type { FunnelStage, GrowthPoint, JourneyStep } from "@/lib/superadmin/types";
 
 /**
  * §14 growth chart and §13 acquisition funnel.
@@ -177,6 +177,60 @@ export function GrowthChart({ points }: { points: GrowthPoint[] }) {
  * percentages between stages are the number that matters, and a literal funnel
  * shape makes the small tail stages unreadable once the top stage is large.
  */
+/**
+ * Drop-off by page. Each row: how many people reached the step, the share of
+ * the previous step that did, and how many were lost on the way — with the
+ * single biggest loss highlighted, since that is the page to fix first.
+ */
+export function JourneyChart({ steps }: { steps: JourneyStep[] }) {
+  const top = Math.max(1, ...steps.map((s) => s.count));
+  const worst = steps.reduce<JourneyStep | null>(
+    (w, s) => ((s.dropped ?? 0) > (w?.dropped ?? 0) ? s : w),
+    null,
+  );
+
+  return (
+    <ol className="space-y-3">
+      {steps.map((step) => {
+        const isWorst = worst !== null && step.key === worst.key;
+        return (
+          <li key={step.key}>
+            <div className="mb-1 flex items-baseline justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[13px] text-[var(--color-fg)]">
+                {step.label}
+                <InfoTip text={step.hint} />
+              </span>
+              <span className="flex items-baseline gap-2">
+                {step.dropped !== null && step.dropped > 0 && (
+                  <span
+                    className={`text-[11px] ${isWorst ? "font-semibold text-[#b42318]" : "text-[var(--color-fg-muted)]"}`}
+                  >
+                    {`−${formatNumber(step.dropped)} עזבו`}
+                  </span>
+                )}
+                <span className="text-[13px] font-semibold">
+                  {formatNumber(step.count)}
+                </span>
+                {step.pctOfPrev !== null && (
+                  <span className="text-[11px] text-[var(--color-fg-muted)]">
+                    {formatPercent(step.pctOfPrev)}
+                  </span>
+                )}
+              </span>
+            </div>
+            <div className="h-2.5 overflow-hidden rounded-full bg-[var(--color-bg-soft)]">
+              <div
+                className={`h-full rounded-full ${isWorst ? "bg-[#f4a3a3]" : "bg-[var(--color-primary)]"}`}
+                style={{ width: `${Math.max(1, (step.count / top) * 100)}%` }}
+              />
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export function FunnelChart({ stages }: { stages: FunnelStage[] }) {
   const top = Math.max(1, ...stages.map((s) => s.count));
 

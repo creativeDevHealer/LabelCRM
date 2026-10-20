@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
 import { recordActivity } from "@/lib/activity-log";
 import { trackLogin } from "@/lib/analytics/login";
+import { trackEvent } from "@/lib/analytics/events";
 
 /** An account created this recently is signing UP, not in: Supabase creates
  *  the user during this very OAuth exchange. Generous, because the event id
@@ -85,6 +86,14 @@ export async function GET(request: NextRequest) {
       httpOnly: false,
       sameSite: "lax",
     });
+    // Console funnel. A Google sign-up passes "code sent" and "code verified"
+    // in one go (Google vouches for the address), so it records both — else
+    // every Google registration would look like it vanished between steps.
+    // Invitation sign-ups skip onboarding and are not acquisition.
+    if (!safeNext?.startsWith("/invite/")) {
+      await trackEvent({ type: "user_signed_up", userId: user.id, source: "google" });
+      await trackEvent({ type: "email_verified", userId: user.id, source: "google" });
+    }
   }
 
   return response;

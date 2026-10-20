@@ -21,7 +21,7 @@ import {
   formatRelative,
 } from "@/components/admin/AdminUi";
 import { AdminDateFilter } from "@/components/admin/AdminDateFilter";
-import { FunnelChart, GrowthChart } from "@/components/admin/AdminCharts";
+import { FunnelChart, GrowthChart, JourneyChart } from "@/components/admin/AdminCharts";
 import {
   GROUPING_LABEL,
   HEALTH_LABEL,
@@ -32,6 +32,7 @@ import type {
   CustomerRow,
   DateRange,
   FunnelStage,
+  JourneyStep,
   GrowthPoint,
   Grouping,
   HealthStatus,
@@ -54,6 +55,7 @@ export function AdminDashboard({
   metrics,
   growth,
   funnel,
+  journey,
   revenue,
   usage,
   customers,
@@ -64,6 +66,7 @@ export function AdminDashboard({
   metrics: DashboardMetrics;
   growth: GrowthPoint[];
   funnel: FunnelStage[];
+  journey: JourneyStep[];
   revenue: RevenueOverview;
   usage: UsageOverview;
   customers: CustomerRow[];
@@ -211,6 +214,14 @@ export function AdminDashboard({
           <FunnelChart stages={funnel} />
         </AdminCard>
       </div>
+
+      {/* Drop-off by page — where between /signup and the first payment people leave. */}
+      <AdminCard
+        title="נשירה לפי עמוד"
+        tooltip="כמה אנשים הגיעו לכל עמוד בדרך מעמוד ההרשמה ועד התשלום הראשון, וכמה עזבו בכל שלב. כל אדם נספר פעם אחת בכל שלב. השלב עם הנשירה הגדולה ביותר מסומן באדום. אימות הקוד ועמודי ה-Onboarding נמדדים מ-21.10.2026. חשבונות בדיקה אינם נספרים."
+      >
+        <JourneyChart steps={journey} />
+      </AdminCard>
 
       {/* §15 — revenue overview. */}
       <AdminCard

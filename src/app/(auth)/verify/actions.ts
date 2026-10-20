@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { postAuthDestination } from "@/lib/auth/redirects";
 import { recordActivity } from "@/lib/activity-log";
+import { trackEvent } from "@/lib/analytics/events";
 import { acceptInvitation } from "@/lib/db/teams";
 import {
   completeInvitedOnboarding,
@@ -69,6 +70,17 @@ export async function verifySignupOtp(
     inviteToken ||
     (data.user?.user_metadata?.invited_team_token as string | undefined)?.trim() ||
     "";
+  // Funnel: the code was accepted. Invited team members are left out: they
+  // join an existing workspace and skip onboarding, so counting them would
+  // make every onboarding page look like a drop-off.
+  if (data.user && !pendingInvite) {
+    await trackEvent({
+      type: "email_verified",
+      userId: data.user.id,
+      source: "password",
+    });
+  }
+
   if (pendingInvite) {
     const accepted = await acceptInvitation(pendingInvite);
     if (!accepted.error && accepted.team && data.user) {

@@ -5,6 +5,7 @@ import {
   loadDashboardMetrics,
   loadFunnel,
   loadGrowthSeries,
+  loadJourney,
   loadRevenue,
   loadUsage,
   realCustomers,
@@ -59,12 +60,13 @@ async function DashboardData({
   // result, so it runs first and is then shared rather than re-queried.
   // Test workspaces stay out of every number and the health table.
   const customers = realCustomers(await loadCustomers());
-  const [metrics, growth, funnel, revenue, usage] = await Promise.all([
+  const [metrics, growth, funnel, revenue, usage, journey] = await Promise.all([
     loadDashboardMetrics(range, customers),
     loadGrowthSeries(range, grouping),
     loadFunnel(range),
     loadRevenue(range, customers),
     loadUsage(range, customers),
+    loadJourney(range),
   ]);
 
   return (
@@ -74,6 +76,7 @@ async function DashboardData({
       metrics={metrics}
       growth={growth}
       funnel={funnel}
+      journey={journey}
       revenue={revenue}
       usage={usage}
       customers={customers}

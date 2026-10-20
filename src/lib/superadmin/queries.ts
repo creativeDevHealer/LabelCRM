@@ -38,6 +38,7 @@ import type {
   FeatureUsageRow,
   FunnelStage,
   GrowthPoint,
+  JourneyStep,
   Grouping,
   HealthStatus,
   RevenueOverview,
@@ -708,6 +709,134 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
       unavailable:
         (stage.key === "visitors" || stage.key === "signup_started") &&
         stage.count === 0,
+    };
+  });
+}
+
+/* ========================================================================== */
+/* Drop-off by page — the signup + onboarding journey                         */
+/* ========================================================================== */
+
+/** The journey in order. `event` + `step` select the row from
+ *  super_admin_journey_counts (migration 20261021130000). */
+const JOURNEY: {
+  key: string;
+  event: string;
+  step?: string;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    key: "signup_page",
+    event: "signup_started",
+    label: "פתחו את עמוד ההרשמה",
+    hint: "מבקרים שפתחו את /signup. נספר כל מבקר פעם אחת (לפי מזהה דפדפן).",
+  },
+  {
+    key: "code_sent",
+    event: "user_signed_up",
+    label: "שלחו את טופס ההרשמה",
+    hint: "מילאו מייל וסיסמה ונשלח אליהם קוד אימות, או נרשמו עם Google. נשירה כאן = פתחו את העמוד ועזבו בלי לשלוח.",
+  },
+  {
+    key: "code_verified",
+    event: "email_verified",
+    label: "אימתו את הקוד",
+    hint: "הזינו את קוד האימות מהמייל (הרשמה עם Google מאומתת מיד). נשירה כאן = לא הגיע מייל, הגיע לספאם, או שלא חזרו להזין אותו.",
+  },
+  {
+    key: "profile",
+    event: "onboarding_step_viewed",
+    step: "profile",
+    label: "Onboarding: צור את הפרופיל שלך",
+    hint: "עמוד ה-Onboarding הראשון (/onboarding/profile): שם, טלפון ושם העסק.",
+  },
+  {
+    key: "activity",
+    event: "onboarding_step_viewed",
+    step: "activity",
+    label: "Onboarding: קצת על הפעילות שלך",
+    hint: "שאלות על תחום העיסוק, היקף לקוחות ומקורות לידים (/onboarding/activity).",
+  },
+  {
+    key: "migration",
+    event: "onboarding_step_viewed",
+    step: "migration",
+    label: "Onboarding: מעבר קל למערכת",
+    hint: "ייבוא נתונים מקובץ Excel, או דילוג (/onboarding/migration).",
+  },
+  {
+    key: "processing",
+    event: "onboarding_step_viewed",
+    step: "processing",
+    label: "Onboarding: עיבוד הנתונים",
+    hint: "מסך ההמתנה בזמן שהייבוא רץ (/onboarding/processing).",
+  },
+  {
+    key: "integrations",
+    event: "onboarding_step_viewed",
+    step: "integrations",
+    label: "Onboarding: חברו את הכלים",
+    hint: "חיבור Google, WhatsApp ו-Facebook (/onboarding/integrations).",
+  },
+  {
+    key: "plan",
+    event: "onboarding_step_viewed",
+    step: "plan",
+    label: "Onboarding: בחירת מסלול",
+    hint: "עמוד המסלולים והתשלום (/onboarding/plan).",
+  },
+  {
+    key: "trial",
+    event: "trial_started",
+    label: "התחילו ניסיון",
+    hint: "הזינו כרטיס אשראי והתחילו תקופת ניסיון.",
+  },
+  {
+    key: "paid",
+    event: "subscription_started",
+    label: "חויבו לראשונה",
+    hint: "התשלום הראשון עבר: רכישה מיידית או ניסיון שהסתיים וחויב. בתקופה קצרה זה יהיה נמוך: ניסיון מסתיים רק אחרי שבועות.",
+  },
+];
+
+/**
+ * Drop-off by page. Counts distinct people per step in the range, and how
+ * many of the previous step's people did not reach it.
+ *
+ * Not a cohort: someone who opened /signup last week and verified today
+ * counts in today's range only at "verified". On ranges of a week or more
+ * that evens out; on a single day, read it as activity per step.
+ *
+ * Every step is empty until migration 20261021130000 is pushed (the function
+ * is missing), and the code-verified and onboarding-page steps only have
+ * data from the day this shipped.
+ */
+export async function loadJourney(range: DateRange): Promise<JourneyStep[]> {
+  const { fromIso, toIso } = rangeBounds(range);
+  const { data } = await adminDb().rpc("super_admin_journey_counts", {
+    p_from: fromIso,
+    p_to: toIso,
+  });
+  const people = new Map(
+    ((data ?? []) as { event_type: string; step: string; people: number }[]).map(
+      (r) => [`${r.event_type}:${r.step}`, Number(r.people)],
+    ),
+  );
+
+  return JOURNEY.map((s, i) => {
+    const count = people.get(`${s.event}:${s.step ?? ""}`) ?? 0;
+    const prev =
+      i === 0
+        ? null
+        : (people.get(`${JOURNEY[i - 1].event}:${JOURNEY[i - 1].step ?? ""}`) ?? 0);
+    return {
+      key: s.key,
+      label: s.label,
+      hint: s.hint,
+      count,
+      dropped: prev === null ? null : Math.max(0, prev - count),
+      pctOfPrev: prev === null ? null : prev > 0 ? (count / prev) * 100 : null,
     };
   });
 }
