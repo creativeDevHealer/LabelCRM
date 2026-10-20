@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { formatNumber, formatPercent } from "@/components/admin/AdminUi";
+import { InfoTip, formatNumber, formatPercent } from "@/components/admin/AdminUi";
 import type { FunnelStage, GrowthPoint } from "@/lib/superadmin/types";
 
 /**
@@ -185,8 +185,9 @@ export function FunnelChart({ stages }: { stages: FunnelStage[] }) {
       {stages.map((stage) => (
         <li key={stage.key}>
           <div className="mb-1 flex items-baseline justify-between gap-2">
-            <span className="text-[13px] text-[var(--color-fg)]">
+            <span className="inline-flex items-center gap-1.5 text-[13px] text-[var(--color-fg)]">
               {stage.label}
+              <InfoTip text={stage.hint} />
               {stage.unavailable && (
                 <span className="ms-1.5 text-[11px] text-[var(--color-fg-subtle)]">
                   (טרם נאסף מידע)

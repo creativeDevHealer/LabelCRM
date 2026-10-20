@@ -638,14 +638,44 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
     ? (teamsRes.data as { id: string }[]).filter((t) => !testIds.has(t.id)).length
     : ev("user_signed_up");
 
-  const raw = [
-    { key: "visitors", label: "מבקרים באתר", count: ev("landing_page_viewed") },
-    { key: "signup_started", label: "התחילו הרשמה", count: ev("signup_started") },
-    { key: "registered", label: "נרשמו", count: registered },
+  // `base` is the stage each percentage is measured against. Usually the one
+  // above, except "paid": paying does not require a meaningful action first,
+  // so measuring it against "activated" produced 150% / 200%. Every payer has
+  // finished onboarding (the paywall comes after it), so that is its base.
+  const raw: {
+    key: string;
+    label: string;
+    count: number;
+    base: string | null;
+    hint: string;
+  }[] = [
+    {
+      key: "visitors",
+      label: "מבקרים באתר",
+      count: ev("landing_page_viewed"),
+      base: null,
+      hint: "פתיחות של דף הבית uselabel.io. נספר פעם אחת לכל לשונית דפדפן, ולכן מבקר שחוזר ביום אחר נספר שוב.",
+    },
+    {
+      key: "signup_started",
+      label: "התחילו הרשמה",
+      count: ev("signup_started"),
+      base: "visitors",
+      hint: "פתיחה של עמוד ההרשמה (/signup) — צפייה בעמוד, עוד לפני שמולא או נשלח דבר. נספר פעם אחת לכל לשונית דפדפן.",
+    },
+    {
+      key: "registered",
+      label: "נרשמו",
+      count: registered,
+      base: "signup_started",
+      hint: "חשבונות שנוצרו בפועל: אימות קוד במייל או התחברות עם Google. נספר לפי תאריך יצירת החברה.",
+    },
     {
       key: "onboarded",
       label: "סיימו Onboarding",
       count: ws("onboarding_completed"),
+      base: "registered",
+      hint: "חברות שסיימו את שלבי ההיכרות שאחרי ההרשמה (פרופיל, פעילות, ייבוא נתונים), עד עמוד בחירת המסלול.",
     },
     {
       key: "activated",
@@ -654,12 +684,21 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
         (activityRes.data as { active_workspaces: number }[] | null)?.[0]
           ?.active_workspaces ?? 0,
       ),
+      base: "onboarded",
+      hint: "חברות שביצעו פעולה אמיתית במערכת בתקופה: יצירה או עדכון של איש קשר, משימה, פרויקט או מסמך, שליחת הודעה או שימוש ב-AI. כניסה וצפייה בעמודים לא נחשבות.",
     },
-    { key: "paid", label: "הפכו למשלמים", count: ws("subscription_started") },
+    {
+      key: "paid",
+      label: "הפכו למשלמים",
+      count: ws("subscription_started"),
+      base: "onboarded",
+      hint: "חברות שחויבו בפעם הראשונה: רכישה מיידית, או ניסיון שהסתיים והכרטיס חויב. התחלת ניסיון אינה נספרת. האחוז מחושב מתוך מי שסיימו Onboarding.",
+    },
   ];
 
-  return raw.map((stage, i) => {
-    const prev = i > 0 ? raw[i - 1].count : null;
+  const countOf = new Map(raw.map((s) => [s.key, s.count]));
+  return raw.map(({ base, ...stage }) => {
+    const prev = base === null ? null : (countOf.get(base) ?? 0);
     return {
       ...stage,
       conversionFromPrev:

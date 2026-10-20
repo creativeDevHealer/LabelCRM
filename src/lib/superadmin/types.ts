@@ -54,9 +54,19 @@ export const STATUS_LABEL: Record<CustomerStatus, string> = {
   trial: "ניסיון",
   paying: "משלם",
   cancelled: "בוטל",
-  free: "חינם",
+  free: "ללא מנוי",
   expired: "פג תוקף",
 };
+
+/** Tooltip for the status column: what each status means, in the client's
+ *  terms (did they give a card?). Every Stripe checkout, trial included,
+ *  takes a card, so "no subscription" is exactly "never gave one". */
+export const STATUS_HELP =
+  "ללא מנוי — נרשם אך לא השלים תשלום ולא הזין כרטיס אשראי. " +
+  "ניסיון — הזין כרטיס אשראי ונמצא בתקופת ניסיון; עדיין לא חויב. " +
+  "משלם — מנוי פעיל שכבר חויב. " +
+  "בוטל — ביטל את המנוי (ייתכן שהגישה עדיין פעילה עד סוף התקופה). " +
+  "פג תוקף — המנוי או הניסיון הסתיימו ללא תשלום.";
 
 export const HEALTH_LABEL: Record<HealthStatus, string> = {
   healthy: "בריא",
@@ -168,8 +178,11 @@ export type FunnelStage = {
   key: string;
   label: string;
   count: number;
-  /** Conversion from the previous stage, 0–100. Null for the first stage. */
+  /** Conversion from the stage it is measured against (`base`), 0–100.
+   *  Null for the first stage. */
   conversionFromPrev: number | null;
+  /** What triggers this stage, shown as the stage's tooltip. */
+  hint: string;
   /** Set when the stage has no event source yet (§12 "if available"). */
   unavailable?: boolean;
 };

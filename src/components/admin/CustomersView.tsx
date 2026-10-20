@@ -9,6 +9,7 @@ import {
   AdminCard,
   AdminTable,
   ErrorState,
+  InfoTip,
   Pill,
   Select,
   Td,
@@ -22,6 +23,7 @@ import {
 import { HEALTH_TONE } from "@/components/admin/AdminDashboard";
 import {
   HEALTH_LABEL,
+  STATUS_HELP,
   STATUS_LABEL,
   WORKSPACE_STATUS_LABEL,
 } from "@/lib/superadmin/types";
@@ -306,18 +308,21 @@ export function CustomersView({
 
   const show = (k: ColumnKey) => visible.has(k);
 
-  const sortable = (key: SortKey, label: string) => (
+  const sortable = (key: SortKey, label: string, help?: string) => (
     <Th>
-      <button
-        type="button"
-        onClick={() =>
-          setSort((s) => ({ key, asc: s.key === key ? !s.asc : true }))
-        }
-        className="inline-flex items-center gap-1 hover:text-[var(--color-fg)]"
-      >
-        {label}
-        {sort.key === key && <span aria-hidden>{sort.asc ? "▲" : "▼"}</span>}
-      </button>
+      <span className="inline-flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() =>
+            setSort((s) => ({ key, asc: s.key === key ? !s.asc : true }))
+          }
+          className="inline-flex items-center gap-1 hover:text-[var(--color-fg)]"
+        >
+          {label}
+          {sort.key === key && <span aria-hidden>{sort.asc ? "▲" : "▼"}</span>}
+        </button>
+        {help && <InfoTip text={help} />}
+      </span>
     </Th>
   );
 
@@ -510,7 +515,7 @@ export function CustomersView({
               {show("phone") && <Th>טלפון</Th>}
               {show("users") && sortable("users", "משתמשים")}
               {show("plan") && sortable("plan", "חבילה")}
-              {show("status") && sortable("status", "סטטוס מנוי")}
+              {show("status") && sortable("status", "סטטוס מנוי", STATUS_HELP)}
               {show("workspaceStatus") && <Th>סטטוס חשבון</Th>}
               {show("registered") && sortable("registered", "תאריך הרשמה")}
               {show("trialEnds") && sortable("trialEnds", "סיום ניסיון")}
