@@ -7,6 +7,7 @@ import {
   loadGrowthSeries,
   loadRevenue,
   loadUsage,
+  realCustomers,
 } from "@/lib/superadmin/queries";
 import { defaultGrouping, resolveRange } from "@/lib/superadmin/date-range";
 import { AdminDashboard } from "@/components/admin/AdminDashboard";
@@ -56,7 +57,8 @@ async function DashboardData({
 }) {
   // `loadCustomers` is the expensive one and three of the others need its
   // result, so it runs first and is then shared rather than re-queried.
-  const customers = await loadCustomers();
+  // Test workspaces stay out of every number and the health table.
+  const customers = realCustomers(await loadCustomers());
   const [metrics, growth, funnel, revenue, usage] = await Promise.all([
     loadDashboardMetrics(range, customers),
     loadGrowthSeries(range, grouping),

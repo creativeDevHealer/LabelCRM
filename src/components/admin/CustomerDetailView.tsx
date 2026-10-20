@@ -29,6 +29,7 @@ import {
   changePlanAction,
   enterWorkspaceAction,
   extendTrialAction,
+  setTestWorkspaceAction,
   setWorkspaceStatusAction,
   updateCustomerAction,
 } from "@/app/admin/actions";
@@ -101,6 +102,7 @@ export function CustomerDetailView({ detail }: { detail: CustomerDetail }) {
               {c.workspaceStatus === "disabled" && (
                 <Pill tone="red">{WORKSPACE_STATUS_LABEL.disabled}</Pill>
               )}
+              {c.isTest && <Pill tone="neutral">חשבון בדיקה</Pill>}
             </div>
             <dl className="mt-3 grid gap-x-6 gap-y-1.5 text-[13px] sm:grid-cols-2 xl:grid-cols-3">
               <Row label="בעל החשבון" value={c.ownerName || "—"} />
@@ -207,6 +209,40 @@ export function CustomerDetailView({ detail }: { detail: CustomerDetail }) {
             </div>
             <p className="mt-3 text-[12px] text-[var(--color-fg-muted)]">
               כל הפעולות נרשמות ביומן הפעילות.
+            </p>
+          </AdminCard>
+
+          <AdminCard title="חשבון בדיקה">
+            <p className="text-[13px]">
+              {c.isTest
+                ? c.testOverride === true
+                  ? "סומן ידנית כחשבון בדיקה."
+                  : "זוהה אוטומטית כחשבון פנימי: בעל החשבון הוא מנהל מערכת או כתובת של הצוות."
+                : c.testOverride === false
+                  ? "סומן ידנית כלקוח אמיתי."
+                  : "לקוח אמיתי — נספר בכל המדדים."}
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <AdminButton
+                disabled={busy}
+                onClick={() =>
+                  run(() => setTestWorkspaceAction(c.teamId, !c.isTest))
+                }
+              >
+                {c.isTest ? "סמן כלקוח אמיתי" : "סמן כחשבון בדיקה"}
+              </AdminButton>
+              {c.testOverride !== null && (
+                <AdminButton
+                  disabled={busy}
+                  onClick={() => run(() => setTestWorkspaceAction(c.teamId, null))}
+                >
+                  חזרה לזיהוי אוטומטי
+                </AdminButton>
+              )}
+            </div>
+            <p className="mt-3 text-[12px] text-[var(--color-fg-muted)]">
+              חשבונות בדיקה לא נספרים בלוח הבקרה, במשפך, בהכנסות ובאנליטיקה, ומוסתרים
+              מרשימת הלקוחות. שום מידע לא נמחק.
             </p>
           </AdminCard>
         </div>

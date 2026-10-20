@@ -29,6 +29,8 @@ const meta = {
   metaUser: () => ({}),
 };
 vi.mock("@/lib/tracking/meta/events", () => meta);
+const analytics = { trackEvent: vi.fn() };
+vi.mock("@/lib/analytics/events", () => analytics);
 
 const { emitStripeLifecycleEvents } = await import("@/lib/stripe/lifecycle-events");
 
@@ -63,6 +65,9 @@ describe("Stripe lifecycle → Meta + Make", () => {
         attribution: expect.objectContaining({ utm_source: "facebook" }) }),
     );
     expect(meta.emitSubscribe).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "cs_1", value: 0 }));
+    // A trial is not a paying customer in the console funnel.
+    expect(analytics.trackEvent).toHaveBeenCalledTimes(1);
+    expect(analytics.trackEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "trial_started" }));
   });
 
   it("first charge after the trial: subscription_paid / trial_conversion + InitialPayment", async () => {
@@ -73,6 +78,9 @@ describe("Stripe lifecycle → Meta + Make", () => {
     );
     expect(meta.emitInitialPayment).toHaveBeenCalled();
     expect(meta.emitPurchase).not.toHaveBeenCalled();
+    expect(analytics.trackEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "subscription_started" }),
+    );
   });
 
   it("immediate purchase: subscription_paid / initial, no trial_started", async () => {
@@ -92,6 +100,8 @@ describe("Stripe lifecycle → Meta + Make", () => {
     await emitStripeLifecycleEvents(paid("in_2", "subscription_cycle", 300), sub());
     expect(make.notifySubscriptionPaid).toHaveBeenCalledWith(expect.objectContaining({ paymentType: "renewal" }));
     expect(meta.emitPurchase).toHaveBeenCalled();
+    // A renewal is not a new paying customer.
+    expect(analytics.trackEvent).not.toHaveBeenCalled();
   });
 
   it("ignores the trial's zero invoice and proration invoices", async () => {

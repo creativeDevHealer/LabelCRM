@@ -236,6 +236,8 @@ describe("filterCustomers (§21 / §35)", () => {
     riskReason: "",
     amount: 49.9,
     currency: "ILS",
+    isTest: false,
+    testOverride: null,
     ...over,
   });
 

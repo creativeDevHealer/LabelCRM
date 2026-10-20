@@ -20,6 +20,7 @@
  * Server-only.
  */
 
+import { cache } from "react";
 import { adminDb } from "@/lib/superadmin/access";
 import {
   bucketKey,
@@ -205,6 +206,54 @@ export function resolveHealth(input: {
 }
 
 /* ========================================================================== */
+/* Test workspaces                                                            */
+/* ========================================================================== */
+
+/**
+ * Workspaces kept out of every console number (migration
+ * 20261020120000_test_workspaces.sql): marked as test by an admin, or owned by
+ * an internal account. The rule lives in SQL so the aggregate functions and
+ * this list cannot disagree.
+ *
+ * Empty - "nothing is a test workspace" - when the function is missing (the
+ * migration not pushed yet) or errors, so the console keeps working and simply
+ * counts everyone, as it did before.
+ */
+export const loadTestTeamIds = cache(async (): Promise<Set<string>> => {
+  const { data, error } = await adminDb().rpc("super_admin_test_team_ids");
+  if (error || !Array.isArray(data)) return new Set();
+  // PostgREST returns a setof-scalar function as bare values; tolerate the
+  // object-per-row shape too.
+  return new Set(
+    (data as unknown[]).map((v) =>
+      typeof v === "string"
+        ? v
+        : String((v as Record<string, unknown>).super_admin_test_team_ids ?? ""),
+    ),
+  );
+});
+
+/** Admin decisions per workspace: true = test, false = real. Absent = auto. */
+async function loadTestOverrides(): Promise<Map<string, boolean>> {
+  const { data, error } = await adminDb()
+    .from("teams")
+    .select("id, test_override")
+    .not("test_override", "is", null);
+  if (error) return new Map(); // column not migrated yet
+  return new Map(
+    ((data ?? []) as { id: string; test_override: boolean }[]).map((r) => [
+      r.id,
+      r.test_override,
+    ]),
+  );
+}
+
+/** The rows every metric is computed from: test workspaces removed. */
+export function realCustomers(rows: CustomerRow[]): CustomerRow[] {
+  return rows.filter((r) => !r.isTest);
+}
+
+/* ========================================================================== */
 /* Customer rows                                                              */
 /* ========================================================================== */
 
@@ -236,16 +285,19 @@ export type CustomerFilters = {
 export async function loadCustomers(): Promise<CustomerRow[]> {
   const db = adminDb();
 
-  const [teamsRes, statsRes, activityRes] = await Promise.all([
-    db
-      .from("teams")
-      .select("id, name, owner_user_id, created_at, status")
-      .order("created_at", { ascending: false }),
-    db.rpc("super_admin_workspace_stats"),
-    db
-      .from("team_activity_summary")
-      .select("team_id, last_activity_at, activated_at"),
-  ]);
+  const [teamsRes, statsRes, activityRes, testIds, testOverrides] =
+    await Promise.all([
+      db
+        .from("teams")
+        .select("id, name, owner_user_id, created_at, status")
+        .order("created_at", { ascending: false }),
+      db.rpc("super_admin_workspace_stats"),
+      db
+        .from("team_activity_summary")
+        .select("team_id, last_activity_at, activated_at"),
+      loadTestTeamIds(),
+      loadTestOverrides(),
+    ]);
 
   const teams = (teamsRes.data ?? []) as TeamRow[];
   if (teams.length === 0) return [];
@@ -346,6 +398,8 @@ export async function loadCustomers(): Promise<CustomerRow[]> {
       riskReason: reason,
       amount: sub?.amount ?? null,
       currency: sub?.currency ?? "ILS",
+      isTest: testIds.has(team.id),
+      testOverride: testOverrides.get(team.id) ?? null,
     };
   });
 }
@@ -434,7 +488,10 @@ export async function loadDashboardMetrics(
       ),
   ]);
 
-  const subs = (subsRes.data ?? []) as SubRow[];
+  const testIds = await loadTestTeamIds();
+  const subs = ((subsRes.data ?? []) as SubRow[]).filter(
+    (s) => !testIds.has(s.team_id),
+  );
   const activity = (
     (activityRes.data ?? []) as { active_workspaces: number }[]
   )[0];
@@ -493,15 +550,16 @@ export async function loadGrowthSeries(
   const db = adminDb();
   const { fromIso, toIso } = rangeBounds(range);
 
-  const [teamsRes, subsRes] = await Promise.all([
+  const [teamsRes, subsRes, testIds] = await Promise.all([
     db
       .from("teams")
-      .select("created_at")
+      .select("id, created_at")
       .gte("created_at", fromIso)
       .lte("created_at", toIso),
     db
       .from("billing_subscriptions")
-      .select("created_at, cancelled_at, access_level, is_active, trial_active"),
+      .select("team_id, created_at, cancelled_at, access_level, is_active, trial_active"),
+    loadTestTeamIds(),
   ]);
 
   const buckets = bucketsForRange(range, grouping);
@@ -510,11 +568,13 @@ export async function loadGrowthSeries(
   const payingW = empty();
   const cancelledW = empty();
 
-  for (const t of (teamsRes.data ?? []) as { created_at: string }[]) {
+  for (const t of (teamsRes.data ?? []) as { id: string; created_at: string }[]) {
+    if (testIds.has(t.id)) continue;
     const k = bucketKey(t.created_at, grouping);
     if (newW.has(k)) newW.set(k, (newW.get(k) ?? 0) + 1);
   }
   for (const s of (subsRes.data ?? []) as SubRow[]) {
+    if (testIds.has(s.team_id)) continue;
     if (s.created_at >= fromIso && s.created_at <= toIso && !s.trial_active) {
       const k = bucketKey(s.created_at, grouping);
       if (payingW.has(k)) payingW.set(k, (payingW.get(k) ?? 0) + 1);
@@ -542,14 +602,15 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
   const db = adminDb();
   const { fromIso, toIso } = rangeBounds(range);
 
-  const [countsRes, teamsRes, activityRes] = await Promise.all([
+  const [countsRes, teamsRes, activityRes, testIds] = await Promise.all([
     db.rpc("super_admin_event_counts", { p_from: fromIso, p_to: toIso }),
     db
       .from("teams")
-      .select("id", { count: "exact", head: true })
+      .select("id")
       .gte("created_at", fromIso)
       .lte("created_at", toIso),
     db.rpc("super_admin_activity_counts", { p_from: fromIso, p_to: toIso }),
+    loadTestTeamIds(),
   ]);
 
   const counts = new Map(
@@ -563,12 +624,19 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
     ).map((r) => [r.event_type, r]),
   );
   const ev = (type: string) => Number(counts.get(type)?.events ?? 0);
+  // Account stages count WORKSPACES, not events: a reload, a retried webhook
+  // or a second onboarding pass must not count one customer twice. (Raw
+  // events are what produced "3 paid of 2 active — 150%".) The two
+  // pre-account stages have no workspace yet, so they stay on events.
+  const ws = (type: string) => Number(counts.get(type)?.workspaces ?? 0);
 
   // "Registered" prefers the teams table over the signup event: teams exist for
   // every account ever created, whereas the event only exists from the day this
   // feature shipped. Using it keeps the funnel's middle honest on historical
   // ranges even while the stages above it are still filling up.
-  const registered = teamsRes.count ?? ev("user_signed_up");
+  const registered = teamsRes.data
+    ? (teamsRes.data as { id: string }[]).filter((t) => !testIds.has(t.id)).length
+    : ev("user_signed_up");
 
   const raw = [
     { key: "visitors", label: "מבקרים באתר", count: ev("landing_page_viewed") },
@@ -577,7 +645,7 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
     {
       key: "onboarded",
       label: "סיימו Onboarding",
-      count: ev("onboarding_completed"),
+      count: ws("onboarding_completed"),
     },
     {
       key: "activated",
@@ -587,7 +655,7 @@ export async function loadFunnel(range: DateRange): Promise<FunnelStage[]> {
           ?.active_workspaces ?? 0,
       ),
     },
-    { key: "paid", label: "הפכו למשלמים", count: ev("subscription_started") },
+    { key: "paid", label: "הפכו למשלמים", count: ws("subscription_started") },
   ];
 
   return raw.map((stage, i) => {
@@ -621,7 +689,8 @@ export async function loadRevenue(
     .select(
       "team_id, plan_id, cadence, access_level, is_active, trial_active, will_renew, amount, currency, expires_at, trial_ends_at, cancelled_at, created_at, updated_at, purchased_by_user_id",
     );
-  const subs = (data ?? []) as SubRow[];
+  const testIds = await loadTestTeamIds();
+  const subs = ((data ?? []) as SubRow[]).filter((s) => !testIds.has(s.team_id));
   const nameByTeam = new Map(customers.map((c) => [c.teamId, c.companyName]));
 
   const paying = subs.filter((s) => isPaying(s));
@@ -675,7 +744,7 @@ export async function loadUsage(
 
   const [totalUsersRes, periodRes, dauRes, wauRes, mauRes, firstEventRes] =
     await Promise.all([
-      db.from("team_memberships").select("user_id", { count: "exact", head: true }),
+      db.from("team_memberships").select("team_id"),
       db.rpc("super_admin_activity_counts", { p_from: fromIso, p_to: toIso }),
       db.rpc("super_admin_activity_counts", { p_from: since(1), p_to: nowIso }),
       db.rpc("super_admin_activity_counts", { p_from: since(7), p_to: nowIso }),
@@ -699,7 +768,11 @@ export async function loadUsage(
   // Counts memberships, not distinct auth users: someone on two workspaces is
   // two Label users from a seat/usage point of view, which is what §16's
   // "Average Users Per Workspace" needs to stay meaningful.
-  const totalUsers = totalUsersRes.count ?? 0;
+  // Members of test workspaces are not users either.
+  const testIds = await loadTestTeamIds();
+  const totalUsers = ((totalUsersRes.data ?? []) as { team_id: string }[]).filter(
+    (m) => !testIds.has(m.team_id),
+  ).length;
 
   return {
     totalUsers,

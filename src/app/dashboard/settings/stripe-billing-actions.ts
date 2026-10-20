@@ -19,7 +19,6 @@ import { createClient } from "@/lib/supabase/server";
 import { tryCreateAdminClient } from "@/lib/supabase/admin";
 import { resolveBillingTeam, getCurrentSubscription } from "@/lib/db/billing";
 import { getCurrentProfile } from "@/lib/db/profile";
-import { trackEvent } from "@/lib/analytics/events";
 import type { BillingSubscription } from "@/lib/db/billing-types";
 import { isPaidPlan, isCadence } from "@/lib/tranzila/config";
 import {
@@ -346,19 +345,11 @@ export async function reconcileStripeCheckoutAction(
     );
     if (error) return { subscription: null, error };
 
-    await trackEvent({
-      type: "subscription_started",
-      userId: userId || sessionUserId || null,
-      teamId: target.teamId,
-      plan: state.planId,
-      objectType: "subscription",
-      metadata: {
-        cadence: state.cadence,
-        amount: state.amount,
-        seats: state.seats,
-        provider: "stripe",
-      },
-    });
+    // No analytics event here. This ran for every checkout, free trials
+    // included, and on every reload of the success URL, so the console's
+    // funnel counted trial starts as paying customers (3 paid of 2 — 150%).
+    // The webhook records trial_started / subscription_started once, from
+    // what Stripe actually did (lib/stripe/lifecycle-events).
 
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard");

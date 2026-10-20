@@ -4,6 +4,7 @@ import {
   loadCustomers,
   loadFeatureUsage,
   loadUsage,
+  realCustomers,
 } from "@/lib/superadmin/queries";
 import { resolveRange } from "@/lib/superadmin/date-range";
 import { AnalyticsView } from "@/components/admin/AnalyticsView";
@@ -28,7 +29,7 @@ export default async function AdminAnalyticsPage({
     one("to"),
   );
 
-  const customers = await loadCustomers();
+  const customers = realCustomers(await loadCustomers());
   const usage = await loadUsage(range, customers);
   // The feature table's "% of active workspaces" column needs the same active
   // count the usage block shows, so it is passed in rather than recomputed —

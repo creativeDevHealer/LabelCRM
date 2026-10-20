@@ -31,6 +31,7 @@ export type AuditAction =
   | "change_owner"
   | "disable_workspace"
   | "enable_workspace"
+  | "set_test_workspace"
   | "create_announcement"
   | "edit_announcement"
   | "delete_announcement"

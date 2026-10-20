@@ -2,10 +2,13 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { setTestWorkspaceAction } from "@/app/admin/actions";
 import {
   AdminButton,
   AdminCard,
   AdminTable,
+  ErrorState,
   Pill,
   Select,
   Td,
@@ -115,6 +118,38 @@ export function CustomersView({
   const [registeredFrom, setRegisteredFrom] = React.useState("");
   const [registeredTo, setRegisteredTo] = React.useState("");
   const [filtersOpen, setFiltersOpen] = React.useState(false);
+  // Test / internal workspaces are hidden unless asked for; they are already
+  // left out of every number on the dashboard.
+  const [showTest, setShowTest] = React.useState(false);
+  // One-click marking from the list. Applied optimistically so the row leaves
+  // at once; the refresh then brings the server's view of it.
+  const router = useRouter();
+  const [flips, setFlips] = React.useState<Map<string, boolean>>(new Map());
+  const [markError, setMarkError] = React.useState<string | null>(null);
+  const isTest = React.useCallback(
+    (c: CustomerRow) => flips.get(c.teamId) ?? c.isTest,
+    [flips],
+  );
+  const markTest = async (c: CustomerRow) => {
+    const next = !isTest(c);
+    setMarkError(null);
+    setFlips((m) => new Map(m).set(c.teamId, next));
+    const res = await setTestWorkspaceAction(c.teamId, next);
+    if (res.error) {
+      setMarkError(res.error);
+      setFlips((m) => {
+        const copy = new Map(m);
+        copy.delete(c.teamId);
+        return copy;
+      });
+      return;
+    }
+    router.refresh();
+  };
+  const testCount = React.useMemo(
+    () => customers.filter(isTest).length,
+    [customers, isTest],
+  );
   const [columnsOpen, setColumnsOpen] = React.useState(false);
   const [visible, setVisible] = React.useState<Set<ColumnKey>>(
     () => new Set(COLUMNS.filter((c) => c.defaultOn).map((c) => c.key)),
@@ -131,6 +166,7 @@ export function CustomersView({
     const now = Date.now();
 
     const filtered = customers.filter((c) => {
+      if (isTest(c) && !showTest) return false;
       if (statuses.size && !statuses.has(c.status)) return false;
       if (healths.size && !healths.has(c.health)) return false;
       if (plan && c.plan !== plan) return false;
@@ -233,6 +269,8 @@ export function CustomersView({
     registeredFrom,
     registeredTo,
     sort,
+    showTest,
+    isTest,
   ]);
 
   const toggle = <T,>(set: Set<T>, value: T, apply: (s: Set<T>) => void) => {
@@ -289,8 +327,11 @@ export function CustomersView({
         <div>
           <h1 className="text-[20px] font-semibold">לקוחות</h1>
           <p className="mt-0.5 text-[12px] text-[var(--color-fg-muted)]">
-            {formatNumber(rows.length)} מתוך {formatNumber(customers.length)}{" "}
-            חברות
+            {formatNumber(rows.length)} מתוך{" "}
+            {formatNumber(customers.length - (showTest ? 0 : testCount))} חברות
+            {!showTest && testCount > 0 && (
+              <> · {formatNumber(testCount)} חשבונות בדיקה מוסתרים</>
+            )}
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -310,8 +351,20 @@ export function CustomersView({
           <AdminButton onClick={() => setColumnsOpen((v) => !v)}>
             עמודות
           </AdminButton>
+          {testCount > 0 && (
+            <label className="flex cursor-pointer items-center gap-1.5 rounded-xl border border-[var(--color-border)] px-3 text-[12px]">
+              <input
+                type="checkbox"
+                checked={showTest}
+                onChange={(e) => setShowTest(e.target.checked)}
+              />
+              הצג חשבונות בדיקה
+            </label>
+          )}
         </div>
       </header>
+
+      {markError && <ErrorState message={markError} />}
 
       {columnsOpen && (
         <AdminCard title="עמודות מוצגות">
@@ -483,6 +536,11 @@ export function CustomersView({
                   >
                     {c.companyName}
                   </Link>
+                  {isTest(c) && (
+                    <span className="ms-2 rounded-full bg-[var(--color-bg-soft)] px-2 py-0.5 text-[11px] text-[var(--color-fg-muted)]">
+                      בדיקה
+                    </span>
+                  )}
                 </Td>
               )}
               {show("owner") && <Td>{c.ownerName || "—"}</Td>}
@@ -534,6 +592,13 @@ export function CustomersView({
                 >
                   פתיחה
                 </Link>
+                <button
+                  type="button"
+                  onClick={() => void markTest(c)}
+                  className="ms-3 text-[12px] text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] hover:underline"
+                >
+                  {isTest(c) ? "לקוח אמיתי" : "סמן כבדיקה"}
+                </button>
               </Td>
             </Tr>
           ))}

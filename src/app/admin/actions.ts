@@ -458,3 +458,51 @@ export async function changeOwnerAction(
   revalidatePath(`/admin/customers/${teamId}`);
   return {};
 }
+
+/**
+ * Test workspaces (migration 20261020120000_test_workspaces.sql) — keep the
+ * team's own test accounts out of every console number, without deleting
+ * anything. `null` hands the decision back to the automatic rule (internal
+ * owner → test); `false` marks an internal-owned workspace as a real customer.
+ */
+export async function setTestWorkspaceAction(
+  teamId: string,
+  value: boolean | null,
+): Promise<{ error?: string }> {
+  const ctx = await requireSuperAdmin();
+  const db = adminDb();
+
+  const { data: team, error: readError } = await db
+    .from("teams")
+    .select("name, test_override")
+    .eq("id", teamId)
+    .maybeSingle<{ name: string; test_override: boolean | null }>();
+  if (readError) {
+    // The column only exists once the migration is pushed.
+    return { error: "סימון חשבונות בדיקה עדיין לא הופעל במסד הנתונים." };
+  }
+  if (!team) return { error: "החברה לא נמצאה" };
+
+  const { error } = await db
+    .from("teams")
+    .update({ test_override: value })
+    .eq("id", teamId);
+  if (error) return { error: error.message };
+
+  await logAdminAction({
+    adminUserId: ctx.userId,
+    adminEmail: ctx.email,
+    action: "set_test_workspace",
+    teamId,
+    teamName: team.name,
+    objectType: "workspace",
+    objectId: teamId,
+    before: { test_override: team.test_override },
+    after: { test_override: value },
+  });
+
+  revalidatePath(`/admin/customers/${teamId}`);
+  revalidatePath("/admin/customers");
+  revalidatePath("/admin");
+  return {};
+}

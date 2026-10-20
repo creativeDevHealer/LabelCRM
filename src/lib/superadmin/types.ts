@@ -259,6 +259,10 @@ export type CustomerRow = {
   riskReason: RiskReason;
   amount: number | null;
   currency: string;
+  /** Excluded from every console metric (test or internal workspace). */
+  isTest: boolean;
+  /** The admin's decision: true = test, false = real, null = automatic. */
+  testOverride: boolean | null;
 };
 
 /** §34 — one audit log row. */
@@ -313,6 +317,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   change_owner: "החלפת בעל חשבון",
   disable_workspace: "השבתת חברה",
   enable_workspace: "הפעלת חברה",
+  set_test_workspace: "סימון חשבון בדיקה",
   create_announcement: "יצירת הודעה",
   edit_announcement: "עריכת הודעה",
   delete_announcement: "מחיקת הודעה",

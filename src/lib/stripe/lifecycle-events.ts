@@ -49,6 +49,7 @@ import {
   metaUser,
 } from "@/lib/tracking/meta/events";
 import { fetchUserContact } from "@/lib/tracking/meta/server";
+import { trackEvent } from "@/lib/analytics/events";
 import type { MetaUserData } from "@/lib/tracking/meta/attribution";
 
 function productFor(metadata: Record<string, string> | null | undefined): string {
@@ -98,6 +99,7 @@ export async function emitStripeLifecycleEvents(
   const state = readSubscription(sub);
   const tracking = trackingFromMetadata(sub.metadata);
   const userId = sub.metadata?.user_id ?? "";
+  const teamId = sub.metadata?.team_id ?? "";
   // Fields every Make payload carries, from the subscription itself.
   const makeBase = {
     userId,
@@ -122,6 +124,15 @@ export async function emitStripeLifecycleEvents(
         amount: state.amount,
         trialEndsAt: state.trialEnd,
         via: "stripe",
+      });
+      // Console funnel / §10 trial-to-paid denominator.
+      await trackEvent({
+        type: "trial_started",
+        userId: userId || null,
+        teamId: teamId || null,
+        plan: state.planId,
+        objectType: "subscription",
+        metadata: { cadence: state.cadence, amount: state.amount, provider: "stripe" },
       });
     }
 
@@ -171,6 +182,23 @@ export async function emitStripeLifecycleEvents(
       transactionId: invoice.id,
       ...(paymentType === "initial" ? { via: "stripe" as const } : {}),
     });
+
+    // The console's "הפכו למשלמים": the first real charge, not the checkout.
+    if (isFirst) {
+      await trackEvent({
+        type: "subscription_started",
+        userId: userId || null,
+        teamId: teamId || null,
+        plan: state.planId,
+        objectType: "subscription",
+        metadata: {
+          cadence: state.cadence,
+          amount: value,
+          payment_type: paymentType,
+          provider: "stripe",
+        },
+      });
+    }
 
     const user = await metaUserFor(sub.metadata, invoice.customer_email ?? null);
     if (isFirst) {
