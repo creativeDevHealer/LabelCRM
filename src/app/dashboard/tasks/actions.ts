@@ -6,8 +6,7 @@ import {
   createTask,
   createTasks,
   updateTask,
-  deleteTasksWithSnapshot,
-  restoreDeletedTasks,
+  deleteTasks,
   listTasks,
   setTasksStatus,
   listTaskActivities,
@@ -15,7 +14,6 @@ import {
   updateTaskActivity,
   deleteTaskActivityWithSnapshot,
   restoreTaskActivity,
-  type DeletedTasksSnapshot,
   type Task,
   type TaskInput,
   type TaskStatus,
@@ -160,27 +158,17 @@ async function notifyAssignee(opts: {
 }
 
 /**
- * BUG-007 — deletes immediately. The returned snapshot is what
- * `restoreTasksAction` needs for the toast's undo; callers that don't offer
- * undo just ignore it.
+ * Moves the tasks to the Recycle Bin (immediately — BUG-007). `binIds` are
+ * what the toast's "ביטול" hands to `restoreRecycleBinAction`; callers that
+ * don't offer undo just ignore them.
  */
 export async function deleteTasksAction(
   ids: string[],
-): Promise<{ error?: string; snapshot?: DeletedTasksSnapshot }> {
+): Promise<{ error?: string; binIds?: string[] }> {
+  if (!Array.isArray(ids)) return { error: "בקשה לא תקינה" };
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await deleteTasksWithSnapshot(ids);
-  if (!res.error) touch();
-  return res;
-}
-
-/** Undo for `deleteTasksAction`: re-inserts the tasks with the same ids. */
-export async function restoreTasksAction(
-  snapshot: DeletedTasksSnapshot,
-): Promise<{ error?: string }> {
-  const gate = await billingGateError();
-  if (gate) return { error: gate };
-  const res = await restoreDeletedTasks(snapshot);
+  const res = await deleteTasks(ids);
   if (!res.error) touch();
   return res;
 }

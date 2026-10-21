@@ -388,6 +388,16 @@ export function RoleManagementDialog({
                         updateSystemPerm("architecture_changes", v)
                       }
                     />
+                    <ToggleRow
+                      title="צפייה בתובנות AI של הצוות"
+                      subtitle="מאפשר למשתמש לעבור בווידג׳ט תובנות ה-AI לתצוגת “צוות” — תובנות משותפות על נתוני החשבון כולו. ללא ההרשאה המשתמש רואה תובנות אישיות בלבד. בעל החשבון רואה תמיד את שתיהן."
+                      checked={
+                        draft.systemPermissions.view_team_ai_insights
+                      }
+                      onChange={(v) =>
+                        updateSystemPerm("view_team_ai_insights", v)
+                      }
+                    />
                   </div>
                 </div>
               </div>

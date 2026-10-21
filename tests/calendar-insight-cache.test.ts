@@ -88,7 +88,7 @@ describe("insight cache", () => {
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
-  it("survives a reload via storage", async () => {
+  it("no longer persists in the browser — the server row is the durable copy", async () => {
     const storage = memStorage();
     const key = eventInsightKey(base);
     await getOrGenerateInsight(
@@ -96,10 +96,11 @@ describe("insight cache", () => {
       async () => ({ text: "שמור", cacheable: true }),
       storage,
     );
-    __resetInsightMemory(); // new page load
-    const generate = vi.fn(async () => ({ text: "חדש", cacheable: true }));
-    expect(await getOrGenerateInsight(key, generate, storage)).toBe("שמור");
-    expect(generate).not.toHaveBeenCalled();
+    expect(storage.data.size).toBe(0);
+    __resetInsightMemory(); // new page load → asks the server again
+    const generate = vi.fn(async () => ({ text: "מהשרת", cacheable: true }));
+    expect(await getOrGenerateInsight(key, generate, storage)).toBe("מהשרת");
+    expect(generate).toHaveBeenCalledTimes(1);
   });
 
   it("regenerates when the event info changes", async () => {
@@ -140,21 +141,13 @@ describe("insight cache", () => {
     expect(generate).toHaveBeenCalledTimes(1);
   });
 
-  it("expires entries after the TTL", () => {
-    const storage = memStorage();
-    const t0 = Date.UTC(2026, 9, 1);
-    setCachedInsight("k", "old", storage, t0);
-    __resetInsightMemory();
-    expect(getCachedInsight("k", storage, t0 + 31 * 24 * 3600 * 1000)).toBeNull();
-    expect(getCachedInsight("k", storage, t0 + 1000)).toBe("old");
-  });
-
-  it("tolerates corrupt or missing storage", () => {
+  it("keeps a per-tab memory copy, ignoring any storage argument", () => {
     const storage = memStorage();
     storage.data.set("labelcrm-event-insights", "{not json");
     expect(getCachedInsight("k", storage)).toBeNull();
     expect(getCachedInsight("k", null)).toBeNull();
     setCachedInsight("k", "v", null);
-    expect(getCachedInsight("k", null)).toBe("v"); // memory layer
+    expect(getCachedInsight("k", null)).toBe("v");
+    expect(getCachedInsight("k", storage)).toBe("v");
   });
 });

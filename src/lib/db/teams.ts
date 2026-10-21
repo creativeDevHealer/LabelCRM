@@ -205,6 +205,9 @@ export const getMyTeamPermissions = cache(
       system: {
         exportImport: !!role.system_permissions?.export_import,
         architectureChanges: !!role.system_permissions?.architecture_changes,
+        // Missing key = no access (fail closed), unlike module permissions.
+        viewTeamAiInsights:
+          role.system_permissions?.view_team_ai_insights === true,
       },
     };
   },

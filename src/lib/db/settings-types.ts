@@ -246,6 +246,7 @@ export const SETTINGS_TABS = [
   { id: "general", label: "כללי" },
   { id: "security", label: "אבטחה והרשאות" },
   { id: "billing", label: "חיוב ומנוי" },
+  { id: "recycle-bin", label: "סל מחזור" },
 ] as const;
 
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];

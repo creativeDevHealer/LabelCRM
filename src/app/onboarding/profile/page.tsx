@@ -21,5 +21,11 @@ export default async function ProfileStepPage() {
       .find((v): v is string => typeof v === "string" && v.trim() !== "")
       ?.trim() ?? "";
 
-  return <ProfileStepClient userId={userId} suggestedName={suggestedName} />;
+  return (
+    <ProfileStepClient
+      userId={userId}
+      suggestedName={suggestedName}
+      signedIn={userId !== ANONYMOUS_DRAFT_ID}
+    />
+  );
 }

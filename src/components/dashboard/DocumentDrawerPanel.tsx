@@ -280,7 +280,7 @@ export function DocumentDrawerPanel({
         return;
       }
       setOpenLinkedContact(null);
-      onToast("איש הקשר נמחק");
+      onToast("איש הקשר הועבר לסל המחזור");
     });
   };
   const handleContactUpload = async (

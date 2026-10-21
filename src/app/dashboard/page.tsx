@@ -13,6 +13,8 @@ import {
 } from "@/lib/db/dashboard-setup";
 import { getDashboardLayout } from "@/lib/db/dashboard-layout";
 import { DashboardView } from "@/components/dashboard/DashboardView";
+import { canViewTeamAiInsightsHere } from "@/lib/db/ai-insights";
+import { scopeSnapshotInsights } from "@/lib/ai/dashboard-insights-service";
 
 /**
  * Spec 15 — Dashboard.
@@ -52,17 +54,20 @@ export default async function DashboardPage() {
   // The layout is read with the snapshot, not from the client after mount:
   // a layout that arrives later means hidden widgets render on every reload
   // and then vanish.
-  const [profile, canRead, savedLayout, liveSnapshot, liveSetup] =
+  const [profile, canRead, savedLayout, liveSnapshot, liveSetup, canViewTeamAi] =
     await Promise.all([
       getCurrentProfile(),
       billingReadAllowed(),
       getDashboardLayout(),
       getDashboardSnapshot(),
       getDashboardSetup(),
+      // Personal vs Team AI insights — the Team toggle + team-wide insight
+      // content only for the owner / roles with "צפייה בתובנות AI של הצוות".
+      canViewTeamAiInsightsHere(),
     ]);
   const layout = canRead ? savedLayout : null;
   const snapshot = canRead
-    ? liveSnapshot
+    ? scopeSnapshotInsights(liveSnapshot, canViewTeamAi)
     : emptyDashboardSnapshot(defaultDashboardRange());
   const setup = canRead ? liveSetup : EMPTY_DASHBOARD_SETUP;
 
@@ -77,6 +82,7 @@ export default async function DashboardPage() {
       greetingName={greetingName}
       currentUserName={profile?.full_name?.trim() || "אני"}
       snapshot={snapshot}
+      canViewTeamInsights={canViewTeamAi}
       initialLayout={layout}
       setup={setup}
     />

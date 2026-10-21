@@ -5,6 +5,8 @@ import { consumeMonthlyQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { hashPassword, verifyPassword } from "@/lib/db/password-hash";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { moveToRecycleBin } from "@/lib/recycle-bin/server";
+import { BIN_DELETE_DENIED } from "@/lib/recycle-bin/engine";
 import { sanitizeDocumentForRecipient } from "@/lib/db/document-types";
 import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import type {
@@ -497,20 +499,23 @@ export const DOCUMENT_DELETE_DENIED_MESSAGE =
  * QA BUG-013 — delete documents and report exactly which rows went.
  *
  * A PostgREST DELETE that RLS filters down to zero rows is NOT an error: it
- * answers 204 with no body. The previous version therefore reported success
- * for a delete that removed nothing, and the UI showed "המסמך נמחק" for a
- * document that was back on the next refresh. The statement now asks for the
- * deleted ids back (`.select("id")`) and anything requested-but-not-returned
- * is surfaced as an error.
+ * answers 204 with no body, so anything requested-but-not-deleted is surfaced
+ * as an error (`DOCUMENT_DELETE_DENIED_MESSAGE`) with the ids that did go.
  *
- * Deleting does NOT give back the `documents_monthly` allowance: that quota is
- * a one-way counter (billing_usage_counters) spent when a document is first
- * SENT, and is never derived from the rows that still exist — see the
- * migration 20260825120000 §2. A deleted draft never spent anything.
+ * Recycle Bin — the documents (with their activity log) move to the bin and
+ * can be restored for 30 days; `binIds` restore them. The PDF is NOT removed
+ * from storage here any more: it is needed by a restore, and is removed only
+ * when the bin entry is purged (manually, or by the nightly cron after 30
+ * days).
+ *
+ * Deleting — and restoring — does NOT touch the `documents_monthly`
+ * allowance: that quota is a one-way counter (billing_usage_counters) spent
+ * when a document is first SENT, and is never derived from the rows that
+ * still exist — see the migration 20260825120000 §2.
  */
 export async function deleteDocuments(
   ids: string[],
-): Promise<{ error?: string; deletedIds?: string[] }> {
+): Promise<{ error?: string; deletedIds?: string[]; binIds?: string[] }> {
   const wanted = Array.from(
     new Set(ids.filter((id) => typeof id === "string" && id.length > 0)),
   );
@@ -519,72 +524,22 @@ export async function deleteDocuments(
   if (!userId) return { error: "לא מחובר" };
   const teamId = await getCurrentTeamId();
   if (!teamId) return { error: "לא נבחר צוות" };
-  const supabase = await createClient();
-
-  // Collect PDF paths first so storage can be cleaned up once the rows go.
-  const { data: rows } = await supabase
-    .from("documents")
-    .select("id, pdf_path")
-    .eq("team_id", teamId)
-    .in("id", wanted);
 
   // Defense-in-depth team filter, like listDocuments: only the current
   // team's rows can be deleted through this entry point.
-  const { data: deleted, error } = await supabase
-    .from("documents")
-    .delete()
-    .eq("team_id", teamId)
-    .in("id", wanted)
-    .select("id");
-  if (error) return { error: `מחיקת המסמך נכשלה: ${error.message}` };
-
-  const deletedIds = ((deleted ?? []) as { id: string }[]).map((r) => r.id);
-  const deletedSet = new Set(deletedIds);
-
-  const paths = ((rows ?? []) as { id: string; pdf_path: string | null }[])
-    .filter((r) => deletedSet.has(r.id) && !!r.pdf_path)
-    .map((r) => r.pdf_path as string);
-  if (paths.length > 0) {
-    await removeOrphanedPdfs(paths);
-  }
-
+  const res = await moveToRecycleBin("document", wanted, { teamId });
+  const deletedIds = res.movedIds;
   if (deletedIds.length < wanted.length) {
-    return { error: DOCUMENT_DELETE_DENIED_MESSAGE, deletedIds };
+    // A snapshot/delete failure is reported as is; rows that were simply not
+    // deletable get the permission message the UI already knows.
+    const failedHard = !!res.error && res.error !== BIN_DELETE_DENIED;
+    return {
+      error: failedHard ? res.error : DOCUMENT_DELETE_DENIED_MESSAGE,
+      deletedIds,
+      binIds: res.binIds,
+    };
   }
-  return { deletedIds };
-}
-
-/**
- * Best-effort storage cleanup after the rows are gone. Errors are swallowed:
- * the delete itself already succeeded.
- *
- * The bucket's delete policy is uploader-only (`<uploader_id>/…` paths), so a
- * teammate deleting someone else's document could never remove the file with
- * the user client — the signed PDF stayed in storage forever. The service-role
- * client is used when configured; it only ever receives paths read from rows
- * this user was just allowed (by RLS) to delete. A path another document still
- * points at is kept.
- */
-async function removeOrphanedPdfs(paths: string[]): Promise<void> {
-  try {
-    const { tryCreateAdminClient } = await import("@/lib/supabase/admin");
-    const client = tryCreateAdminClient() ?? (await createClient());
-    const { data: stillUsed } = await client
-      .from("documents")
-      .select("pdf_path")
-      .in("pdf_path", paths);
-    const keep = new Set(
-      ((stillUsed ?? []) as { pdf_path: string | null }[]).map(
-        (r) => r.pdf_path,
-      ),
-    );
-    const orphaned = paths.filter((p) => !keep.has(p));
-    if (orphaned.length > 0) {
-      await client.storage.from("documents").remove(orphaned);
-    }
-  } catch {
-    // Non-fatal — orphaned objects can be GC'd later.
-  }
+  return { deletedIds, binIds: res.binIds };
 }
 
 export async function setDocumentsStatus(

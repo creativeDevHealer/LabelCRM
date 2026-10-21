@@ -31,11 +31,16 @@ export type SystemPermissions = {
   export_import: boolean;
   /** Edit "architecture" — pipelines, segments, custom fields, settings. */
   architecture_changes: boolean;
+  /** "צפייה בתובנות AI של הצוות" — see the shared Team AI insights. Seeded
+   *  ON for the system admin role, OFF for every other role (migration
+   *  20261023130000). The team owner always has it regardless of role. */
+  view_team_ai_insights: boolean;
 };
 
 export const DEFAULT_SYSTEM_PERMISSIONS: SystemPermissions = {
   export_import: false,
   architecture_changes: false,
+  view_team_ai_insights: false,
 };
 
 /** Initial per-module map for new custom roles — everything starts at "none"

@@ -126,9 +126,11 @@ export async function updateContactAction(
   return res;
 }
 
+/** Moves the contacts to the Recycle Bin; `binIds` undo it
+ *  (`restoreRecycleBinAction`). */
 export async function deleteContactsAction(
   ids: string[],
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await deleteContacts(ids);

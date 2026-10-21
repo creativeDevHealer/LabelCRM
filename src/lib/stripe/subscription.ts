@@ -570,11 +570,24 @@ export async function changeSubscriptionPlan(
  *   extra > 0, no item      → add the seat item.
  *   extra = 0, item exists  → delete the item, so the invoice loses the line.
  *
- * `proration_behavior: "create_prorations"` is §12's "Stripe
+ * Adding seats: `proration_behavior: "create_prorations"` is §12's "Stripe
  * quantity/proration should preferably be used for billing changes during the
  * month": the customer is charged for the part of the period the new user
  * actually exists for, rather than a full month for someone added on the 28th.
+ *
+ * Removing seats: `"none"` (client decision, 2026-10-22 §3). The lower
+ * quantity is billed from the next renewal — monthly or yearly alike — and
+ * no refund or credit is issued for the current period.
  */
+/** Charge the rest of the period for added seats; never credit removed ones
+ *  (they drop off at the next renewal). */
+export function seatProrationBehavior(
+  currentQuantity: number,
+  nextQuantity: number,
+): "create_prorations" | "none" {
+  return nextQuantity > currentQuantity ? "create_prorations" : "none";
+}
+
 export async function syncStripeSeats(
   subscriptionId: string,
   cadence: Cadence,
@@ -589,16 +602,17 @@ export async function syncStripeSeats(
     if (quantity <= 0) {
       if (seatItem) {
         await stripe.subscriptionItems.del(seatItem.id, {
-          proration_behavior: "create_prorations",
+          proration_behavior: "none",
         });
       }
       return {};
     }
 
     if (seatItem) {
+      if (seatItem.quantity === quantity) return {};
       await stripe.subscriptionItems.update(seatItem.id, {
         quantity,
-        proration_behavior: "create_prorations",
+        proration_behavior: seatProrationBehavior(seatItem.quantity ?? 0, quantity),
       });
       return {};
     }

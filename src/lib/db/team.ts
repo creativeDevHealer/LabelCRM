@@ -116,6 +116,7 @@ function rowToRole(r: RoleRow): TeamRole {
   const systemPermissions: SystemPermissions = {
     export_import: sysRaw.export_import === true,
     architecture_changes: sysRaw.architecture_changes === true,
+    view_team_ai_insights: sysRaw.view_team_ai_insights === true,
   };
 
   return {

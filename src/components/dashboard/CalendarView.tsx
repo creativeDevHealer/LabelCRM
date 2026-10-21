@@ -26,7 +26,6 @@ import {
   deleteCalendarAction,
   deleteCalendarEventAction,
   generateEventInsightAction,
-  undeleteCalendarEventAction,
   listCalendarEventsAction,
   listCalendarsAction,
   updateCalendarAction,
@@ -47,7 +46,13 @@ import {
   getCachedInsight,
   getOrGenerateInsight,
 } from "@/lib/calendar/insight-cache";
-import { useDelayedDelete } from "@/lib/use-delayed-delete";
+import { useUndoableDelete } from "@/lib/use-delayed-delete";
+import { restoreFromBin } from "@/lib/recycle-bin/client";
+import {
+  MOVED_TO_BIN_MESSAGE,
+  MOVED_TO_BIN_UNDO_LABEL,
+  movedToBinMessage,
+} from "@/lib/recycle-bin/types";
 import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 import type { Contact } from "@/lib/db/contact-types";
 import {
@@ -390,23 +395,56 @@ export function CalendarView({
     [showToastRaw],
   );
 
-  // Soft-delete-with-undo for events. Same pattern as Tasks/Contacts
-  // — `useDelayedDelete` flips the row out of local state immediately,
-  // fires the server delete after 3s, and re-inserts on undo without
-  // a server round-trip.
+  // Recycle Bin — same pattern as Tasks/Contacts: the event leaves the
+  // grid at once, the server moves it to the bin immediately (and deletes
+  // its Google copy), and "ביטול" restores it — re-creating it in Google.
   const undoEventRef = React.useRef<(() => void) | null>(null);
-  const commitEventDelete = useDelayedDelete<CalendarEvent>(
-    setEvents,
-    async (ids: string[]) => {
-      for (const id of ids) {
-        const r = await deleteCalendarEventAction(id);
-        if (r.error) return { error: r.error };
+  const removeEventsToBin = React.useCallback(async (ids: string[]) => {
+    const binIds: string[] = [];
+    for (const id of ids) {
+      const r = await deleteCalendarEventAction(id);
+      if (r.error) {
+        return binIds.length > 0 ? { snapshot: binIds } : { error: r.error };
       }
-      return {};
+      binIds.push(...(r.binIds ?? []));
+    }
+    return { snapshot: binIds.length > 0 ? binIds : undefined };
+  }, []);
+  const onEventsDeleted = React.useCallback(
+    (count: number, undoable: boolean) => {
+      showToastRaw(
+        undoable
+          ? {
+              message: movedToBinMessage(count),
+              variant: "success",
+              undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+              onUndo: () => {
+                undoEventRef.current?.();
+                undoEventRef.current = null;
+              },
+            }
+          : { message: movedToBinMessage(count) },
+      );
     },
-    undoEventRef,
-    (msg: string) => showToastRaw({ message: msg, variant: "error" }),
+    [showToastRaw],
   );
+  const onEventDeleteError = React.useCallback(
+    (msg: string) => showToastRaw({ message: msg, variant: "error" }),
+    [showToastRaw],
+  );
+  const onEventsRestored = React.useCallback(
+    () => showToastRaw({ message: "האירוע שוחזר" }),
+    [showToastRaw],
+  );
+  const commitEventDelete = useUndoableDelete<CalendarEvent, string[]>({
+    setItems: setEvents,
+    remove: removeEventsToBin,
+    restore: restoreFromBin,
+    undoRef: undoEventRef,
+    onDeleted: onEventsDeleted,
+    onError: onEventDeleteError,
+    onRestored: onEventsRestored,
+  });
   React.useEffect(
     () => () => {
       /* Toast timer cleanup is handled inside the useToast hook. */
@@ -582,18 +620,13 @@ export function CalendarView({
   } | null>(null);
   const eventMenuRef = React.useRef<HTMLDivElement>(null);
   // Tracks the in-flight context-menu delete so the button can show a
-  // spinner. Unlike the regular `handleDeleteEvent` (optimistic + 3s
-  // undo), the right-click "מחיקה" commits immediately — the menu
-  // already required a deliberate right-click + option pick, so we
-  // skip the undo window and just confirm with a spinner.
+  // spinner. Unlike the regular `handleDeleteEvent` (optimistic), the
+  // right-click "מחיקה" waits for the server with a spinner; both move the
+  // event to the Recycle Bin and offer "ביטול".
   const [eventMenuDeleting, setEventMenuDeleting] = React.useState(false);
 
   const handleEventMenuDelete = React.useCallback(
     async (eventId: string) => {
-      // Snapshot the row BEFORE delete so the undo toast can hand
-      // the full payload to `undeleteCalendarEventAction`. Without
-      // this snapshot we'd have no way to re-create — the row is
-      // gone from both the in-memory list AND the server by then.
       const snapshot = events.find((e) => e.id === eventId);
       if (!snapshot) return;
 
@@ -608,49 +641,38 @@ export function CalendarView({
         setEvents((prev) => prev.filter((e) => e.id !== eventId));
         setEventMenu(null);
 
-        // Build the undo handler. Re-creates the event server-side
-        // and (for Google-sourced events) pulls the externalId out
-        // of the sync tombstones so the next auto-sync doesn't
-        // re-delete it on the next refresh.
+        // Recycle Bin — "ביטול" restores the event from the bin: same id,
+        // same data, and (for a synced event) re-created in Google.
+        const binIds = res.binIds ?? [];
         showToastRaw({
-          message: "האירוע נמחק",
+          message: MOVED_TO_BIN_MESSAGE,
           variant: "success",
-          onUndo: () => {
-            void (async () => {
-              const restoreRes = await undeleteCalendarEventAction({
-                event: {
-                  calendarId: snapshot.calendarId,
-                  title: snapshot.title,
-                  description: snapshot.description,
-                  location: snapshot.location,
-                  startsAt: snapshot.startsAt,
-                  endsAt: snapshot.endsAt,
-                  allDay: snapshot.allDay,
-                  reminderMinutes: snapshot.reminderMinutes,
-                  recurrence: snapshot.recurrence,
-                  recurrenceRule: snapshot.recurrenceRule,
-                  availability: snapshot.availability,
-                  linkedEntity: snapshot.linkedEntity,
-                  externalId: snapshot.externalId ?? null,
-                  source: snapshot.source,
+          ...(binIds.length > 0
+            ? {
+                undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+                onUndo: () => {
+                  setEvents((prev) =>
+                    prev.some((e) => e.id === snapshot.id)
+                      ? prev
+                      : [snapshot, ...prev],
+                  );
+                  void restoreFromBin(binIds).then((r) => {
+                    if (r.error) {
+                      setEvents((prev) =>
+                        prev.filter((e) => e.id !== snapshot.id),
+                      );
+                      showToastRaw({ message: r.error, variant: "error" });
+                    }
+                  });
                 },
-              });
-              if (restoreRes.error || !restoreRes.data) {
-                showToastRaw({
-                  message: restoreRes.error ?? "שחזור האירוע נכשל",
-                  variant: "error",
-                });
-                return;
               }
-              setEvents((prev) => [restoreRes.data!, ...prev]);
-            })();
-          },
+            : {}),
         });
       } finally {
         setEventMenuDeleting(false);
       }
     },
-    [events, setEvents],
+    [events, setEvents, showToastRaw],
   );
 
   React.useEffect(() => {
@@ -684,21 +706,12 @@ export function CalendarView({
 
   const handleDeleteEvent = (id: string) => {
     if (!canEdit) return;
-    // Soft delete: 3-second window before server commit so the user
-    // can undo. The hook handles the optimistic local removal and
-    // re-insertion on undo without a round-trip.
+    // Recycle Bin: gone from the grid now, moved to the bin on the server
+    // now; the toast offers "ביטול" once the server confirms.
     const removed = events.find((e) => e.id === id);
     if (!removed) return;
-    commitEventDelete([id], [removed]);
+    void commitEventDelete([id], [removed]);
     setOpenEvent(null);
-    showToastRaw({
-      message: "האירוע נמחק",
-      variant: "success",
-      onUndo: () => {
-        undoEventRef.current?.();
-        undoEventRef.current = null;
-      },
-    });
   };
 
   /* ---------------- view-area header ---------------- */
@@ -2167,7 +2180,7 @@ export function EventQuickView({
     setAiLoading(true);
     setAiInsight(null);
     void getOrGenerateInsight(insightKey, async () => {
-      const res = await generateEventInsightAction(insightInput);
+      const res = await generateEventInsightAction(insightInput, event.id);
       return { text: res.text, cacheable: res.source === "ai" };
     })
       .then((text) => {

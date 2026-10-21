@@ -16,6 +16,10 @@
     {
       "path": "/api/cron/waha-health",
       "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/cron/recycle-bin-purge",
+      "schedule": "30 2 * * *"
     }
   ]
 }

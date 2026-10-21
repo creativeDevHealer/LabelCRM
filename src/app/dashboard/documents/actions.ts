@@ -82,7 +82,7 @@ export async function updateDocumentAction(
  *  those; a partial or RLS-denied delete comes back with `error` set. */
 export async function deleteDocumentsAction(
   ids: string[],
-): Promise<{ error?: string; deletedIds?: string[] }> {
+): Promise<{ error?: string; deletedIds?: string[]; binIds?: string[] }> {
   if (!Array.isArray(ids)) return { error: "בקשה לא תקינה" };
   const gate = await billingGateError();
   if (gate) return { error: gate };

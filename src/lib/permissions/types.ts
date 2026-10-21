@@ -27,6 +27,10 @@ export type TeamPermissions = {
   system: {
     exportImport: boolean;
     architectureChanges: boolean;
+    /** "צפייה בתובנות AI של הצוות" — may open the shared Team AI insights.
+     *  Role capability `view_team_ai_insights`; enforced server-side by the
+     *  insights action and by RLS on `ai_insights`. */
+    viewTeamAiInsights: boolean;
   };
 };
 
@@ -44,7 +48,11 @@ export function fullPermissions(teamId: string | null = null): TeamPermissions {
     teamId,
     isOwner: true,
     modules: allModules("edit"),
-    system: { exportImport: true, architectureChanges: true },
+    system: {
+      exportImport: true,
+      architectureChanges: true,
+      viewTeamAiInsights: true,
+    },
   };
 }
 
@@ -54,6 +62,16 @@ export function viewOnlyPermissions(teamId: string | null): TeamPermissions {
     teamId,
     isOwner: false,
     modules: allModules("view"),
-    system: { exportImport: false, architectureChanges: false },
+    system: {
+      exportImport: false,
+      architectureChanges: false,
+      viewTeamAiInsights: false,
+    },
   };
+}
+
+/** Team AI insights: the owner always; anyone else only through their role's
+ *  `view_team_ai_insights` capability. */
+export function canViewTeamAiInsights(perms: TeamPermissions): boolean {
+  return perms.isOwner || perms.system.viewTeamAiInsights === true;
 }

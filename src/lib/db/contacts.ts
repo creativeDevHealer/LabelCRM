@@ -4,6 +4,7 @@ import { checkAbsoluteQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { listContactStatuses } from "@/lib/db/contact-statuses";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { moveToRecycleBin } from "@/lib/recycle-bin/server";
 import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import { CLOSED_TASK_STATUSES } from "@/lib/assistant-sidebar";
 import { resolveImportedStatuses } from "@/lib/contact-status-resolve";
@@ -472,24 +473,30 @@ export async function updateContact(
   return { data: rowToContact(data as ContactRow) };
 }
 
+/**
+ * Recycle Bin — the contacts (with their files, notes, group memberships and
+ * the links other rows held to them) move to the bin and can be restored for
+ * 30 days. `binIds` restore them (`restoreRecycleBinAction`).
+ */
 export async function deleteContacts(
   ids: string[],
-): Promise<{ error?: string }> {
-  if (ids.length === 0) return {};
+): Promise<{ error?: string; binIds?: string[] }> {
+  if (ids.length === 0) return { binIds: [] };
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
 
-  const supabase = await createClient();
-  const { error } = await supabase.from("contacts").delete().in("id", ids);
-  if (error) return { error: error.message };
+  const res = await moveToRecycleBin("contact", ids);
+  if (res.movedIds.length === 0) {
+    return { error: res.error ?? "המחיקה נכשלה" };
+  }
   trackEventFireAndForget({
     type: "contact_deleted",
     userId,
     teamId: await getCurrentTeamId(),
     objectType: "contact",
-    metadata: { count: ids.length },
+    metadata: { count: res.movedIds.length },
   });
-  return {};
+  return { binIds: res.binIds };
 }
 
 export async function setContactsStatus(

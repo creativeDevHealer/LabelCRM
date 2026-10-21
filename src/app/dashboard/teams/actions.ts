@@ -30,6 +30,7 @@ import {
 } from "@/lib/teams/send-invitation-email";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 import { reconcileTeamSeatsBestEffort } from "@/lib/billing/seat-sync";
+import { tryCreateAdminClient } from "@/lib/supabase/admin";
 
 /* ===========================================================================
  * Server actions exposed to client components for the team-management UX.
@@ -444,15 +445,18 @@ export async function removeTeamMemberAction(input: {
   return res;
 }
 
-/** Owner-session best-effort: mark the removed member's roster row
- *  'suspended' when they have no membership left in the owner's teams. RLS
- *  limits the roster write to the owner, which is who calls this. */
+/** Best-effort: mark the removed member's roster row 'suspended' when they
+ *  have no membership left in the owner's teams. RLS limits the roster write
+ *  to the owner, so the owner's own session is used when the owner removes
+ *  someone; a member LEAVING has no such right, so that path passes the
+ *  service-role client (after the action has checked who is leaving). */
 async function deactivateRosterRowIfGone(
   teamId: string,
   userId: string,
+  db?: Awaited<ReturnType<typeof createClient>> | NonNullable<ReturnType<typeof tryCreateAdminClient>>,
 ): Promise<void> {
   try {
-    const supabase = await createClient();
+    const supabase = db ?? (await createClient());
     const { data: team } = await supabase
       .from("teams")
       .select("owner_user_id")
@@ -533,6 +537,18 @@ export async function leaveTeamAction(teamId: string): Promise<{ error?: string 
 
   const res = await removeMembership({ teamId, userId });
   if (res.error) return res;
+
+  // Client follow-up 2026-10-22 §3: leaving works like the owner removing
+  // the member. The roster row is suspended (if they're in none of the
+  // owner's other teams) so they stop counting as a billable seat, and the
+  // seat count is pushed to the subscription. A decrease is applied from the
+  // next renewal, with no refund for the current period (syncStripeSeats).
+  // Only an explicit leave or removal does this; inactivity never does.
+  const admin = tryCreateAdminClient();
+  if (admin) {
+    await deactivateRosterRowIfGone(teamId, userId, admin);
+    await reconcileTeamSeatsBestEffort(teamId);
+  }
 
   const jar = await cookies();
   if (jar.get(CURRENT_TEAM_COOKIE)?.value === teamId) {

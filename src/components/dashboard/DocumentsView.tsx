@@ -18,6 +18,11 @@ import { CheckIcon, LayersIcon, SearchIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { BulkActionBar } from "@/components/ui/BulkActionBar";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import { restoreFromBin } from "@/lib/recycle-bin/client";
+import {
+  MOVED_TO_BIN_UNDO_LABEL,
+  movedToBinMessage,
+} from "@/lib/recycle-bin/types";
 import {
   InlineEditCell,
   type EditKind,
@@ -947,6 +952,7 @@ export function DocumentsView({
       const res = await deleteDocumentsAction(ids).catch(() => ({
         error: DELETE_FAILED_MESSAGE,
         deletedIds: [] as string[],
+        binIds: [] as string[],
       }));
       const gone = new Set(res.deletedIds ?? []);
       if (gone.size > 0) {
@@ -966,9 +972,31 @@ export function DocumentsView({
         );
         return false;
       }
+      // Recycle Bin — "ביטול" restores the documents (same ids, PDFs and
+      // activity log). Neither the delete nor the restore touches the
+      // monthly document allowance.
+      const binIds = res.binIds ?? [];
+      const restored = documents.filter((d) => gone.has(d.id));
       showToastRaw({
-        message: gone.size === 1 ? "המסמך נמחק" : `${gone.size} מסמכים נמחקו`,
+        message: movedToBinMessage(gone.size),
         variant: "success",
+        ...(binIds.length > 0
+          ? {
+              undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+              onUndo: () => {
+                setDocuments((prev) => {
+                  const have = new Set(prev.map((d) => d.id));
+                  return [...restored.filter((d) => !have.has(d.id)), ...prev];
+                });
+                void restoreFromBin(binIds).then((r) => {
+                  if (r.error) {
+                    setDocuments((prev) => prev.filter((d) => !gone.has(d.id)));
+                    setErrorToast(r.error);
+                  }
+                });
+              },
+            }
+          : {}),
       });
       return true;
     } finally {
@@ -1896,8 +1924,8 @@ export function DocumentsView({
           }
           message={
             pendingDeleteIds.length === 1
-              ? "האם למחוק את המסמך? פעולה זו אינה ניתנת לביטול."
-              : `האם למחוק ${pendingDeleteIds.length} מסמכים? פעולה זו אינה ניתנת לביטול.`
+              ? "האם למחוק את המסמך? הוא יועבר לסל המחזור ויישמר בו 30 יום."
+              : `האם למחוק ${pendingDeleteIds.length} מסמכים? הם יועברו לסל המחזור ויישמרו בו 30 יום.`
           }
           onCancel={() => setPendingDeleteIds(null)}
           onConfirm={() => {

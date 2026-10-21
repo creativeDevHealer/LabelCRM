@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { moveToRecycleBin } from "@/lib/recycle-bin/server";
 import type {
   Calendar,
   CalendarEvent,
@@ -876,16 +877,19 @@ export async function deleteCalendarEventsBySource(
   return { deleted: totalDeleted };
 }
 
+/**
+ * Recycle Bin — the event moves to the bin and can be restored for 30 days;
+ * `binIds` restore it. Google is NOT touched here: the calendar view's
+ * action deletes the Google copy itself and records that on the bin entry
+ * (`meta.googleDeleted`), which tells the restore to re-create it.
+ */
 export async function deleteCalendarEvent(
   id: string,
-): Promise<{ error?: string }> {
+  opts: { meta?: Record<string, unknown> } = {},
+): Promise<{ error?: string; binIds?: string[] }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
-  const supabase = await createClient();
-  const { error } = await supabase
-    .from("calendar_events")
-    .delete()
-    .eq("id", id);
-  if (error) return { error: error.message };
-  return {};
+  const res = await moveToRecycleBin("calendar_event", [id], { meta: opts.meta });
+  if (res.movedIds.length === 0) return { error: res.error ?? "המחיקה נכשלה" };
+  return { binIds: res.binIds };
 }

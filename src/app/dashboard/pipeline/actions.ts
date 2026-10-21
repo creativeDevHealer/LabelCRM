@@ -11,6 +11,7 @@ import {
   createPipelineItem,
   updatePipelineItem,
   deletePipelineItem,
+  deletePipelineItems,
   listPipelineItems,
   moveItemsToStage,
   listItemActivities,
@@ -248,12 +249,26 @@ export async function updatePipelineItemAction(
   return res;
 }
 
+/** Moves the project to the Recycle Bin; `binIds` undo it
+ *  (`restoreRecycleBinAction`). */
 export async function deletePipelineItemAction(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await deletePipelineItem(id);
+  if (!res.error) touch();
+  return res;
+}
+
+/** Bulk form of `deletePipelineItemAction` — one bin move for all ids. */
+export async function deletePipelineItemsAction(
+  ids: string[],
+): Promise<{ error?: string; binIds?: string[] }> {
+  if (!Array.isArray(ids)) return { error: "בקשה לא תקינה" };
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const res = await deletePipelineItems(ids);
   if (!res.error) touch();
   return res;
 }

@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/Input";
 import { SearchSelect, type SelectOption } from "@/components/ui/SearchSelect";
 import { ArrowLeftIcon, SpinnerIcon } from "@/components/icons";
 import { OnboardingStepper } from "@/components/onboarding/OnboardingStepper";
+import { OnboardingLoginLink } from "@/components/onboarding/OnboardingLoginLink";
 import { ProfilePreviewCard } from "@/components/onboarding/ProfilePreviewCard";
 import {
   readOnboardingDraft,
@@ -26,8 +27,11 @@ const CompanyIconImg = () => (
 export function ProfileStepClient({
   userId,
   suggestedName = "",
+  signedIn = false,
 }: {
   userId: string;
+  /** No account yet → the footer offers "already have an account?". */
+  signedIn?: boolean;
   /** The name from the sign-in provider (Google), used when the draft has
    *  none yet. */
   suggestedName?: string;
@@ -100,7 +104,10 @@ export function ProfileStepClient({
 
   return (
     // Spec 8 §22 — block padding floored by the iOS safe-area insets.
-    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
+    // Client follow-up 2026-10-22 §7: on phones the floating accessibility
+    // button covered "הבא", so the bottom padding there clears it (5.5rem
+    // plus the safe area); the form above scrolls instead.
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
       {/* Form panel — RTL start (right) */}
       <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
@@ -180,9 +187,11 @@ export function ProfileStepClient({
           )}
         </form>
 
-        {/* Footer with divider, button positioned end (left in RTL) */}
+        {/* Footer: "הבא" at the end (left in RTL); before Sign Up the login
+            link sits opposite it, on the same row (client follow-up §6). */}
         <div className="mt-4 border-t border-[var(--color-border)] pt-4">
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between gap-3">
+            {signedIn ? <span /> : <OnboardingLoginLink />}
             <button
               form="profile-form"
               type="submit"

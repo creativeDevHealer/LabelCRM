@@ -16,7 +16,12 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { LayersIcon, SearchIcon } from "@/components/icons";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
-import { useDelayedDelete } from "@/lib/use-delayed-delete";
+import { useUndoableDelete } from "@/lib/use-delayed-delete";
+import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
+import {
+  MOVED_TO_BIN_UNDO_LABEL,
+  movedToBinMessage,
+} from "@/lib/recycle-bin/types";
 import type { Contact } from "@/lib/db/contact-types";
 import type { TeamMember } from "@/lib/db/team-types";
 import type { Task } from "@/lib/db/task-types";
@@ -134,7 +139,7 @@ import {
   createPipelineAction,
   createPipelineItemAction,
   deletePipelineAction,
-  deletePipelineItemAction,
+  deletePipelineItemsAction,
   duplicatePipelineAction,
   moveItemsToStageAction,
   ensureDefaultPipelineAction,
@@ -664,28 +669,49 @@ export function PipelinesView({
     [showToastRaw],
   );
 
-  // Soft-delete-with-undo for pipeline items. The hook flips the row
-  // out of local state immediately, commits the server delete after
-  // 3s, and re-inserts on undo (timer cleared, no server call made).
+  // Recycle Bin — the project leaves the board at once, the server moves it
+  // to the bin immediately, and "ביטול" restores it (same id, timeline and
+  // attachments).
   const undoRef = React.useRef<(() => void) | null>(null);
   const setErrorToast = React.useCallback(
     (msg: string) => showToastRaw({ message: msg, variant: "error" }),
     [showToastRaw],
   );
-  const commitItemDelete = useDelayedDelete<PipelineItem>(
-    setItems,
-    async (ids: string[]) => {
-      // The hook expects a single bulk-delete; call per id since we
-      // don't have a bulk action. Aggregate errors.
-      for (const id of ids) {
-        const r = await deletePipelineItemAction(id);
-        if (r.error) return { error: r.error };
-      }
-      return {};
-    },
-    undoRef,
-    setErrorToast,
+  const removeItemsToBin = React.useMemo(
+    () => binRemover(deletePipelineItemsAction),
+    [],
   );
+  const onItemsDeleted = React.useCallback(
+    (count: number, undoable: boolean) => {
+      showToastRaw(
+        undoable
+          ? {
+              message: movedToBinMessage(count),
+              variant: "success",
+              undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+              onUndo: () => {
+                undoRef.current?.();
+                undoRef.current = null;
+              },
+            }
+          : { message: movedToBinMessage(count) },
+      );
+    },
+    [showToastRaw],
+  );
+  const onItemsRestored = React.useCallback(
+    () => showToastRaw({ message: "הפרויקט שוחזר" }),
+    [showToastRaw],
+  );
+  const commitItemDelete = useUndoableDelete<PipelineItem, string[]>({
+    setItems,
+    remove: removeItemsToBin,
+    restore: restoreFromBin,
+    undoRef,
+    onDeleted: onItemsDeleted,
+    onError: setErrorToast,
+    onRestored: onItemsRestored,
+  });
 
   // Hydrate user prefs after mount.
   React.useEffect(() => {
@@ -1625,17 +1651,13 @@ export function PipelinesView({
 
   const handleDeleteItem = (id: string) => {
     if (!canEdit) return;
-    // Soft delete: 3-second undo window before the server delete
-    // commits. The hook handles the optimistic remove + re-insert on
-    // undo. Drawer closes immediately so the user can keep working.
+    // Recycle Bin: removed from the board now, moved to the bin on the
+    // server now; the toast (shown once the server confirms) offers
+    // "ביטול". Drawer closes immediately so the user can keep working.
     const removed = items.find((i) => i.id === id);
     if (!removed) return;
-    commitItemDelete([id], [removed]);
+    void commitItemDelete([id], [removed]);
     if (openItem?.id === id) setOpenItem(null);
-    showUndoToast("הפרויקט נמחק", () => {
-      undoRef.current?.();
-      undoRef.current = null;
-    });
   };
 
   // Drag-and-drop (kanban): bulk-move via server, optimistic local update.

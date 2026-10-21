@@ -3,10 +3,8 @@
 import {
   emptyDashboardSnapshot,
   getDashboardCalendarEvent,
-  getDashboardInsightsData,
   getDashboardSnapshot,
   getDashboardTask,
-  type DashboardAiInsight,
   type DashboardRange,
   type DashboardSnapshot,
 } from "@/lib/db/dashboard";
@@ -16,7 +14,13 @@ import {
 } from "@/lib/db/dashboard-layout";
 import { getContact } from "@/lib/db/contacts";
 import { listTeamRoles } from "@/lib/db/team";
-import { generateAiInsights, sanitizeInsightMetrics } from "@/lib/ai/insights";
+import {
+  getDashboardInsights,
+  scopeSnapshotInsights,
+  type DashboardInsightsRequest,
+  type DashboardInsightsResult,
+} from "@/lib/ai/dashboard-insights-service";
+import { canViewTeamAiInsightsHere } from "@/lib/db/ai-insights";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 import type { Task } from "@/lib/db/task-types";
 import type { CalendarEvent } from "@/lib/db/calendar-types";
@@ -34,7 +38,12 @@ export async function refreshDashboardAction(
 ): Promise<DashboardSnapshot> {
   const gate = await billingReadGateError();
   if (gate) return emptyDashboardSnapshot(range);
-  return getDashboardSnapshot(range);
+  const [snapshot, canViewTeam] = await Promise.all([
+    getDashboardSnapshot(range),
+    canViewTeamAiInsightsHere(),
+  ]);
+  // Team-wide insight content only for holders of the Team AI permission.
+  return scopeSnapshotInsights(snapshot, canViewTeam);
 }
 
 /** Spec 15 follow-up — persist the current user's layout. Debounced
@@ -53,37 +62,25 @@ export async function saveDashboardLayoutAction(
 }
 
 /**
- * Spec 15/16 — generate real AI insights for the given range.
+ * Spec 15/16 + Personal/Team insights (Ron, 2026-10-22) — the AI insights
+ * widget.
  *
- * Runs on-demand from the client (after the initial server render) so
- * the page paint isn't blocked on an LLM call and we don't spend
- * tokens on every dashboard load — only when the widget is visible.
+ * Runs on-demand from the client (after the initial server render) so the
+ * page paint isn't blocked on an LLM call. `scope`:
+ *   - 'personal' (default) — the caller's own slice of the data; every user.
+ *   - 'team' — the whole account; REFUSED (`error: 'forbidden'`, nothing read,
+ *     no model call) unless the caller is the owner or their role holds
+ *     "צפייה בתובנות AI של הצוות".
  *
- * Spec 8 §21 — `metrics` is the snapshot's own `insightMetrics`, posted
- * back so this is one LLM call instead of the same four full reads the
- * page just did plus an LLM call. It's rebuilt by `sanitizeInsightMetrics`
- * before use; without it (or if it doesn't validate) the metrics are
- * computed from scratch as before.
- *
- * Resolves to [] on any failure (no OPENAI_API_KEY, network error, bad
- * JSON) — the widget keeps the heuristic insights it already shows.
+ * Answers are stored server-side (`ai_insights`) and reused while the
+ * underlying metrics are unchanged; `refresh` regenerates. On any failure the
+ * widget gets the heuristic set (never stored) or [] — see
+ * lib/ai/dashboard-insights-service.
  */
-export async function generateDashboardInsightsAction(
-  range: DashboardRange,
-  metrics?: unknown,
-): Promise<DashboardAiInsight[]> {
-  // Summarising data the user can already see is a read — it fires on every
-  // dashboard load, so gating it as a write would meter simply opening the app.
-  const gate = await billingReadGateError();
-  if (gate) return [];
-  try {
-    const provided = metrics == null ? null : sanitizeInsightMetrics(metrics);
-    if (provided) return await generateAiInsights(provided, []);
-    const { metrics: fresh, heuristic } = await getDashboardInsightsData(range);
-    return await generateAiInsights(fresh, heuristic);
-  } catch {
-    return [];
-  }
+export async function getDashboardInsightsAction(
+  req: DashboardInsightsRequest,
+): Promise<DashboardInsightsResult> {
+  return getDashboardInsights(req);
 }
 
 /** Ids are uuids; anything else is rejected before it reaches a query. */

@@ -19,6 +19,7 @@ import {
   SpinnerIcon,
 } from "@/components/icons";
 import { OnboardingStepper } from "@/components/onboarding/OnboardingStepper";
+import { OnboardingLoginLink } from "@/components/onboarding/OnboardingLoginLink";
 import {
   readOnboardingDraft,
   writeOnboardingDraft,
@@ -124,7 +125,10 @@ export function ActivityStepClient({
 
   return (
     // Spec 8 §22 — block padding floored by the iOS safe-area insets.
-    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
+    // Client follow-up 2026-10-22 §7: on phones the floating accessibility
+    // button covered "הבא", so the bottom padding there clears it (5.5rem
+    // plus the safe area); the form above scrolls instead.
+    <div className="flex h-dvh gap-0 overflow-hidden bg-white p-3 pb-[calc(env(safe-area-inset-bottom)+5.5rem)] pt-[max(0.75rem,env(safe-area-inset-top))] sm:p-6 sm:pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:pt-[max(1.5rem,env(safe-area-inset-top))]">
       {/* Form panel — RTL start (right) */}
       <main className="relative z-10 flex flex-1 flex-col overflow-hidden rounded-xl bg-white px-5 py-6 sm:px-10 sm:py-8 lg:px-16 lg:py-10">
         <header className="flex justify-start">
@@ -204,14 +208,20 @@ export function ActivityStepClient({
           )}
         </form>
 
-        <div className="mt-4 flex items-center justify-between border-t border-[var(--color-border)] pt-4">
-          <Link
-            href="/onboarding/profile"
-            className="inline-flex items-center gap-2 text-[15px] font-medium text-[var(--color-fg)] hover:opacity-70"
-          >
-            <ArrowRightIcon size={16} />
-            חזור
-          </Link>
+        {/* Footer: "הבא" at the end (left in RTL); "חזור" and, before Sign
+            Up, the login link on the opposite side (client follow-up §6).
+            They stack on narrow phones so "הבא" keeps its full width. */}
+        <div className="mt-4 flex items-center justify-between gap-3 border-t border-[var(--color-border)] pt-4">
+          <div className="flex flex-col items-start gap-1.5 sm:flex-row sm:items-center sm:gap-5">
+            <Link
+              href="/onboarding/profile"
+              className="inline-flex items-center gap-2 text-[15px] font-medium text-[var(--color-fg)] hover:opacity-70"
+            >
+              <ArrowRightIcon size={16} />
+              חזור
+            </Link>
+            {!signedIn && <OnboardingLoginLink />}
+          </div>
           <button
             form="activity-form"
             type="submit"

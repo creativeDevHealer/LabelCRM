@@ -2,27 +2,28 @@
  * Note 4.2 — reuse "תובנות Label AI" instead of paying for a fresh OpenAI
  * call every time an event panel opens.
  *
- * Store: the viewer's browser (an in-memory map + localStorage), keyed by a
- * hash of exactly the event fields the prompt reads. Why not a DB column:
- *   - the insight is display-only and derived purely from fields the viewer
- *     already sees, so a per-browser copy reveals nothing and needs no RLS;
- *   - no migration / sync-path changes (Google sync rewrites event rows, and
- *     a stored insight would need invalidating there too) — the content key
- *     invalidates itself: change the title/description/attendees/time and
- *     the key changes, change anything the prompt ignores and it doesn't;
- *   - the cost being fixed is the same person reopening the same meeting.
- * The trade-off is one generation per browser rather than per team.
+ * Personal insights (Ron, 2026-10-22): the durable copy now lives on the
+ * SERVER — `ai_insights` (scope personal, kind event, subject = event id,
+ * input_hash = `eventInsightKey`), read and written by
+ * `generateEventInsightAction` (lib/ai/event-insight-service). That makes
+ * the insight follow the user to another device; the previous per-browser
+ * localStorage copy is no longer read or written (and is cleared once).
  *
- * Only real AI answers are cached. The heuristic fallback is free and
- * contains a relative phrase ("בעוד כ-3 שעות") that goes stale, and the
- * billing-gate message must not stick once the gate opens.
+ * What stays here, with the same exported API so CalendarView is unchanged:
+ *   - `eventInsightKey` — the hash of exactly the event fields the prompt
+ *     reads; the server uses the same function for `input_hash`;
+ *   - a per-tab memory layer, so reopening a meeting in the same tab renders
+ *     instantly without a round-trip;
+ *   - in-flight de-duplication: concurrent callers for one key share one
+ *     request.
+ *
+ * Only real AI answers are kept (memory) / stored (server). The heuristic
+ * fallback is free and contains a relative phrase ("בעוד כ-3 שעות") that goes
+ * stale, and the billing-gate message must not stick once the gate opens.
  */
 
 /** Bump when the prompt changes so old answers stop matching. */
 const KEY_VERSION = "v1";
-const STORAGE_KEY = "labelcrm-event-insights";
-const MAX_ENTRIES = 200;
-const TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 export type InsightKeyInput = {
   title: string;
@@ -86,80 +87,71 @@ function hash53(str: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-type Entry = { text: string; at: number };
-type Store = Record<string, Entry>;
-
+/** Kept for API compatibility — the storage argument is now ignored. */
 export type InsightStorage = Pick<Storage, "getItem" | "setItem">;
 
-function browserStorage(): InsightStorage | null {
+/** The retired localStorage cache — removed once per tab so stale copies of
+ *  meeting details don't linger in the browser. */
+const LEGACY_STORAGE_KEY = "labelcrm-event-insights";
+let legacyCleared = false;
+function clearLegacyStore(): void {
+  if (legacyCleared) return;
+  legacyCleared = true;
   try {
-    return typeof window !== "undefined" ? window.localStorage : null;
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
   } catch {
-    return null; // blocked storage (Safari private mode, policies)
+    // blocked storage — nothing to clear
   }
 }
 
-function readStore(storage: InsightStorage | null): Store {
-  if (!storage) return {};
-  try {
-    const raw = storage.getItem(STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? (parsed as Store) : {};
-  } catch {
-    return {};
-  }
-}
-
+const MAX_MEMORY_ENTRIES = 200;
 const memory = new Map<string, string>();
 const inflight = new Map<string, Promise<{ text: string; cacheable: boolean }>>();
 
 export function getCachedInsight(
   key: string,
-  storage: InsightStorage | null = browserStorage(),
-  now: number = Date.now(),
+  _storage?: InsightStorage | null,
+  _now?: number,
 ): string | null {
-  const hit = memory.get(key);
-  if (hit !== undefined) return hit;
-  const entry = readStore(storage)[key];
-  if (!entry || typeof entry.text !== "string") return null;
-  if (now - entry.at > TTL_MS) return null;
-  memory.set(key, entry.text);
-  return entry.text;
+  void _storage;
+  void _now;
+  return memory.get(key) ?? null;
 }
 
 export function setCachedInsight(
   key: string,
   text: string,
-  storage: InsightStorage | null = browserStorage(),
-  now: number = Date.now(),
+  _storage?: InsightStorage | null,
+  _now?: number,
 ): void {
+  void _storage;
+  void _now;
+  memory.delete(key);
   memory.set(key, text);
-  if (!storage) return;
-  try {
-    const store = readStore(storage);
-    store[key] = { text, at: now };
-    // Drop expired entries, then the oldest beyond the cap.
-    const kept = Object.entries(store)
-      .filter(([, e]) => e && now - e.at <= TTL_MS)
-      .sort((a, b) => b[1].at - a[1].at)
-      .slice(0, MAX_ENTRIES);
-    storage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch {
-    // Quota / blocked storage — the in-memory copy still serves this tab.
+  // Map keeps insertion order — evict the oldest beyond the cap.
+  while (memory.size > MAX_MEMORY_ENTRIES) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
   }
 }
 
 /**
- * Cached insight for `key`, or run `generate` once (concurrent callers for
- * the same key share the in-flight request) and cache its answer when
- * `cacheable` — i.e. it came from the model, not the fallback.
+ * This tab's copy for `key`, or run `generate` once (concurrent callers for
+ * the same key share the in-flight request) and keep its answer when
+ * `cacheable` — i.e. it came from the model, not the fallback. `generate`
+ * is the server action, which itself reuses the user's stored insight.
  */
 export async function getOrGenerateInsight(
   key: string,
   generate: () => Promise<{ text: string; cacheable: boolean }>,
-  storage: InsightStorage | null = browserStorage(),
+  _storage?: InsightStorage | null,
 ): Promise<string> {
-  const cached = getCachedInsight(key, storage);
+  void _storage;
+  clearLegacyStore();
+  const cached = getCachedInsight(key);
   if (cached !== null) return cached;
   let pending = inflight.get(key);
   if (!pending) {
@@ -167,7 +159,7 @@ export async function getOrGenerateInsight(
     inflight.set(key, pending);
   }
   const res = await pending;
-  if (res.cacheable) setCachedInsight(key, res.text, storage);
+  if (res.cacheable) setCachedInsight(key, res.text);
   return res.text;
 }
 
@@ -175,4 +167,5 @@ export async function getOrGenerateInsight(
 export function __resetInsightMemory(): void {
   memory.clear();
   inflight.clear();
+  legacyCleared = false;
 }

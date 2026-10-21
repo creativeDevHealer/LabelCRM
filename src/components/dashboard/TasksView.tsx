@@ -43,7 +43,6 @@ import {
   listTasksAction,
   updateTaskAction,
   deleteTasksAction,
-  restoreTasksAction,
   setTasksStatusAction,
   getTaskActivitiesAction,
   createTaskActivityAction,
@@ -153,6 +152,11 @@ import {
 } from "@/lib/task-mentions";
 import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
 import { runUndoableDelete, useUndoableDelete } from "@/lib/use-delayed-delete";
+import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
+import {
+  MOVED_TO_BIN_UNDO_LABEL,
+  movedToBinMessage,
+} from "@/lib/recycle-bin/types";
 import { isLimitError } from "@/lib/entitlements/limit-signal";
 import { AssigneePicker } from "@/components/dashboard/AssigneePicker";
 import { LinkedContactPicker } from "@/components/dashboard/LinkedContactPicker";
@@ -730,11 +734,25 @@ export function TasksView({
 
   // BUG-007 — the delete is sent the moment the user confirms (it used to
   // wait out a 3s undo window in a client timer, which leaving the page
-  // cancelled). "ביטל הפעולה" now restores the deleted rows on the server.
+  // cancelled). Recycle Bin — the tasks move to the bin; "ביטול" restores
+  // them on the server (same ids, same timeline).
   const onTasksDeleted = React.useCallback(
-    (count: number, undoable: boolean) =>
-      showToast(count === 1 ? "המשימה נמחקה" : `${count} משימות נמחקו`, undoable),
-    [showToast],
+    (count: number, undoable: boolean) => {
+      if (!undoable) {
+        showToast(movedToBinMessage(count));
+        return;
+      }
+      showToastRaw({
+        message: movedToBinMessage(count),
+        variant: "success",
+        undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+        onUndo: () => {
+          undoRef.current?.();
+          undoRef.current = null;
+        },
+      });
+    },
+    [showToast, showToastRaw],
   );
   const onTasksDeleteError = React.useCallback(
     (message: string) =>
@@ -755,10 +773,14 @@ export function TasksView({
       ),
     [setErrorToast],
   );
+  const removeTasksToBin = React.useMemo(
+    () => binRemover(deleteTasksAction),
+    [],
+  );
   const commitDelete = useUndoableDelete({
     setItems: setContacts,
-    remove: deleteTasksAction,
-    restore: restoreTasksAction,
+    remove: removeTasksToBin,
+    restore: restoreFromBin,
     undoRef,
     onDeleted: onTasksDeleted,
     onError: onTasksDeleteError,
@@ -2410,7 +2432,7 @@ export function TasksView({
           title="מחיקת משימות"
           message={`האם אתה בטוח שברצונך למחוק ${selected.size} ${
             selected.size === 1 ? "משימה" : "משימות"
-          }? פעולה זו ניתנת לביטול דרך כפתור "ביטל הפעולה".`}
+          }? הן יועברו לסל המחזור ויישמרו בו 30 יום.`}
           onCancel={() => setConfirmBulkDelete(false)}
           onConfirm={() => {
             setConfirmBulkDelete(false);
@@ -3219,7 +3241,7 @@ export function TaskDrawer({
         return;
       }
       setOpenLinkedContact(null);
-      onSuccessToast("איש הקשר נמחק");
+      onSuccessToast("איש הקשר הועבר לסל המחזור");
     });
   };
   const handleContactUpload = async (

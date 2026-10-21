@@ -28,8 +28,8 @@ import type {
 } from "@/lib/db/dashboard-setup";
 import { LEAD_SOURCE_OTHER } from "@/lib/dashboard/aggregate";
 import {
-  generateDashboardInsightsAction,
   getDashboardEventAction,
+  getDashboardInsightsAction,
   getDashboardTaskAction,
   listDashboardTeamRolesAction,
   refreshDashboardAction,
@@ -64,6 +64,7 @@ import type { Calendar, CalendarEvent } from "@/lib/db/calendar-types";
 import type { Contact as CrmContact } from "@/lib/db/contact-types";
 import type { TeamRole } from "@/lib/db/team-types";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import { restoreFromBin } from "@/lib/recycle-bin/client";
 
 /* ===========================================================================
  * Widget registry — used by both the visible grid and the customize
@@ -234,8 +235,13 @@ export function DashboardView({
   initialLayout = null,
   setup,
   currentUserName = "אני",
+  canViewTeamInsights = false,
 }: {
   greetingName: string;
+  /** Personal vs Team AI insights — owner, or a role with "צפייה בתובנות AI
+   *  של הצוות". Resolved on the server with the same check the insights
+   *  action enforces; this only decides whether the "צוות" toggle renders. */
+  canViewTeamInsights?: boolean;
   /** Full name (the greeting uses the first name only) — handed to the task
    *  drawer as `currentUser`, as the Tasks screen does. */
   currentUserName?: string;
@@ -578,7 +584,8 @@ export function DashboardView({
     const id = drawerTask.id;
     setMentionTasks((prev) => prev.filter((t) => t.id !== id));
     setDrawerTask(null);
-    showToast("המשימה נמחקה");
+    // Recycle Bin: the task went to the bin; "ביטול" brings it back.
+    showToast(binToast("המשימה הועברה לסל המחזור", res.binIds));
     void refreshSnapshot();
   };
 
@@ -590,9 +597,27 @@ export function DashboardView({
       return;
     }
     setDrawerEvent(null);
-    showToast("הפגישה נמחקה");
+    showToast(binToast("הפגישה הועברה לסל המחזור", res.binIds));
     void refreshSnapshot();
   };
+
+  /** Toast for a delete that moved items to the Recycle Bin, with "ביטול"
+   *  restoring them (and refreshing the dashboard) when bin ids came back. */
+  function binToast(message: string, binIds: string[] | undefined) {
+    if (!binIds?.length) return message;
+    return {
+      message,
+      undoLabel: "ביטול",
+      onUndo: async () => {
+        const undo = await restoreFromBin(binIds);
+        if (undo.error) {
+          showToast({ message: undo.error, variant: "error" as const });
+          return;
+        }
+        void refreshSnapshot();
+      },
+    };
+  }
 
   const greetingPrefix = getGreetingPrefix();
   const dateLabel = formatTodayHebrew();
@@ -654,6 +679,7 @@ export function DashboardView({
                   canAddMember={isOwner}
                   onConnectLeadSource={() => setLeadSourceDialogOpen(true)}
                   onAddMember={openAddMember}
+                  canViewTeamInsights={canViewTeamInsights}
                 />
               </div>
             );
@@ -800,6 +826,7 @@ function WidgetRenderer({
   canAddMember,
   onConnectLeadSource,
   onAddMember,
+  canViewTeamInsights,
 }: {
   widget: WidgetKey;
   snapshot: DashboardSnapshot;
@@ -813,6 +840,7 @@ function WidgetRenderer({
   canAddMember: boolean;
   onConnectLeadSource: () => void;
   onAddMember: () => void;
+  canViewTeamInsights: boolean;
 }) {
   switch (widget) {
     case "kpis":
@@ -851,6 +879,7 @@ function WidgetRenderer({
           insights={snapshot.aiInsights}
           metrics={snapshot.insightMetrics}
           range={snapshot.range}
+          canViewTeam={canViewTeamInsights}
         />
       );
     case "team_members":
@@ -1385,11 +1414,37 @@ function ActivePipelineWidget({
  * ========================================================================= */
 
 /* Spec 8 §21 — AI insights are cached per browser session, keyed by the
- * exact metrics they were generated from. Navigating back to the dashboard
- * no longer costs an LLM call when nothing changed; any change in the
- * numbers (or the range) is a different key. The refresh button bypasses it. */
-const AI_INSIGHTS_CACHE_PREFIX = "labelcrm-ai-insights:v1:";
+ * exact metrics they were generated from (plus the Personal/Team mode).
+ * Navigating back to the dashboard no longer costs a round-trip when nothing
+ * changed; any change in the numbers (or the range) is a different key. The
+ * refresh button bypasses it. The durable, cross-device copy is the server's
+ * `ai_insights` row — this is only a per-tab shortcut in front of it. */
+const AI_INSIGHTS_CACHE_PREFIX = "labelcrm-ai-insights:v2:";
 const AI_INSIGHTS_CACHE_TTL_MS = 30 * 60 * 1000;
+
+/* Personal vs Team — the last mode the viewer picked, per browser. Personal is
+ * the default for everyone (owners and admins included) so the widget opens
+ * the same way for every role; a remembered "team" is ignored when the viewer
+ * no longer holds the permission. */
+const AI_INSIGHTS_SCOPE_KEY = "labelcrm-ai-insights-scope";
+type InsightsScope = "personal" | "team";
+
+function readScopePref(): InsightsScope | null {
+  try {
+    const v = localStorage.getItem(AI_INSIGHTS_SCOPE_KEY);
+    return v === "team" || v === "personal" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeScopePref(scope: InsightsScope) {
+  try {
+    localStorage.setItem(AI_INSIGHTS_SCOPE_KEY, scope);
+  } catch {
+    /* blocked storage — the choice just isn't remembered */
+  }
+}
 
 function hashString(s: string): string {
   let h = 5381;
@@ -1422,74 +1477,116 @@ function writeCachedInsights(key: string, insights: DashboardAiInsight[]) {
 }
 
 function AiInsightsWidget({
-  insights: initialInsights,
+  insights: teamHeuristic,
   metrics,
   range,
+  canViewTeam,
 }: {
+  /** Team-wide heuristic insights from the snapshot — the Team mode's
+   *  placeholder while the AI set loads. Empty without the Team permission. */
   insights: DashboardAiInsight[];
-  /** Spec 8 §21 — the snapshot's own metrics, posted back to the action so
-   *  it doesn't re-run every dashboard query before the LLM call. */
+  /** Spec 8 §21 — the snapshot's own (team) metrics. Posted back in Team
+   *  mode so the server can recognise its stored row is current. Null
+   *  without the Team permission. */
   metrics: DashboardInsightMetrics | null;
   range: DashboardRange;
+  canViewTeam: boolean;
 }) {
-  const [insights, setInsights] =
-    React.useState<DashboardAiInsight[]>(initialInsights);
-  const [loading, setLoading] = React.useState(false);
+  const [scopePref, setScopePref] = React.useState<InsightsScope>("personal");
+  // The remembered mode lives in localStorage, which the server render can't
+  // see — wait for it before the first request so a "team" viewer doesn't
+  // fire a personal generation first.
+  const [prefReady, setPrefReady] = React.useState(false);
+  React.useEffect(() => {
+    const stored = readScopePref();
+    if (stored) setScopePref(stored);
+    setPrefReady(true);
+  }, []);
+  const scope: InsightsScope = canViewTeam ? scopePref : "personal";
 
-  // Whether the currently-displayed set is AI-generated. The initial
-  // server snapshot ships heuristic insights; we upgrade to AI ones on
-  // mount + whenever the range changes.
+  const [insights, setInsights] = React.useState<DashboardAiInsight[]>(
+    scope === "team" ? teamHeuristic : [],
+  );
+  const [loading, setLoading] = React.useState(true);
+  // Responses from a previous mode / range must not overwrite the current one.
+  const requestSeq = React.useRef(0);
+
+  // Whether the currently-displayed set is AI-generated.
   const isAi = insights.some((i) => i.source === "ai");
 
   const rangeKey = `${range.start}_${range.end}`;
   const cacheKey = metrics
-    ? `${AI_INSIGHTS_CACHE_PREFIX}${hashString(JSON.stringify(metrics))}`
+    ? `${AI_INSIGHTS_CACHE_PREFIX}${scope}:${hashString(JSON.stringify(metrics))}`
     : null;
   const generate = React.useCallback(
     async (force = false) => {
+      const seq = ++requestSeq.current;
       if (!force && cacheKey) {
         const cached = readCachedInsights(cacheKey);
         if (cached) {
           setInsights(cached);
+          setLoading(false);
           return;
         }
       }
       setLoading(true);
       try {
-        const fresh = await generateDashboardInsightsAction(
+        const res = await getDashboardInsightsAction({
           range,
-          metrics ?? undefined,
-        );
-        if (fresh.length > 0) {
-          setInsights(fresh);
-          if (cacheKey && fresh.some((i) => i.source === "ai")) {
-            writeCachedInsights(cacheKey, fresh);
+          scope,
+          metrics: scope === "team" ? (metrics ?? undefined) : undefined,
+          refresh: force,
+        });
+        if (seq !== requestSeq.current) return;
+        if (res.error === "forbidden") {
+          // The permission was revoked since the page rendered.
+          setScopePref("personal");
+          writeScopePref("personal");
+          return;
+        }
+        if (res.insights.length > 0) {
+          setInsights(res.insights);
+          if (cacheKey && res.insights.some((i) => i.source === "ai")) {
+            writeCachedInsights(cacheKey, res.insights);
           }
         }
+      } catch {
+        // keep whatever is on screen
       } finally {
-        setLoading(false);
+        if (seq === requestSeq.current) setLoading(false);
       }
     },
     // range + metrics are captured via rangeKey / cacheKey
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rangeKey, cacheKey],
+    [rangeKey, cacheKey, scope],
   );
 
-  // Upgrade to AI insights on mount and on range change — not on every
-  // snapshot refresh (a task edit re-pulls the snapshot, and that must not
-  // cost an LLM call). Reset to the server-provided heuristic set first so a
-  // stale AI list from the previous range doesn't linger while the new one
-  // loads.
+  // Upgrade to AI insights on mount, on range change and on mode change —
+  // not on every snapshot refresh (a task edit re-pulls the snapshot, and
+  // that must not cost a request). Reset first so a stale list from the
+  // previous range / mode doesn't linger while the new one loads: Team mode
+  // shows the team heuristic set, Personal mode a skeleton (the snapshot has
+  // no personal heuristics).
   React.useEffect(() => {
-    setInsights(initialInsights);
+    if (!prefReady) return;
+    setInsights(scope === "team" ? teamHeuristic : []);
     void generate();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rangeKey]);
+  }, [rangeKey, scope, prefReady]);
+
+  const pickScope = (next: InsightsScope) => {
+    if (next === scope) return;
+    setScopePref(next);
+    writeScopePref(next);
+  };
+
+  const modeLabel = scope === "team" ? "תובנות צוות" : "תובנות אישיות";
+  const sourceLabel = isAi ? "נותח על ידי Label.AI" : "המלצות חכמות מהמערכת";
 
   return (
     <WidgetShell
       title="תובנות Label AI"
-      subtitle={isAi ? "נותח על ידי Label.AI" : "המלצות חכמות מהמערכת"}
+      subtitle={`${modeLabel} · ${sourceLabel}`}
       linkTo="ai_insights"
       icon={
         <span className="flex items-center gap-2">
@@ -1509,6 +1606,46 @@ function AiInsightsWidget({
         </span>
       }
     >
+      {canViewTeam && (
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div
+            role="radiogroup"
+            aria-label="סוג תובנות"
+            className="inline-flex shrink-0 rounded-full bg-[var(--color-bg-soft)] p-0.5 text-[12.5px] font-semibold"
+          >
+            {(
+              [
+                { value: "personal", label: "אישי" },
+                { value: "team", label: "צוות" },
+              ] as const
+            ).map((o) => {
+              const active = scope === o.value;
+              return (
+                <button
+                  key={o.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => pickScope(o.value)}
+                  className={[
+                    "rounded-full px-3.5 py-1 transition-colors",
+                    active
+                      ? "bg-white text-[var(--color-primary-strong)] shadow-[0_1px_3px_rgba(15,17,21,0.12)]"
+                      : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]",
+                  ].join(" ")}
+                >
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="min-w-0 truncate text-[11.5px] text-[var(--color-fg-subtle)]">
+            {scope === "team"
+              ? "נתוני החשבון כולו, משותף לצוות"
+              : "העסקאות, המשימות והפגישות שלך"}
+          </p>
+        </div>
+      )}
       {loading && insights.length === 0 ? (
         <InsightsSkeleton />
       ) : (

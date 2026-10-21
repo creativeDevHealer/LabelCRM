@@ -107,7 +107,7 @@ export function WhatsAppContactDrawer({
       onErrorToast(res.error);
       return;
     }
-    onSuccessToast("איש הקשר נמחק");
+    onSuccessToast("איש הקשר הועבר לסל המחזור");
     onDeleted();
   };
 

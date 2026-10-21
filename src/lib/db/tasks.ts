@@ -3,6 +3,7 @@ import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { checkAbsoluteQuota } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { moveToRecycleBin } from "@/lib/recycle-bin/server";
 import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import { CLOSED_TASK_STATUSES } from "@/lib/assistant-sidebar";
 import type {
@@ -263,36 +264,36 @@ export async function updateTask(
   return { data: rowToTask(data as TaskRow) };
 }
 
+/**
+ * Recycle Bin — tasks (with their timeline) move to the bin and can be
+ * restored for 30 days. Every caller — the tasks view, the dashboard drawer,
+ * the assistant sidebar and the AI tools — goes through here. `binIds`
+ * restore them (`restoreRecycleBinAction`).
+ *
+ * A delete RLS refuses affects zero rows without an error, so "nothing moved"
+ * is reported as a failure — the UI must not claim success for a task that
+ * is still there.
+ */
 export async function deleteTasks(
   ids: string[],
-): Promise<{ error?: string }> {
-  if (ids.length === 0) return {};
+): Promise<{ error?: string; binIds?: string[] }> {
+  if (ids.length === 0) return { binIds: [] };
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
-  const supabase = await createClient();
-  const { error } = await supabase.from("tasks").delete().in("id", ids);
-  if (error) return { error: error.message };
-  return {};
+  const res = await moveToRecycleBin("task", ids);
+  if (res.movedIds.length === 0) return { error: res.error ?? DELETE_DENIED };
+  return { binIds: res.binIds };
 }
 
 // ---------------------------------------------------------------------------
-// BUG-007 — immediate delete with an explicit undo
+// BUG-007 — timeline entries: immediate delete with an explicit undo
 // ---------------------------------------------------------------------------
 //
-// The UI used to hold the delete back for an undo window, so leaving the page
-// inside that window silently cancelled it. Now the delete is sent at once and
-// returns a snapshot of the full rows (task + its timeline, which cascades);
-// "undo" sends the snapshot back and the rows are re-inserted with the same
-// ids. The snapshot round-trips through the client, so restore re-checks
-// everything a create would: RLS pins team_id to a writable team and user_id
-// to the caller, and the active-task quota applies.
+// Timeline entries are not Recycle Bin items: the entry's row is the undo
+// snapshot, sent back by the toast. Restore re-checks what a create would:
+// RLS pins team_id to a writable team and user_id to the caller.
 
 type RawRow = Record<string, unknown>;
-
-export type DeletedTasksSnapshot = {
-  tasks: RawRow[];
-  activities: RawRow[];
-};
 
 const MAX_RESTORE_ROWS = 5000;
 const DELETE_DENIED = "המחיקה נכשלה — ייתכן שאין לך הרשאה למחוק פריט זה";
@@ -344,84 +345,6 @@ async function reinsertRows(
     }
   }
   return null;
-}
-
-/**
- * Delete tasks now and return what `restoreDeletedTasks` needs to undo it.
- * A delete RLS refuses affects zero rows without an error, so the deleted
- * rows are read back and "nothing deleted" is reported as a failure — the UI
- * must not claim success for a task that is still there.
- */
-export async function deleteTasksWithSnapshot(
-  ids: string[],
-): Promise<{ error?: string; snapshot?: DeletedTasksSnapshot }> {
-  if (ids.length === 0) return { snapshot: { tasks: [], activities: [] } };
-  const userId = await getUserId();
-  if (!userId) return { error: "לא מחובר" };
-  const supabase = await createClient();
-
-  // Snapshot first. A failed snapshot only costs the undo, never the delete
-  // the user asked for.
-  const [tasksRes, actsRes] = await Promise.all([
-    supabase.from("tasks").select("*").in("id", ids),
-    supabase.from("task_activities").select("*").in("task_id", ids),
-  ]);
-
-  const { data: deleted, error } = await supabase
-    .from("tasks")
-    .delete()
-    .in("id", ids)
-    .select("id");
-  if (error) return { error: error.message };
-  if (!deleted || deleted.length === 0) return { error: DELETE_DENIED };
-
-  if (tasksRes.error || actsRes.error || !tasksRes.data) return {};
-  const gone = new Set(deleted.map((r) => r.id as string));
-  return {
-    snapshot: {
-      tasks: (tasksRes.data as RawRow[]).filter((r) =>
-        gone.has(r.id as string),
-      ),
-      activities: ((actsRes.data ?? []) as RawRow[]).filter((r) =>
-        gone.has(r.task_id as string),
-      ),
-    },
-  };
-}
-
-/** Undo for `deleteTasksWithSnapshot`: same ids, same timeline. */
-export async function restoreDeletedTasks(
-  snapshot: DeletedTasksSnapshot,
-): Promise<{ error?: string }> {
-  if (!snapshot || !isRowList(snapshot.tasks) || !isRowList(snapshot.activities)) {
-    return { error: "שחזור נכשל — נתונים לא תקינים" };
-  }
-  if (snapshot.tasks.length === 0) return {};
-  const userId = await getUserId();
-  if (!userId) return { error: "לא מחובר" };
-
-  // §8.2 — the quota counts ACTIVE tasks; closed ones restore freely.
-  const active = snapshot.tasks.filter(
-    (t) => !CLOSED_TASK_STATUSES.includes(String(t.status ?? "")),
-  ).length;
-  if (active > 0) {
-    const denied = await checkAbsoluteQuota("tasks", active);
-    if (denied) return { error: denied.message };
-  }
-
-  const supabase = await createClient();
-  const taskErr = await reinsertRows(supabase, "tasks", snapshot.tasks, userId);
-  if (taskErr) return { error: `שחזור המשימה נכשל: ${taskErr}` };
-
-  const taskIds = new Set(snapshot.tasks.map((t) => t.id as string));
-  const acts = snapshot.activities.filter((a) =>
-    taskIds.has(a.task_id as string),
-  );
-  const actErr = await reinsertRows(supabase, "task_activities", acts, userId);
-  // The task itself is back (and the UI already shows it), so a lost
-  // timeline is logged rather than turned into a failed undo.
-  if (actErr) console.warn("[restoreDeletedTasks] timeline not restored:", actErr);
-  return {};
 }
 
 export async function setTasksStatus(

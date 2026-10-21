@@ -162,7 +162,12 @@ import {
 } from "@/lib/dashboard-utils";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import { useCanEdit, usePermissions } from "@/lib/permissions/PermissionsProvider";
-import { useDelayedDelete } from "@/lib/use-delayed-delete";
+import { useUndoableDelete } from "@/lib/use-delayed-delete";
+import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
+import {
+  MOVED_TO_BIN_UNDO_LABEL,
+  movedToBinMessage,
+} from "@/lib/recycle-bin/types";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
   validateAttachmentFile,
@@ -877,12 +882,45 @@ export function ContactsView({
     [showToastRaw],
   );
 
-  const commitDelete = useDelayedDelete(
-    setContacts,
-    deleteContactsAction,
-    undoRef,
-    setErrorToast,
+  // Recycle Bin — the contacts disappear at once, the server moves them to
+  // the bin immediately (nothing waits on a client timer), and "ביטול"
+  // restores them with the same ids, files, notes and links.
+  const removeContactsToBin = React.useMemo(
+    () => binRemover(deleteContactsAction),
+    [],
   );
+  const onContactsDeleted = React.useCallback(
+    (count: number, undoable: boolean) => {
+      showToastRaw(
+        undoable
+          ? {
+              message: movedToBinMessage(count),
+              variant: "success",
+              undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+              onUndo: () => {
+                undoRef.current?.();
+                undoRef.current = null;
+              },
+            }
+          : { message: movedToBinMessage(count) },
+      );
+    },
+    [showToastRaw],
+  );
+  const onContactsRestored = React.useCallback(
+    (count: number) =>
+      showToast(count === 1 ? "איש הקשר שוחזר" : `${count} אנשי קשר שוחזרו`),
+    [showToast],
+  );
+  const commitDelete = useUndoableDelete({
+    setItems: setContacts,
+    remove: removeContactsToBin,
+    restore: restoreFromBin,
+    undoRef,
+    onDeleted: onContactsDeleted,
+    onError: setErrorToast,
+    onRestored: onContactsRestored,
+  });
 
   const buildSegmentSnapshot = React.useCallback(
     (name: string): SavedSegment => ({
@@ -1248,14 +1286,13 @@ export function ContactsView({
     if (ids.length === 0) return;
     const idSet = new Set(ids);
     const removed = contacts.filter((c) => idSet.has(c.id));
-    commitDelete(ids, removed);
+    void commitDelete(ids, removed);
   };
 
   const deleteSelected = () => {
     const ids = [...selected];
     deleteContactsById(ids);
     setSelected(new Set());
-    showToast("הפעולה בוצעה בהצלחה", true);
   };
 
   const setStatusForSelected = (status: ContactStatus) => {
@@ -2782,7 +2819,6 @@ export function ContactsView({
           onDelete={() => {
             deleteContactsById([openContact.id]);
             setOpenContact(null);
-            showToast("הפעולה בוצעה בהצלחה", true);
           }}
           onSave={(patch) => editContact(openContact.id, patch, { silent: true })}
           onUploadFiles={async (contactId, files) => {
@@ -2802,7 +2838,7 @@ export function ContactsView({
           title="מחיקת אנשי קשר"
           message={`האם אתה בטוח שברצונך למחוק ${selected.size} ${
             selected.size === 1 ? "איש קשר" : "אנשי קשר"
-          }? פעולה זו ניתנת לביטול דרך כפתור "ביטל הפעולה".`}
+          }? הם יועברו לסל המחזור ויישמרו בו 30 יום.`}
           onCancel={() => setConfirmBulkDelete(false)}
           onConfirm={() => {
             setConfirmBulkDelete(false);

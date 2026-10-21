@@ -25,13 +25,16 @@ import {
   pushCreateToGoogle,
   pushDeleteToGoogle,
   pushUpdateToGoogle,
+  resolvePushTarget,
 } from "@/lib/google-calendar/push";
+import { patchRecycleBinMeta } from "@/lib/recycle-bin/server";
 import {
   getChatModel,
   getOpenAI,
   isOpenAiConfigured,
 } from "@/lib/ai/openai-client";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+import { getEventInsight } from "@/lib/ai/event-insight-service";
 
 const touch = () => revalidatePath("/dashboard/calendar");
 
@@ -89,7 +92,20 @@ function heuristicInsight(input: EventInsightInput): string {
   return parts.join(" ");
 }
 
+/**
+ * Note 4.2 + Personal insights — served from the viewer's stored copy
+ * (`ai_insights`, scope personal, subject = `eventId`) while the prompt
+ * fields are unchanged; generated (and stored, if it's a real model answer)
+ * otherwise. See lib/ai/event-insight-service.
+ */
 export async function generateEventInsightAction(
+  input: EventInsightInput,
+  eventId?: string,
+): Promise<{ text: string; source: "ai" | "heuristic" }> {
+  return getEventInsight(input, eventId, generateEventInsightUncached);
+}
+
+async function generateEventInsightUncached(
   input: EventInsightInput,
 ): Promise<{ text: string; source: "ai" | "heuristic" }> {
   const gate = await billingGateError();
@@ -321,94 +337,40 @@ export async function updateCalendarEventAction(
 }
 
 /**
- * Re-create a previously-deleted event (used by the right-click
- * context-menu undo toast). Takes the original event payload back +
- * the original `external_id` / `source` so:
- *   - For local events: insert a fresh row with the same data.
- *   - For Google-sourced events: insert + REMOVE the external_id
- *     from the tombstones list so the next sync also re-imports
- *     correctly. Without the tombstone removal an undo would leave
- *     the next auto-sync skipping the event indefinitely.
- *
- * The new row has a new id (DB-generated) — the caller should
- * replace the in-memory copy with what we return here.
+ * Recycle Bin — the event moves to the bin FIRST (if that fails nothing else
+ * happens), then its Google copy is deleted. The bin entry records whether
+ * the Google copy is gone (`meta.googleDeleted`), so a restore knows to
+ * re-create it in Google (it gets a new Google id). `binIds` restore it.
  */
-export async function undeleteCalendarEventAction(input: {
-  event: CalendarEventInput;
-}): Promise<{ data?: CalendarEvent; error?: string }> {
-  const gate = await billingGateError();
-  if (gate) return { error: gate };
-  // Pull the tombstone (if any) BEFORE the insert. If the insert
-  // fails we don't want to clear the tombstone — we'd resurrect the
-  // event on the next sync without it actually being back in the CRM.
-  let restoreTombstone: (() => Promise<void>) | null = null;
-  if (input.event.source === "google" && input.event.externalId) {
-    try {
-      const cfg = await getGoogleCalendarConfig();
-      if (cfg) {
-        const existing = cfg.deleted_external_ids ?? [];
-        if (existing.includes(input.event.externalId)) {
-          const filtered = existing.filter(
-            (id) => id !== input.event.externalId,
-          );
-          await saveGoogleCalendarConfig({
-            ...cfg,
-            deleted_external_ids: filtered,
-          });
-          // Capture a rollback in case the insert below fails.
-          restoreTombstone = async () => {
-            const snap = await getGoogleCalendarConfig();
-            if (!snap) return;
-            const ids = new Set(snap.deleted_external_ids ?? []);
-            if (input.event.externalId) {
-              ids.add(input.event.externalId);
-            }
-            await saveGoogleCalendarConfig({
-              ...snap,
-              deleted_external_ids: Array.from(ids),
-            });
-          };
-        }
-      }
-    } catch {
-      /* Best-effort tombstone removal — proceed with the insert. */
-    }
-  }
-
-  const res = await createCalendarEvent(input.event);
-  if (res.error || !res.data) {
-    if (restoreTombstone) await restoreTombstone();
-    return { error: res.error ?? "שחזור האירוע נכשל" };
-  }
-  touch();
-  return { data: res.data };
-}
-
 export async function deleteCalendarEventAction(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const snapshot = await getEventRow(id);
-  const calendars = await listCalendars();
 
-  // Delete on Google first while we still have external ids.
+  const res = await deleteCalendarEvent(id, {
+    meta: { googleDeleted: false },
+  });
+  if (res.error) return res;
+
   if (snapshot?.externalId) {
+    let googleDeleted = false;
     try {
       const cfg = await getGoogleCalendarConfig();
       if (cfg) {
-        await pushDeleteToGoogle(snapshot, calendars);
+        const calendars = await listCalendars();
+        if (await resolvePushTarget(snapshot, calendars)) {
+          await pushDeleteToGoogle(snapshot, calendars);
+          googleDeleted = true;
+        }
       }
     } catch {
-      /* Fall through — CRM delete still proceeds; tombstone below. */
+      /* Google copy stays; the tombstone below keeps pull from re-importing. */
     }
-  }
 
-  const res = await deleteCalendarEvent(id);
-  if (res.error) return res;
-
-  // Tombstone when Google delete may have failed so pull won't resurrect.
-  if (snapshot?.externalId) {
+    // Tombstone so the pull sync won't resurrect the event (whether or not
+    // the Google delete went through).
     try {
       const cfg = await getGoogleCalendarConfig();
       if (cfg) {
@@ -423,6 +385,10 @@ export async function deleteCalendarEventAction(
       }
     } catch {
       /* Best-effort tombstone. */
+    }
+
+    if (googleDeleted && res.binIds?.length) {
+      await patchRecycleBinMeta(res.binIds, { googleDeleted: true });
     }
   }
 

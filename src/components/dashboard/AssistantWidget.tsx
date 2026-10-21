@@ -39,8 +39,9 @@ import { AI_WIDGET_TOOLTIP } from "@/lib/walkthrough/tours";
  * same pixel. They are stacked vertically now rather than moved apart:
  *
  *   bottom  20px .. 72px   accessibility toolbar (the corner itself)
- *   bottom  92px .. 148px  this button (the tag sits to its right)
- *   bottom 164px ..        this panel / first-use tooltip, opening upward
+ *   bottom  92px .. 148px  this button's orb (its tag sits above it, to ~188px)
+ *   bottom 164px ..        this panel (opens when the tag is hidden); the
+ *                          first-use tooltip starts at 200px, above the tag
  *
  * Spec 8 §22 — every offset above (and the left edge) is measured from the
  * safe area: each adds env(safe-area-inset-bottom / -left), exactly as the
@@ -407,7 +408,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
       {showTooltip && !open && !onboardingOverlay && !moved && (
         <div
           dir="rtl"
-          className="fixed bottom-[calc(164px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[190] w-[min(280px,calc(100vw-40px))] rounded-2xl bg-[var(--color-fg)] px-4 py-3 text-[13px] font-medium leading-relaxed text-white shadow-[0_14px_40px_rgba(15,17,21,0.32)]"
+          className="fixed bottom-[calc(200px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[190] w-[min(280px,calc(100vw-40px))] rounded-2xl bg-[var(--color-fg)] px-4 py-3 text-[13px] font-medium leading-relaxed text-white shadow-[0_14px_40px_rgba(15,17,21,0.32)]"
         >
           <div className="flex items-start gap-2">
             <span className="flex-1">{AI_WIDGET_TOOLTIP}</span>
@@ -424,9 +425,10 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
       )}
 
       {/* One button for the orb AND its tag, so both open the assistant with
-          a single tab stop. `dir="ltr"` pins the orb as the first (leftmost)
-          item — it must stay exactly above the accessibility toolbar — with
-          the tag flowing to its right. The wrapper ignores the pointer so the
+          a single tab stop. The tag sits ABOVE the orb (client, 2026-10-22):
+          a column anchored at the bottom, so the orb keeps its exact spot
+          above the accessibility toolbar and the tag rises over it; the
+          first-use tooltip above is raised to clear the tag. The wrapper ignores the pointer so the
           strip between the two stays click-through to the page.
           Dragging either part moves the whole launcher (touch-none so a
           finger drag moves it instead of scrolling the page). */}
@@ -449,7 +451,7 @@ export function AssistantWidget({ firstName }: { firstName: string }) {
             : undefined
         }
         className={[
-          "group pointer-events-none fixed bottom-[calc(92px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[195] flex select-none items-center gap-2 outline-none",
+          "group pointer-events-none fixed bottom-[calc(92px+env(safe-area-inset-bottom))] left-[calc(1.25rem+env(safe-area-inset-left))] z-[195] flex select-none flex-col-reverse items-center gap-1.5 outline-none",
           // `sheet` = the phone layout (narrow OR short, e.g. landscape).
           open ? "sheet:hidden" : "",
           positioned ? "" : "invisible",

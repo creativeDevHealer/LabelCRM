@@ -12,6 +12,10 @@ import {
 import { GeneralTab } from "@/components/dashboard/settings/GeneralTab";
 import { SecurityTab } from "@/components/dashboard/settings/SecurityTab";
 import { BillingTab } from "@/components/dashboard/settings/BillingTab";
+import {
+  RecycleBinTab,
+  TrashGlyph,
+} from "@/components/dashboard/settings/RecycleBinTab";
 
 /**
  * Top-level shell for /dashboard/settings.
@@ -98,6 +102,7 @@ export function SettingsView({
             />
           )}
           {activeTab === "billing" && <BillingTab />}
+          {activeTab === "recycle-bin" && <RecycleBinTab />}
         </section>
       </div>
     </div>
@@ -137,6 +142,12 @@ function TabIcon({ tab, active }: { tab: SettingsTabId; active: boolean }) {
           <rect x="2" y="5" width="20" height="14" rx="2" />
           <path d="M2 10h20" />
         </svg>
+      );
+    case "recycle-bin":
+      return (
+        <span style={{ color }} className="inline-flex">
+          <TrashGlyph size={18} />
+        </span>
       );
   }
 }

@@ -3,6 +3,7 @@ import { crmReadAllowed } from "@/lib/billing/dal-gate";
 import { checkAbsoluteQuota, requireFeature } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
+import { moveToRecycleBin } from "@/lib/recycle-bin/server";
 import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
 import { buildStorageObjectKey, UPLOAD_FAILED_MESSAGE } from "@/lib/storage-key";
 import type {
@@ -498,15 +499,23 @@ export async function updatePipelineItem(
   return { data: rowToItem(data as ItemRow) };
 }
 
+/** Recycle Bin — the project (with its timeline and attachments) moves to
+ *  the bin; `binIds` restore it. */
 export async function deletePipelineItem(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
+  return deletePipelineItems([id]);
+}
+
+export async function deletePipelineItems(
+  ids: string[],
+): Promise<{ error?: string; binIds?: string[] }> {
+  if (ids.length === 0) return { binIds: [] };
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
-  const supabase = await createClient();
-  const { error } = await supabase.from("pipeline_items").delete().eq("id", id);
-  if (error) return { error: error.message };
-  return {};
+  const res = await moveToRecycleBin("pipeline_item", ids);
+  if (res.movedIds.length === 0) return { error: res.error ?? "המחיקה נכשלה" };
+  return { binIds: res.binIds };
 }
 
 export async function moveItemsToStage(

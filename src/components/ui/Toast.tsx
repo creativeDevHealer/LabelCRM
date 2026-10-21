@@ -30,6 +30,9 @@ export type ToastProps = {
   /** When provided AND variant === "success", renders the
    *  "ביטל הפעולה" button. Click invokes the callback then dismisses. */
   onUndo?: () => void | Promise<void>;
+  /** Label of the undo button (default "ביטל הפעולה"). The Recycle Bin
+   *  toast uses "ביטול". */
+  undoLabel?: string;
   /** Close-button click handler (X). */
   onDismiss: () => void;
 };
@@ -38,6 +41,7 @@ export function Toast({
   message,
   variant = "success",
   onUndo,
+  undoLabel = "ביטל הפעולה",
   onDismiss,
 }: ToastProps) {
   const showUndo = variant === "success" && !!onUndo;
@@ -82,7 +86,7 @@ export function Toast({
           }}
           className="rounded-[8px] border border-[#3F8F63]/40 bg-transparent px-3 py-1 text-[12px] font-medium text-[var(--color-fg)] transition-colors hover:bg-white/40"
         >
-          ביטל הפעולה
+          {undoLabel}
         </button>
       )}
 
@@ -134,6 +138,7 @@ export type ShowToastOpts =
       message: string;
       variant?: ToastVariant;
       onUndo?: () => void | Promise<void>;
+      undoLabel?: string;
       durationMs?: number;
     };
 
@@ -142,6 +147,7 @@ export function useToast() {
     message: string;
     variant: ToastVariant;
     onUndo?: () => void | Promise<void>;
+    undoLabel?: string;
   } | null>(null);
   const timerRef = React.useRef<number | null>(null);
 
@@ -174,6 +180,7 @@ export function useToast() {
         message: string;
         variant: ToastVariant;
         onUndo?: () => void | Promise<void>;
+        undoLabel?: string;
         durationMs?: number;
       } =
         typeof opts === "string"
@@ -183,6 +190,7 @@ export function useToast() {
         message: parsed.message,
         variant: parsed.variant,
         onUndo: parsed.onUndo,
+        ...(parsed.undoLabel ? { undoLabel: parsed.undoLabel } : {}),
       });
       const ms = parsed.durationMs ?? (parsed.onUndo ? 6000 : 3000);
       timerRef.current = window.setTimeout(() => setToast(null), ms);

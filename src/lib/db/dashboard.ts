@@ -46,6 +46,15 @@ import {
 } from "@/lib/dashboard/aggregate";
 import type { Task } from "@/lib/db/task-types";
 import type { CalendarEvent } from "@/lib/db/calendar-types";
+import {
+  isMyContactRow,
+  isMyEvent,
+  isMyPipelineItem,
+  isMyTask,
+  normalizeSlice,
+  tagRowOwner,
+  type PersonalSlice,
+} from "@/lib/dashboard/personal-slice";
 
 export type DashboardKpi = {
   /** Stable id for the customize-panel toggle. */
@@ -221,19 +230,8 @@ export async function getDashboardSnapshot(
   const effectiveRange = range ?? defaultDashboardRange();
   if (!(await crmReadAllowed())) return emptyDashboardSnapshot(effectiveRange);
 
-  // Parallelise the underlying fetches. Only the items read depends on
-  // another result (it needs the pipelines' stage types for its filter), and
-  // pipelines are one tiny query.
-  const pipelinesP = safely(listPipelines, [] as Pipeline[]);
-  const [pipelines, items, tasks, events, leadRows] = await Promise.all([
-    pipelinesP,
-    pipelinesP.then((p) =>
-      safely(() => listDashboardPipelineItems(p, effectiveRange), []),
-    ),
-    safely(listDashboardTasks, [] as Task[]),
-    safely(() => listDashboardEvents(effectiveRange), [] as CalendarEvent[]),
-    safely(() => listLeadSourceRows(effectiveRange), [] as LeadSourceRow[]),
-  ]);
+  const { pipelines, items, tasks, events, leadRows } =
+    await loadDashboardData(effectiveRange);
 
   const leadSources = groupLeadSources(leadRows);
   const monthlyRevenue = buildMonthlyRevenue(items, pipelines, effectiveRange);
@@ -259,6 +257,32 @@ export async function getDashboardSnapshot(
     ),
     range: effectiveRange,
   };
+}
+
+type DashboardData = {
+  pipelines: Pipeline[];
+  items: PipelineItem[];
+  tasks: Task[];
+  events: CalendarEvent[];
+  leadRows: LeadSourceRow[];
+};
+
+/** Every read the snapshot (and the insight metrics) is built from. */
+async function loadDashboardData(range: DashboardRange): Promise<DashboardData> {
+  // Parallelise the underlying fetches. Only the items read depends on
+  // another result (it needs the pipelines' stage types for its filter), and
+  // pipelines are one tiny query.
+  const pipelinesP = safely(listPipelines, [] as Pipeline[]);
+  const [pipelines, items, tasks, events, leadRows] = await Promise.all([
+    pipelinesP,
+    pipelinesP.then((p) =>
+      safely(() => listDashboardPipelineItems(p, range), []),
+    ),
+    safely(listDashboardTasks, [] as Task[]),
+    safely(() => listDashboardEvents(range), [] as CalendarEvent[]),
+    safely(() => listLeadSourceRows(range), [] as LeadSourceRow[]),
+  ]);
+  return { pipelines, items, tasks, events, leadRows };
 }
 
 /* ===========================================================================
@@ -371,7 +395,11 @@ async function listDashboardTasks(): Promise<Task[]> {
         .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
   );
   if (error) return listTasks();
-  return rows.map(rowToTask);
+  // Personal AI insights need the creator (`user_id`), which the mapped Task
+  // drops — tagged under a Symbol so nothing else sees it.
+  return rows.map((r) =>
+    tagRowOwner(rowToTask(r), (r as { user_id?: string | null }).user_id),
+  );
 }
 
 /** The meetings window (see buildUpcomingMeetings) ∪ the next 7 days the
@@ -406,7 +434,9 @@ async function listDashboardEvents(
         .range(from, to) as unknown as PromiseLike<CountedPage<Row>>,
   );
   if (error) return listCalendarEvents();
-  return rows.map(rowToEvent);
+  return rows.map((r) =>
+    tagRowOwner(rowToEvent(r), (r as { user_id?: string | null }).user_id),
+  );
 }
 
 /**
@@ -434,7 +464,7 @@ async function listLeadSourceRows(
     let q = supabase
       .from("contacts")
       .select(
-        "type, platform:utm->>platform, source:utm->>source, medium:utm->>medium",
+        "type, platform:utm->>platform, source:utm->>source, medium:utm->>medium, user_id",
       )
       .eq("team_id", teamId);
     if (from) q = q.gte("created_at", from);
@@ -1090,6 +1120,47 @@ export async function getDashboardInsightsData(
       snapshot.insightMetrics ??
       buildInsightMetrics([], [], [], [], [], [], effectiveRange),
     heuristic: snapshot.aiInsights,
+  };
+}
+
+/**
+ * Personal AI insights — the same metrics + heuristic set, computed over only
+ * the viewer's slice of the team's data (see lib/dashboard/personal-slice for
+ * the per-table mapping). Same reads as the snapshot; filtered in memory.
+ */
+export async function getPersonalDashboardInsightsData(
+  range: DashboardRange,
+  slice: PersonalSlice,
+): Promise<{
+  metrics: DashboardInsightMetrics;
+  heuristic: DashboardAiInsight[];
+}> {
+  const empty = {
+    metrics: buildInsightMetrics([], [], [], [], [], [], range),
+    heuristic: [] as DashboardAiInsight[],
+  };
+  if (!(await crmReadAllowed())) return empty;
+  const s = normalizeSlice(slice);
+  const data = await loadDashboardData(range);
+  const items = data.items.filter((it) => isMyPipelineItem(it, s));
+  const tasks = data.tasks.filter((t) => isMyTask(t, s));
+  const events = data.events.filter((e) => isMyEvent(e, s));
+  const leadRows = data.leadRows.filter((r) =>
+    isMyContactRow(r as { user_id?: string | null }, s),
+  );
+  const leadSources = groupLeadSources(leadRows);
+  const monthlyRevenue = buildMonthlyRevenue(items, data.pipelines, range);
+  return {
+    metrics: buildInsightMetrics(
+      items,
+      tasks,
+      data.pipelines,
+      await withoutGoogleOriginData(events),
+      leadSources,
+      monthlyRevenue,
+      range,
+    ),
+    heuristic: buildAiInsights(items, tasks, data.pipelines, leadSources, range),
   };
 }
 

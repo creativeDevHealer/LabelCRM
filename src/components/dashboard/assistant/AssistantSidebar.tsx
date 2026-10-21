@@ -143,7 +143,7 @@ function MeetingsCard({
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    showToast("הפגישה נמחקה");
+    showToast("הפגישה הועברה לסל המחזור");
   };
   return (
     <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
@@ -388,7 +388,7 @@ function TasksCard({
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    showToast("המשימה נמחקה");
+    showToast("המשימה הועברה לסל המחזור");
   };
 
   const submitNewTask = async (input: TaskInput) => {
