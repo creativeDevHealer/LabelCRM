@@ -78,6 +78,8 @@ export function ProfileView({
                   key={t.id}
                   type="button"
                   onClick={() => setActiveTab(t.id)}
+                  // QA BUG-012 — the selected tab was conveyed by colour only.
+                  aria-current={active ? "true" : undefined}
                   className={[
                     "flex w-auto shrink-0 items-center justify-start gap-2.5 whitespace-nowrap rounded-2xl px-4 py-2.5 text-right text-[14px] font-semibold transition-colors lg:w-full lg:px-5 lg:py-3",
                     active
@@ -175,7 +177,10 @@ function ProfilePreviewCard({
 
   return (
     <div className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-6 text-center">
-      <label className="mx-auto block w-fit cursor-pointer">
+      {/* QA BUG-012 — the file input was `hidden` (display:none), so the
+          upload could not be reached with the keyboard at all. `sr-only`
+          keeps it focusable; the ring follows its focus. */}
+      <label className="mx-auto block w-fit cursor-pointer rounded-2xl has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--color-primary-soft)] has-[:focus-visible]:ring-offset-2">
         <span className="relative grid h-20 w-20 place-items-center overflow-hidden rounded-2xl border-2 border-dashed border-[var(--color-border)] bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]">
           {avatarUrl ? (
             // eslint-disable-next-line @next/next/no-img-element
@@ -194,7 +199,7 @@ function ProfilePreviewCard({
         <input
           type="file"
           accept={AVATAR_ACCEPT}
-          className="hidden"
+          className="sr-only"
           onChange={(e) => {
             const f = e.target.files?.[0];
             // Reset first so picking the same file twice still fires.

@@ -2,6 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { bypassesSessionAuth } from "@/lib/auth/session-bypass-routes";
 import {
+  ANONYMOUS_ONBOARDING_ROUTES,
+  POST_SIGNUP_ONBOARDING_START,
   isOnboardingRoute,
   isPostSignupRoute,
 } from "@/lib/onboarding/funnel";
@@ -30,6 +32,8 @@ const PUBLIC_ROUTES = [
 
 const isPublic = (pathname: string) =>
   PUBLIC_ROUTES.some((p) => pathname === p || pathname.startsWith(`${p}/`)) ||
+  // Dev Corrections 13 — the onboarding questionnaire comes before Sign Up.
+  ANONYMOUS_ONBOARDING_ROUTES.has(pathname) ||
   bypassesSessionAuth(pathname);
 
 // The funnel's route order and its post-completion allowlist live in
@@ -129,7 +133,8 @@ export async function updateSession(request: NextRequest) {
       pathname === "/verify"
     ) {
       const url = request.nextUrl.clone();
-      url.pathname = onboarded ? "/dashboard" : "/onboarding";
+      // Not onboarded = signed up mid-flow: resume after the Sign Up step.
+      url.pathname = onboarded ? "/dashboard" : POST_SIGNUP_ONBOARDING_START;
       url.search = "";
       return NextResponse.redirect(url);
     }
@@ -137,7 +142,9 @@ export async function updateSession(request: NextRequest) {
     // Pending onboarding → force them through it before anything else.
     if (!onboarded && !isOnboardingRoute(pathname) && !isAdminRoute(pathname)) {
       const url = request.nextUrl.clone();
-      url.pathname = "/onboarding";
+      // They have an account, so Sign Up is behind them: resume there (that
+      // step returns to the questionnaire if its answers are missing).
+      url.pathname = POST_SIGNUP_ONBOARDING_START;
       url.search = "";
       return NextResponse.redirect(url);
     }

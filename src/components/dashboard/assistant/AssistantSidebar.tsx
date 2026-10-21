@@ -33,6 +33,11 @@ import {
   restoreMeeting,
   snapshotFields,
 } from "@/lib/assistant-sidebar";
+import {
+  fmtDisplayShortDate,
+  fmtDisplayTime,
+  storedTimeLabel,
+} from "@/lib/dates/display-zone";
 
 /**
  * Left rail on the assistant page. Two stacked cards:
@@ -116,7 +121,8 @@ function MeetingsCard({
   // Calendars power the editor's calendar picker; loaded lazily so the AI
   // page doesn't pay for it unless a meeting is opened.
   const [calendars, setCalendars] = React.useState<Calendar[]>([]);
-  const dateLabel = `${pad(today.getDate())}.${pad(today.getMonth() + 1)}.${String(today.getFullYear()).slice(2)}`;
+  // Israel date, identical on the server and in the browser (QA BUG-003).
+  const dateLabel = fmtDisplayShortDate(today);
 
   React.useEffect(() => {
     if (!openEvent || calendars.length > 0) return;
@@ -143,7 +149,10 @@ function MeetingsCard({
     <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
       {/* Date sits above the header row, right-aligned (RTL start)
           per the design — a subtle date stamp anchoring the card. */}
-      <p className="text-right text-[12px] font-medium text-[var(--color-fg-subtle)]">
+      <p
+        suppressHydrationWarning
+        className="text-right text-[12px] font-medium text-[var(--color-fg-subtle)]"
+      >
         {dateLabel}
       </p>
       {/* DOM order in the header row: title cluster FIRST → visual
@@ -265,7 +274,7 @@ function MeetingRow({
 }) {
   const start = new Date(event.startsAt);
   const end = new Date(event.endsAt);
-  const timeLabel = `${fmtTime(start)} - ${fmtTime(end)}`;
+  const timeLabel = `${fmtDisplayTime(start)} - ${fmtDisplayTime(end)}`;
   // Any timed (non-all-day) event surfaces the video-camera glyph next
   // to its time. Previously the glyph required the literal word "meet"
   // in the description, which hid it for most real events. The join
@@ -477,7 +486,9 @@ function TasksCard({
 
 function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
   const done = task.status === "הושלם";
-  const due = task.dueDate ? new Date(task.dueDate) : null;
+  // Due dates are zone-less text; read their time literally (QA BUG-003 —
+  // `new Date("YYYY-MM-DD").getHours()` differed per runtime zone).
+  const dueTime = storedTimeLabel(task.dueDate);
   // DOM order in RTL flex:
   //   [0] checkbox + title  → visual RIGHT (RTL start), one button that
   //       opens the read-only task modal (Lee §7)
@@ -502,12 +513,12 @@ function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
           >
             {task.title}
           </span>
-          {due && (
+          {dueTime && (
             <span
               dir="ltr"
               className="mt-0.5 block text-right text-[11.5px] text-[var(--color-fg-muted)]"
             >
-              {fmtTime(due)}
+              {dueTime}
             </span>
           )}
         </span>
@@ -518,8 +529,8 @@ function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
           e.stopPropagation();
           // Drop a ready-made prompt about this task into the assistant
           // composer (prefill only — the user reviews before sending).
-          const due = task.dueDate ? new Date(task.dueDate) : null;
-          const dueText = due ? ` (מועד: ${fmtTime(due)})` : "";
+          const dueTime = storedTimeLabel(task.dueDate);
+          const dueText = dueTime ? ` (מועד: ${dueTime})` : "";
           window.dispatchEvent(
             new CustomEvent(ASSISTANT_PREFILL_EVENT, {
               detail: `בוא נטפל במשימה "${task.title}"${dueText} — הצע לי איך להתקדם ואילו פעולות לבצע ב-CRM.`,
@@ -544,14 +555,6 @@ function TaskRow({ task, onOpen }: { task: Task; onOpen: () => void }) {
 /* ===========================================================================
  * Helpers + glyphs
  * ========================================================================= */
-
-function pad(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
-function fmtTime(d: Date): string {
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
 
 function VideoCamGlyph() {
   // Small camera mark next to the time on rows that have a Meet link.

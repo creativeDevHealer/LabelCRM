@@ -18,13 +18,33 @@ export type OnboardingDraft = {
 
 const STORAGE_PREFIX = "label:onboarding:";
 
+/** The draft key before an account exists (Dev Corrections 13: the
+ *  questionnaire runs signed-out). */
+export const ANONYMOUS_DRAFT_ID = "anon";
+
 const storageKey = (userId: string) => `${STORAGE_PREFIX}${userId}`;
 
+function readRaw(id: string): OnboardingDraft {
+  const raw = window.localStorage.getItem(storageKey(id));
+  return raw ? (JSON.parse(raw) as OnboardingDraft) : {};
+}
+
+/**
+ * Read the draft. For a signed-in user, answers given while signed out are
+ * adopted on first read: merged over anything the account already had (the
+ * anonymous answers are the newer ones) and the anonymous copy removed, so
+ * they cannot leak into a different account later on this browser.
+ */
 export function readOnboardingDraft(userId: string): OnboardingDraft {
   if (typeof window === "undefined") return {};
   try {
-    const raw = window.localStorage.getItem(storageKey(userId));
-    return raw ? (JSON.parse(raw) as OnboardingDraft) : {};
+    if (userId === ANONYMOUS_DRAFT_ID) return readRaw(userId);
+    const anon = readRaw(ANONYMOUS_DRAFT_ID);
+    if (Object.keys(anon).length === 0) return readRaw(userId);
+    const merged = { ...readRaw(userId), ...anon };
+    window.localStorage.setItem(storageKey(userId), JSON.stringify(merged));
+    window.localStorage.removeItem(storageKey(ANONYMOUS_DRAFT_ID));
+    return merged;
   } catch {
     return {};
   }

@@ -21,8 +21,8 @@ export async function verifySignupOtp(
   const token = String(formData.get("token") ?? "").trim();
   const inviteToken = String(formData.get("invite") ?? "").trim();
 
-  if (!email) return { error: "כתובת דוא׳ל חסרה" };
-  if (token.length === 0) return { error: "יש להזין את הקוד שקיבלת בדוא׳ל" };
+  if (!email) return { error: "כתובת דוא״ל חסרה" };
+  if (token.length === 0) return { error: "יש להזין את הקוד שקיבלת בדוא״ל" };
 
   const supabase = await createClient();
   const { data, error } = await supabase.auth.verifyOtp({
@@ -36,7 +36,7 @@ export async function verifySignupOtp(
       return { error: "תוקף הקוד פג. אנא בקש קוד חדש." };
     }
     if (error.message.toLowerCase().includes("invalid")) {
-      return { error: "קוד שגוי. בדוק את הקוד שקיבלת בדוא׳ל." };
+      return { error: "קוד שגוי. בדוק את הקוד שקיבלת בדוא״ל." };
     }
     return { error: error.message };
   }
@@ -115,7 +115,7 @@ export async function verifySignupOtp(
  * and concluded resend was broken.
  */
 export async function resendSignupOtp(email: string): Promise<VerifyResult> {
-  if (!email) return { error: "כתובת דוא׳ל חסרה" };
+  if (!email) return { error: "כתובת דוא״ל חסרה" };
 
   const supabase = await createClient();
   const { error } = await supabase.auth.resend({

@@ -13,7 +13,7 @@ export default function ResetPasswordPage() {
 
   const localMismatch =
     confirm.length > 0 && password !== confirm
-      ? "נראה שהסיסמא שאימתת שונה והסיסמא שלך"
+      ? "נראה שהסיסמה שאימתת שונה והסיסמה שלך"
       : false;
 
   const handleSubmit = (formData: FormData) => {
@@ -28,17 +28,17 @@ export default function ResetPasswordPage() {
     <div className="flex flex-col gap-7">
       <div className="flex flex-col gap-3">
         <h1 className="text-[32px] font-bold leading-[1.15] sm:text-[44px] tracking-tight text-[var(--color-fg)]">
-          בחר סיסמא חדשה
+          בחר סיסמה חדשה
         </h1>
         <p className="text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
-          הזן סיסמא חדשה. לאחר השמירה תועבר לדשבורד.
+          הזן סיסמה חדשה. לאחר השמירה תועבר לדשבורד.
         </p>
       </div>
 
       <form className="flex flex-col gap-4" action={handleSubmit}>
         <PasswordInput
           name="password"
-          label="סיסמא חדשה"
+          label="סיסמה חדשה"
           placeholder="לפחות 8 תווים"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -49,7 +49,7 @@ export default function ResetPasswordPage() {
 
         <PasswordInput
           name="confirm"
-          label="אמת את הסיסמא"
+          label="אמת את הסיסמה"
           placeholder="****************"
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
@@ -65,7 +65,7 @@ export default function ResetPasswordPage() {
         )}
 
         <Button type="submit" className="mt-2" loading={pending}>
-          שמור סיסמא
+          שמור סיסמה
         </Button>
       </form>
     </div>

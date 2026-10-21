@@ -18,6 +18,7 @@ import {
   ASSISTANT_QUICK_ACTIONS,
   type AssistantQuickActionIcon,
 } from "@/components/dashboard/assistant/quick-actions";
+import { greetingAt } from "@/lib/dates/display-zone";
 
 /**
  * Message shape. `kind` controls how the bubble renders:
@@ -283,6 +284,11 @@ export function AssistantChat({
           />
         ) : (
           <div
+            // QA BUG-012 — a live log, so a screen reader announces the
+            // assistant's reply (and the "thinking" status) as it arrives
+            // instead of leaving the user to hunt for it.
+            role="log"
+            aria-label="השיחה עם העוזר"
             className={[
               "flex w-full flex-col gap-5",
               compact ? "px-3 py-4" : "px-4 py-6 sm:px-10 sm:py-8",
@@ -330,12 +336,19 @@ function EmptyState({
   firstName: string;
   onPick: (seed: string) => void;
 }) {
-  const greeting = greetingForNow();
+  // Israel clock, not the runtime's (QA BUG-003): `getHours()` read UTC on
+  // the server and the browser's zone on the client, so the greeting differed
+  // between the SSR HTML and hydration (#418) for anyone outside UTC.
+  const greeting = greetingAt(new Date());
   return (
     <div className="flex flex-1 flex-col items-center justify-center px-4 py-8 text-center sm:px-6 sm:py-10">
       <AiOrb size={128} />
       <h2 className="mt-6 text-[22px] sm:text-[28px] font-bold leading-tight text-[var(--color-fg)]">
-        {greeting} {firstName ? `${firstName},` : ""}
+        {/* The SSR render and hydration read the clock moments apart; across
+            an hour boundary (11:59 → 12:00) the word can still flip once.
+            Keep the server's word for that render rather than erroring. */}
+        <span suppressHydrationWarning>{greeting}</span>{" "}
+        {firstName ? `${firstName},` : ""}
         <br />
         במה אוכל לעזור לך היום?
       </h2>
@@ -390,14 +403,6 @@ function QuickActionStrip({
       ))}
     </div>
   );
-}
-
-function greetingForNow(): string {
-  const h = new Date().getHours();
-  if (h < 12) return "בוקר טוב";
-  if (h < 17) return "צהריים טובים";
-  if (h < 21) return "ערב טוב";
-  return "לילה טוב";
 }
 
 /* ===========================================================================
@@ -579,6 +584,9 @@ function ChatInput({
           }
         }}
         placeholder={typingPlaceholder}
+        // The placeholder types and deletes itself, so it cannot double as
+        // the field's name (QA BUG-012) — a stable label instead.
+        aria-label="כתבו בקשה לעוזר האישי"
         className="block w-full resize-none bg-transparent text-right text-[14px] text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)]"
       />
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

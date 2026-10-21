@@ -4,6 +4,7 @@ import { checkAbsoluteQuota, requireFeature } from "@/lib/entitlements/server";
 import { getCurrentTeamId } from "@/lib/db/teams";
 import { trackEventFireAndForget } from "@/lib/analytics/events";
 import { fetchAllRows, type CountedPage } from "@/lib/db/paged-read";
+import { buildStorageObjectKey, UPLOAD_FAILED_MESSAGE } from "@/lib/storage-key";
 import type {
   DynamicFieldDef,
   DynamicFieldValue,
@@ -697,24 +698,29 @@ export async function deleteItemAttachment(
 
 /**
  * Upload a file to the pipeline-attachments bucket and return its public URL.
- * Path layout: `<user_id>/<item_id>/<timestamp>_<safe_name>`.
+ * Path layout: `<user_id>/<item_id>/<timestamp>_<random>[_<ascii slug>].<ext>`.
+ *
+ * The key never contains the raw filename — Supabase Storage rejects
+ * non-ASCII keys, so a Hebrew filename used to fail here. The original name
+ * is stored on the attachment row (`name`) by the caller.
  */
 export async function uploadItemAttachmentFile(
   itemId: string,
   fileBuffer: ArrayBuffer,
   filename: string,
   contentType: string,
-  uploadedAt: string,
 ): Promise<{ url?: string; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
   const supabase = await createClient();
-  const safe = filename.replace(/[/\\]+/g, "_");
-  const path = `${userId}/${itemId}/${uploadedAt}_${safe}`;
+  const path = buildStorageObjectKey([userId, itemId], filename);
   const { error } = await supabase.storage
     .from("pipeline-attachments")
     .upload(path, fileBuffer, { contentType, upsert: false });
-  if (error) return { error: error.message };
+  if (error) {
+    console.error("[pipeline-attachments] upload failed", path, error.message);
+    return { error: UPLOAD_FAILED_MESSAGE };
+  }
   const { data } = supabase.storage
     .from("pipeline-attachments")
     .getPublicUrl(path);

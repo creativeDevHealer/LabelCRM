@@ -85,7 +85,7 @@ export function InviteSignupCard({
         </label>
         <label className="block text-right">
           <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
-            סיסמא
+            סיסמה
           </span>
           <input
             type="password"
@@ -99,7 +99,7 @@ export function InviteSignupCard({
         </label>
         <label className="block text-right">
           <span className="text-[12px] font-medium text-[var(--color-fg-muted)]">
-            אימות סיסמא
+            אימות סיסמה
           </span>
           <input
             type="password"

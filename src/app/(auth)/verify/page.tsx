@@ -63,7 +63,7 @@ function VerifyForm() {
         setError(result.error);
         return;
       }
-      setInfo("שלחנו קוד חדש לתיבת הדוא׳ל שלך. הגעה עשויה לקחת דקה.");
+      setInfo("שלחנו קוד חדש לתיבת הדוא״ל שלך. הגעה עשויה לקחת דקה.");
       setCooldown(60);
     });
   };

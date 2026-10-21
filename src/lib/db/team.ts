@@ -7,6 +7,7 @@ import {
   DEFAULT_SYSTEM_PERMISSIONS,
   emptyModulePermissions,
   normalizeStatus,
+  toPersistedStatus,
   type PermissionModuleKey,
   type SystemPermissions,
   type TeamMember,
@@ -54,6 +55,10 @@ type MemberRow = {
   /** Spec 11.3 — email verification flags. */
   email_verified?: boolean | null;
   verification_sent_at?: string | null;
+  /** Account the row is linked to — stamped by `accept_team_invitation`.
+   *  Null for an invitee who has not joined (and for the owner's seeded row
+   *  on older workspaces). */
+  user_id?: string | null;
 };
 
 const ROLE_SELECT =
@@ -66,7 +71,7 @@ const MEMBER_SELECT_BASE =
  *  runtime — if the migration hasn't been applied yet the SELECT
  *  fails with "column does not exist" and we fall back to base. */
 const MEMBER_SELECT_FULL =
-  `${MEMBER_SELECT_BASE}, removed_at, email_verified, verification_sent_at`;
+  `${MEMBER_SELECT_BASE}, removed_at, email_verified, verification_sent_at, user_id`;
 
 /**
  * Module-scoped cache: once we discover the spec-11 columns are
@@ -87,7 +92,8 @@ function isMissingSpec11ColumnError(err: { message?: string } | null): boolean {
   return (
     err.message.includes("email_verified") ||
     err.message.includes("verification_sent_at") ||
-    err.message.includes("removed_at")
+    err.message.includes("removed_at") ||
+    err.message.includes("user_id")
   );
 }
 
@@ -147,7 +153,20 @@ function rowToMember(r: MemberRow): TeamMember {
     // until a refresh fires, which is fine since the field is only
     // displayed in the grid and not used to drive any write logic.
     invitationAccepted: false,
+    // BUG-005 — 'pending' is what the invite path writes now. Legacy invitees
+    // stored as 'active' are caught by `applyInvitationStatuses`.
+    invitationPending: r.status === "pending",
   };
+}
+
+/** Raw row behind each projected member, for the overlay below — it needs the
+ *  stored status and `user_id`, which the client-facing shape drops. */
+const rawRowOf = new WeakMap<TeamMember, MemberRow>();
+
+function toMember(r: MemberRow): TeamMember {
+  const m = rowToMember(r);
+  rawRowOf.set(m, r);
+  return m;
 }
 
 async function getUserId(): Promise<string | null> {
@@ -305,6 +324,24 @@ async function applyInvitationStatuses(
       } else {
         m.invitationAccepted = false;
       }
+
+      // BUG-005 — a row created before invitees were written as 'pending'
+      // is stored 'active' even though nobody has joined. Same test the seat
+      // count uses (`countBillableRoster`): unlinked, not the owner, and the
+      // email still has an outstanding invitation. Projected as pending so
+      // the grid, the assignee picker and the bill all agree.
+      const raw = rawRowOf.get(m);
+      if (
+        raw &&
+        raw.status === "active" &&
+        !raw.user_id &&
+        e &&
+        e !== ownerEmail &&
+        statusByEmail.get(e) === "pending"
+      ) {
+        m.invitationPending = true;
+        m.status = "inactive";
+      }
     }
   } catch {
     // Best-effort overlay — never block writes/reads on this.
@@ -347,7 +384,7 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
     res = await run(MEMBER_SELECT_BASE);
   }
   if (res.error) return [];
-  const members = res.rows.map(rowToMember);
+  const members = res.rows.map(toMember);
   await applyInvitationStatuses(members);
 
   return members;
@@ -355,6 +392,12 @@ export async function listTeamMembers(): Promise<TeamMember[]> {
 
 export async function createTeamMember(
   input: TeamMemberInput,
+  opts: {
+    /** BUG-005 — 'pending' for someone who is being invited and has not
+     *  joined. Overrides `input.status`, which only knows the UI's
+     *  active/inactive pair. */
+    persistedStatus?: "pending";
+  } = {},
 ): Promise<{ data?: TeamMember; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
@@ -367,7 +410,7 @@ export async function createTeamMember(
     avatar_url: input.avatarUrl ?? "",
     role_id: input.roleId ?? null,
     role_name: input.roleName?.trim() ?? "",
-    status: input.status ?? "active",
+    status: opts.persistedStatus ?? toPersistedStatus(input.status ?? "active"),
   };
   let res = await supabase
     .from("team_members")
@@ -389,7 +432,7 @@ export async function createTeamMember(
   if (res.error || !res.data) {
     return { error: res.error?.message ?? "יצירה נכשלה" };
   }
-  const member = rowToMember(res.data as unknown as MemberRow);
+  const member = toMember(res.data as unknown as MemberRow);
   // Compute invitationAccepted so the row UsersView splices into
   // its local state shows the right pill without waiting for a
   // full grid refetch.
@@ -410,7 +453,27 @@ export async function updateTeamMember(
   if (patch.roleId !== undefined) row.role_id = patch.roleId;
   if (patch.roleName !== undefined) row.role_name = patch.roleName.trim();
   if (patch.status !== undefined) {
-    row.status = patch.status;
+    // BUG-005 — an invitee's status is owned by the invitation, not the
+    // menu. Activating them by hand would bill a seat for someone who never
+    // joined (acceptance flips the row to active on its own); "deactivating"
+    // them is what they already are, so it is simply not written.
+    const { data: current } = await supabase
+      .from("team_members")
+      .select("status")
+      .eq("id", id)
+      .maybeSingle<{ status: string }>();
+    if (current?.status === "pending") {
+      if (patch.status === "active") {
+        return {
+          error:
+            "המשתמש טרם אישר את ההזמנה. הוא יופעל אוטומטית כשיצטרף, או שניתן לבטל את ההזמנה.",
+        };
+      }
+      patch = { ...patch, status: undefined, removedAt: undefined };
+    }
+  }
+  if (patch.status !== undefined) {
+    row.status = toPersistedStatus(patch.status);
     // Spec 11.4 — auto-stamp `removed_at` when a status transition
     // takes the user to inactive (so we always have a deactivation
     // date) and clear it when reactivating. Callers can still
@@ -449,7 +512,7 @@ export async function updateTeamMember(
     if (fetchRes.error || !fetchRes.data) {
       return { error: fetchRes.error?.message ?? "המשתמש לא נמצא" };
     }
-    const m = rowToMember(fetchRes.data as unknown as MemberRow);
+    const m = toMember(fetchRes.data as unknown as MemberRow);
     await applyInvitationStatuses([m]);
     return { data: m };
   }
@@ -479,7 +542,7 @@ export async function updateTeamMember(
       if (fetchRes.error || !fetchRes.data) {
         return { error: fetchRes.error?.message ?? "המשתמש לא נמצא" };
       }
-      const m = rowToMember(fetchRes.data as unknown as MemberRow);
+      const m = toMember(fetchRes.data as unknown as MemberRow);
       await applyInvitationStatuses([m]);
       return { data: m };
     }
@@ -500,7 +563,7 @@ export async function updateTeamMember(
   // pick up the changes without a separate save.
   await mirrorMemberPatchToCurrentProfile(res.data as unknown as MemberRow, patch);
 
-  const member = rowToMember(res.data as unknown as MemberRow);
+  const member = toMember(res.data as unknown as MemberRow);
   await applyInvitationStatuses([member]);
   return { data: member };
 }

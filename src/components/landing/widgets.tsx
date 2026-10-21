@@ -88,7 +88,7 @@ export function LandingNav() {
           </Link>
           {/* §4/§6 — marketing CTAs never name the number of trial days. */}
           <Link
-            href="/signup"
+            href="/onboarding/profile"
             className="inline-flex h-11 items-center gap-2 rounded-[23px] border-[0.5px] border-black bg-white px-6 text-[14px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
           >
             נסו עכשיו בחינם
@@ -99,7 +99,7 @@ export function LandingNav() {
         {/* §5 — on mobile the trial CTA lives in the bar itself, not behind
             the menu, dressed as the hero's lavender button at header scale. */}
         <SoftCta
-          href="/signup"
+          href="/onboarding/profile"
           compact
           className="justify-self-center lg:hidden"
         >
@@ -528,7 +528,7 @@ export function PricingCards() {
               </ul>
 
               <Link
-                href="/signup"
+                href="/onboarding/profile"
                 className={`mt-auto inline-flex h-[52px] w-full items-center justify-center gap-2 rounded-full pt-0 text-[15px] font-medium transition-colors ${
                   plan.featured
                     ? "border border-black bg-[var(--color-primary)] text-white hover:opacity-90"

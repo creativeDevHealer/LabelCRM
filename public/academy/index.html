@@ -379,7 +379,7 @@ function mount(v){
   f.id='lbaPlayer';f.title=v.t;
   f.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';f.allowFullscreen=true;
   f.setAttribute('referrerpolicy','strict-origin-when-cross-origin');
-  f.src='https://www.youtube-nocookie.com/embed/'+v.y+'?autoplay=1&rel=0&playsinline=1&cc_load_policy=1&cc_lang_pref=he&hl=he&enablejsapi=1&origin='+encodeURIComponent(location.origin)+'&widget_referrer='+encodeURIComponent(location.href.split('#')[0]);
+  f.src='https://www.youtube-nocookie.com/embed/'+v.y+'?autoplay=1&rel=0&playsinline=1&cc_load_policy=1&cc_lang_pref=he&hl=he&enablejsapi=1&origin='+encodeURIComponent(location.origin)+'&widget_referrer='+encodeURIComponent(location.origin+location.pathname);
   box.innerHTML='';box.appendChild(f);
   function attach(){try{player=new YT.Player(f,{events:{onStateChange:function(e){if(e.data===0&&cur){seen[cur.id]=1;save();updProgress();paintMark()}}}})}catch(e){}}
   if(window.YT&&window.YT.Player)attach();else{pending=attach;loadAPI()}

@@ -78,14 +78,22 @@ export async function updateDocumentAction(
   return res;
 }
 
+/** QA BUG-013 — returns the ids actually deleted so the list removes exactly
+ *  those; a partial or RLS-denied delete comes back with `error` set. */
 export async function deleteDocumentsAction(
   ids: string[],
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; deletedIds?: string[] }> {
+  if (!Array.isArray(ids)) return { error: "בקשה לא תקינה" };
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await deleteDocuments(ids);
-  if (!res.error) touch();
-  return res;
+  try {
+    const res = await deleteDocuments(ids);
+    if ((res.deletedIds?.length ?? 0) > 0) touch();
+    return res;
+  } catch (e) {
+    console.error("deleteDocumentsAction failed", e);
+    return { error: "מחיקת המסמך נכשלה. נסו שוב." };
+  }
 }
 
 export async function setDocumentsStatusAction(

@@ -25,10 +25,10 @@ export default function ForgotPasswordPage() {
     return (
       <div className="flex flex-col gap-6">
         <h1 className="text-[32px] font-bold leading-[1.15] sm:text-[44px] tracking-tight text-[var(--color-fg)]">
-          שלחנו לך דוא׳ל
+          שלחנו לך דוא״ל
         </h1>
         <p className="text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
-          בדוק את תיבת הדוא׳ל שלך ולחץ על הקישור לאיפוס הסיסמא.
+          בדוק את תיבת הדוא״ל שלך ולחץ על הקישור לאיפוס הסיסמה.
         </p>
         <Link
           href="/login"
@@ -44,17 +44,17 @@ export default function ForgotPasswordPage() {
     <div className="flex flex-col gap-7">
       <div className="flex flex-col gap-3">
         <h1 className="text-[32px] font-bold leading-[1.15] sm:text-[44px] tracking-tight text-[var(--color-fg)]">
-          שכחת את הסיסמא?
+          שכחת את הסיסמה?
         </h1>
         <p className="text-[15px] leading-relaxed text-[var(--color-fg-muted)]">
-          הזן את כתובת הדוא׳ל שלך, נשלח לך קישור לאיפוס הסיסמא.
+          הזן את כתובת הדוא״ל שלך, נשלח לך קישור לאיפוס הסיסמה.
         </p>
       </div>
 
       <form className="flex flex-col gap-4" action={handleSubmit}>
         <Input
           name="email"
-          label="דוא׳ל"
+          label="דוא״ל"
           type="email"
           placeholder="sellostore@company.com"
           dir="ltr"

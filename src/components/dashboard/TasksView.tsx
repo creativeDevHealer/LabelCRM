@@ -43,11 +43,13 @@ import {
   listTasksAction,
   updateTaskAction,
   deleteTasksAction,
+  restoreTasksAction,
   setTasksStatusAction,
   getTaskActivitiesAction,
   createTaskActivityAction,
   updateTaskActivityAction,
   deleteTaskActivityAction,
+  restoreTaskActivityAction,
 } from "@/app/dashboard/tasks/actions";
 import { ActivityComposer } from "@/components/dashboard/ActivityComposer";
 import { renderActivityBody } from "@/lib/render-mentions";
@@ -150,7 +152,8 @@ import {
   taskMatchesTextSearch,
 } from "@/lib/task-mentions";
 import type { Pipeline, PipelineItem } from "@/lib/db/pipeline-types";
-import { UNDO_MS, useDelayedDelete } from "@/lib/use-delayed-delete";
+import { runUndoableDelete, useUndoableDelete } from "@/lib/use-delayed-delete";
+import { isLimitError } from "@/lib/entitlements/limit-signal";
 import { AssigneePicker } from "@/components/dashboard/AssigneePicker";
 import { LinkedContactPicker } from "@/components/dashboard/LinkedContactPicker";
 import { listActiveTeamMembersAction } from "@/app/dashboard/users/actions";
@@ -725,12 +728,43 @@ export function TasksView({
     [showToastRaw],
   );
 
-  const commitDelete = useDelayedDelete(
-    setContacts,
-    deleteTasksAction,
-    undoRef,
-    setErrorToast,
+  // BUG-007 — the delete is sent the moment the user confirms (it used to
+  // wait out a 3s undo window in a client timer, which leaving the page
+  // cancelled). "ביטל הפעולה" now restores the deleted rows on the server.
+  const onTasksDeleted = React.useCallback(
+    (count: number, undoable: boolean) =>
+      showToast(count === 1 ? "המשימה נמחקה" : `${count} משימות נמחקו`, undoable),
+    [showToast],
   );
+  const onTasksDeleteError = React.useCallback(
+    (message: string) =>
+      setErrorToast(
+        isLimitError(message) ? message : `מחיקת המשימה נכשלה: ${message}`,
+      ),
+    [setErrorToast],
+  );
+  const onTasksRestored = React.useCallback(
+    (count: number) =>
+      showToast(count === 1 ? "המשימה שוחזרה" : `${count} משימות שוחזרו`),
+    [showToast],
+  );
+  const onTasksRestoreError = React.useCallback(
+    (message: string) =>
+      setErrorToast(
+        isLimitError(message) ? message : `שחזור המשימה נכשל: ${message}`,
+      ),
+    [setErrorToast],
+  );
+  const commitDelete = useUndoableDelete({
+    setItems: setContacts,
+    remove: deleteTasksAction,
+    restore: restoreTasksAction,
+    undoRef,
+    onDeleted: onTasksDeleted,
+    onError: onTasksDeleteError,
+    onRestored: onTasksRestored,
+    onRestoreError: onTasksRestoreError,
+  });
 
   // Optimistic create: show the row immediately with a temp id, then swap in
   // the persisted row (real id) — or roll it back if the server rejects.
@@ -832,7 +866,6 @@ export function TasksView({
     const ids = [...selected];
     deleteContactsById(ids);
     setSelected(new Set());
-    showToast("הפעולה בוצעה בהצלחה", true);
   };
 
   const setStatusForSelected = (status: ContactStatus) => {
@@ -2367,7 +2400,6 @@ export function TasksView({
           onDelete={() => {
             deleteContactsById([openContact.id]);
             setOpenContact(null);
-            showToast("הפעולה בוצעה בהצלחה", true);
           }}
           onSave={(patch) => editContact(openContact.id, patch, { silent: true })}
         />
@@ -3206,10 +3238,6 @@ export function TaskDrawer({
     }
     return allOk;
   };
-  const pendingActivityDeleteRef = React.useRef<ReturnType<
-    typeof setTimeout
-  > | null>(null);
-  const activityUndoTokenRef = React.useRef(0);
   const [duePickerOpen, setDuePickerOpen] = React.useState(false);
   const [dueAnchor, setDueAnchor] = React.useState<DOMRect | null>(null);
   const dueTriggerRef = React.useRef<HTMLButtonElement>(null);
@@ -3357,48 +3385,29 @@ export function TaskDrawer({
     });
   }, []);
 
+  // BUG-007 — same rule as task deletion: delete now, undo restores. The
+  // old version cleared its pending timer on unmount, so closing the drawer
+  // (or leaving the page) within 3s silently kept the entry.
   const removeActivity = React.useCallback(
     (activity: TaskActivity) => {
-      setActs((p) => (p ? p.filter((a) => a.id !== activity.id) : p));
       setConfirmDeleteActId(null);
-      onSuccessToast("הפעולה בוצעה בהצלחה", true);
-
-      if (pendingActivityDeleteRef.current) {
-        clearTimeout(pendingActivityDeleteRef.current);
-      }
-      const token = ++activityUndoTokenRef.current;
-      pendingActivityDeleteRef.current = setTimeout(() => {
-        pendingActivityDeleteRef.current = null;
-        undoRef.current = null;
-        void deleteTaskActivityAction(activity.id).then((r) => {
-          if (r.error) {
-            restoreActivity(activity);
-            setActErr(r.error);
-          }
-        });
-      }, UNDO_MS);
-
-      undoRef.current = () => {
-        if (activityUndoTokenRef.current !== token) return;
-        if (pendingActivityDeleteRef.current) {
-          clearTimeout(pendingActivityDeleteRef.current);
-          pendingActivityDeleteRef.current = null;
-        }
-        restoreActivity(activity);
-        undoRef.current = null;
-      };
+      void runUndoableDelete<TaskActivity, Record<string, unknown>>(
+        {
+          hide: () =>
+            setActs((p) => (p ? p.filter((a) => a.id !== activity.id) : p)),
+          show: () => restoreActivity(activity),
+          remove: () => deleteTaskActivityAction(activity.id),
+          restore: restoreTaskActivityAction,
+          undoRef,
+          onDeleted: (_n, undoable) => onSuccessToast("התיעוד נמחק", undoable),
+          onError: (msg) => onErrorToast(`מחיקת התיעוד נכשלה: ${msg}`),
+          onRestoreError: (msg) => onErrorToast(msg),
+        },
+        [activity.id],
+        [activity],
+      );
     },
-    [onSuccessToast, restoreActivity, undoRef],
-  );
-
-  React.useEffect(
-    () => () => {
-      activityUndoTokenRef.current += 1;
-      if (pendingActivityDeleteRef.current) {
-        clearTimeout(pendingActivityDeleteRef.current);
-      }
-    },
-    [],
+    [onSuccessToast, onErrorToast, restoreActivity, undoRef],
   );
 
   const attachFiles = (files: FileList) => {

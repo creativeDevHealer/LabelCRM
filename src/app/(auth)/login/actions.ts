@@ -16,7 +16,7 @@ export async function signInWithPassword(
   const next = String(formData.get("next") ?? "");
 
   if (!email || !password) {
-    return { error: "יש למלא דוא׳ל וסיסמא" };
+    return { error: "יש למלא דוא״ל וסיסמה" };
   }
 
   const supabase = await createClient();
@@ -27,10 +27,10 @@ export async function signInWithPassword(
 
   if (error) {
     if (error.message.toLowerCase().includes("invalid")) {
-      return { error: "דוא׳ל או סיסמא שגויים" };
+      return { error: "דוא״ל או סיסמה שגויים" };
     }
     if (error.message.toLowerCase().includes("not confirmed")) {
-      return { error: "החשבון לא אומת. בדוק את תיבת הדוא׳ל שלך." };
+      return { error: "החשבון לא אומת. בדוק את תיבת הדוא״ל שלך." };
     }
     return { error: error.message };
   }

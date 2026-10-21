@@ -90,13 +90,13 @@ export function NewCalendarDialog({
         <div className="space-y-5 px-6 py-5">
           <label className="block">
             <span className="mb-1.5 block text-[13px] font-medium text-[var(--color-fg)]">
-              שם הימן
+              שם היומן
             </span>
             <input
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="לדוגמא: יומן צוות מכשירות"
+              placeholder="לדוגמה: יומן צוות מכירות"
               className="h-11 w-full rounded-xl bg-[var(--color-bg-soft)]/60 px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-2 focus:ring-[var(--color-primary)]"
             />
           </label>
@@ -142,7 +142,7 @@ export function NewCalendarDialog({
             <input
               value={teamLabel}
               onChange={(e) => setTeamLabel(e.target.value)}
-              placeholder="לדוגמא: צוות שיווק, צוות פיתוח"
+              placeholder="לדוגמה: צוות שיווק, צוות פיתוח"
               className="h-11 w-full rounded-xl bg-[var(--color-bg-soft)]/60 px-4 text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-2 focus:ring-[var(--color-primary)]"
             />
           </label>

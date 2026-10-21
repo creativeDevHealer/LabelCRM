@@ -35,6 +35,10 @@ export function AssistantView({
       dir="rtl"
       className="flex h-full flex-col gap-4 overflow-y-auto bg-[var(--color-bg-soft)]/40 p-4 sm:p-6 xl:flex-row xl:gap-6 xl:overflow-visible"
     >
+      {/* QA BUG-012 — page heading for screen readers. The visible greeting
+          is an h2 that only exists while the chat is empty, so the page had
+          no h1 at all. */}
+      <h1 className="sr-only">העוזר האישי</h1>
       <AssistantChat
         firstName={firstName}
         initialHistory={initialChatHistory}

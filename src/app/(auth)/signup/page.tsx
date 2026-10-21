@@ -20,7 +20,7 @@ export default function SignupPage() {
 
   const localMismatch =
     confirm.length > 0 && password !== confirm
-      ? "נראה שהסיסמא שאימתת שונה והסיסמא שלך"
+      ? "נראה שהסיסמה שאימתת שונה והסיסמה שלך"
       : false;
 
   const handleSubmit = (formData: FormData) => {
@@ -71,7 +71,7 @@ export default function SignupPage() {
       <form className="flex flex-col gap-4" action={handleSubmit}>
         <Input
           name="email"
-          label="דוא׳ל"
+          label="דוא״ל"
           type="email"
           placeholder="sellostore@company.com"
           dir="ltr"
@@ -82,7 +82,7 @@ export default function SignupPage() {
 
         <PasswordInput
           name="password"
-          label="סיסמא"
+          label="סיסמה"
           placeholder="לפחות 8 תווים"
           value={password}
           onChange={(e) => setPassword(e.target.value)}
@@ -93,7 +93,7 @@ export default function SignupPage() {
 
         <PasswordInput
           name="confirm"
-          label="אמת את הסיסמא שלך"
+          label="אמת את הסיסמה שלך"
           placeholder="****************"
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}

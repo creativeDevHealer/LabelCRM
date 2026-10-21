@@ -830,6 +830,8 @@ function FacebookPagesSection() {
                   role="switch"
                   dir="ltr"
                   aria-checked={p.isSubscribed}
+                  // QA BUG-012 — the switch had no accessible name at all.
+                  aria-label={`קבלת לידים מהעמוד ${p.pageName}`}
                   disabled={busy === p.pageId}
                   onClick={() => void toggle(p.pageId, !p.isSubscribed)}
                   className={[

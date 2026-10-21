@@ -110,7 +110,7 @@ export function Hi({ children }: { children: React.ReactNode }) {
 /** Primary trial CTA — the lime "start free" pill used across the page. */
 export function LimeCta({
   children,
-  href = "/signup",
+  href = "/onboarding/profile",
   className = "",
   style,
 }: {
@@ -139,7 +139,7 @@ export function LimeCta({
  *  drops out on the very narrowest screens rather than wrapping the label. */
 export function SoftCta({
   children,
-  href = "/signup",
+  href = "/onboarding/profile",
   className = "",
   style,
   compact = false,

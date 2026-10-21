@@ -187,18 +187,24 @@ export type FunnelStage = {
   unavailable?: boolean;
 };
 
-/** One page of the signup + onboarding journey (drop-off by page). */
+/** One row of the journey table (Dev Corrections 13, Task 4): reached /
+ *  continued / dropped / drop-off % per page, onboarding pages numbered. */
 export type JourneyStep = {
   key: string;
+  /** "שלב Onboarding 3" for onboarding pages, else the stage name. */
   label: string;
+  /** The page or question name shown next to the number. */
+  page: string;
   /** What is counted at this step, for its tooltip. */
   hint: string;
   /** Distinct people who reached this step in the range. */
-  count: number;
-  /** People who reached the previous step but not this one. Null for the first. */
+  reached: number;
+  /** Of those, how many reached the next step. Null on the last step. */
+  continued: number | null;
+  /** reached − continued: left at this step. Null on the last step. */
   dropped: number | null;
-  /** Share of the previous step that reached this one, 0–100. */
-  pctOfPrev: number | null;
+  /** dropped ÷ reached, 0–100. Null on the last step or with nobody reached. */
+  dropPct: number | null;
 };
 
 /** §15 — revenue overview block. */

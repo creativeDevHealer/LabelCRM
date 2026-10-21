@@ -487,32 +487,104 @@ export async function updateDocument(
   return { data: rowToDoc(data as DocRow) };
 }
 
+/** Shown when the delete statement ran but removed nothing — RLS filtered the
+ *  rows out (no edit permission on documents in this team, a read-only
+ *  impersonation session) or another user already deleted them. */
+export const DOCUMENT_DELETE_DENIED_MESSAGE =
+  "לא ניתן למחוק את המסמך — אין לך הרשאת עריכה במסמכים, או שהמסמך כבר נמחק.";
+
+/**
+ * QA BUG-013 — delete documents and report exactly which rows went.
+ *
+ * A PostgREST DELETE that RLS filters down to zero rows is NOT an error: it
+ * answers 204 with no body. The previous version therefore reported success
+ * for a delete that removed nothing, and the UI showed "המסמך נמחק" for a
+ * document that was back on the next refresh. The statement now asks for the
+ * deleted ids back (`.select("id")`) and anything requested-but-not-returned
+ * is surfaced as an error.
+ *
+ * Deleting does NOT give back the `documents_monthly` allowance: that quota is
+ * a one-way counter (billing_usage_counters) spent when a document is first
+ * SENT, and is never derived from the rows that still exist — see the
+ * migration 20260825120000 §2. A deleted draft never spent anything.
+ */
 export async function deleteDocuments(
   ids: string[],
-): Promise<{ error?: string }> {
-  if (ids.length === 0) return {};
+): Promise<{ error?: string; deletedIds?: string[] }> {
+  const wanted = Array.from(
+    new Set(ids.filter((id) => typeof id === "string" && id.length > 0)),
+  );
+  if (wanted.length === 0) return { deletedIds: [] };
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  const teamId = await getCurrentTeamId();
+  if (!teamId) return { error: "לא נבחר צוות" };
   const supabase = await createClient();
 
-  // Best-effort: collect PDF paths so we can clean up storage when the rows go.
+  // Collect PDF paths first so storage can be cleaned up once the rows go.
   const { data: rows } = await supabase
     .from("documents")
     .select("id, pdf_path")
-    .in("id", ids);
-  const paths = (rows ?? [])
-    .map((r) => r.pdf_path)
-    .filter((p): p is string => !!p);
+    .eq("team_id", teamId)
+    .in("id", wanted);
 
-  const { error } = await supabase.from("documents").delete().in("id", ids);
-  if (error) return { error: error.message };
+  // Defense-in-depth team filter, like listDocuments: only the current
+  // team's rows can be deleted through this entry point.
+  const { data: deleted, error } = await supabase
+    .from("documents")
+    .delete()
+    .eq("team_id", teamId)
+    .in("id", wanted)
+    .select("id");
+  if (error) return { error: `מחיקת המסמך נכשלה: ${error.message}` };
 
+  const deletedIds = ((deleted ?? []) as { id: string }[]).map((r) => r.id);
+  const deletedSet = new Set(deletedIds);
+
+  const paths = ((rows ?? []) as { id: string; pdf_path: string | null }[])
+    .filter((r) => deletedSet.has(r.id) && !!r.pdf_path)
+    .map((r) => r.pdf_path as string);
   if (paths.length > 0) {
-    // Errors from storage cleanup are non-fatal — the rows are already gone
-    // and orphaned objects can be GC'd later.
-    await supabase.storage.from("documents").remove(paths);
+    await removeOrphanedPdfs(paths);
   }
-  return {};
+
+  if (deletedIds.length < wanted.length) {
+    return { error: DOCUMENT_DELETE_DENIED_MESSAGE, deletedIds };
+  }
+  return { deletedIds };
+}
+
+/**
+ * Best-effort storage cleanup after the rows are gone. Errors are swallowed:
+ * the delete itself already succeeded.
+ *
+ * The bucket's delete policy is uploader-only (`<uploader_id>/…` paths), so a
+ * teammate deleting someone else's document could never remove the file with
+ * the user client — the signed PDF stayed in storage forever. The service-role
+ * client is used when configured; it only ever receives paths read from rows
+ * this user was just allowed (by RLS) to delete. A path another document still
+ * points at is kept.
+ */
+async function removeOrphanedPdfs(paths: string[]): Promise<void> {
+  try {
+    const { tryCreateAdminClient } = await import("@/lib/supabase/admin");
+    const client = tryCreateAdminClient() ?? (await createClient());
+    const { data: stillUsed } = await client
+      .from("documents")
+      .select("pdf_path")
+      .in("pdf_path", paths);
+    const keep = new Set(
+      ((stillUsed ?? []) as { pdf_path: string | null }[]).map(
+        (r) => r.pdf_path,
+      ),
+    );
+    const orphaned = paths.filter((p) => !keep.has(p));
+    if (orphaned.length > 0) {
+      await client.storage.from("documents").remove(orphaned);
+    }
+  } catch {
+    // Non-fatal — orphaned objects can be GC'd later.
+  }
 }
 
 export async function setDocumentsStatus(

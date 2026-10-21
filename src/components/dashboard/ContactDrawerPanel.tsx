@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/Skeleton";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
-  triggerAttachmentDownload,
+  downloadAttachmentAs,
   validateAttachmentFile,
 } from "@/lib/allowed-attachments";
 import type { Contact, ContactInput } from "@/lib/db/contact-types";
@@ -237,35 +237,31 @@ function DrawerSection({
     setOpen((o) => !o);
   };
 
-  // The whole header row is the toggle target. Implemented as a div with
-  // role="button" rather than a real <button> because the row contains
-  // its own clickable children (icon, "+ add" pill, chevron); nesting
-  // <button>s is invalid HTML. Children that have their own action
-  // stopPropagation so they don't ALSO fire the toggle.
-  const headerProps = alwaysOpen
-    ? {}
-    : {
-        role: "button" as const,
-        tabIndex: 0,
-        "aria-expanded": isOpen,
-        onClick: toggle,
-        onKeyDown: (e: React.KeyboardEvent) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            toggle();
-          }
-        },
-      };
-
+  // The whole header row is the toggle target, but the row ALSO holds its
+  // own buttons ("+ add" pill, "attach existing"). It used to be a
+  // role="button" div wrapping those — a button inside a button (QA
+  // BUG-012), which screen readers and a11y checkers flag and which
+  // swallows the inner controls' semantics. Now the toggle is a real
+  // <button> stretched over the row (absolute inset-0) and the action
+  // buttons are SIBLINGS layered above it (relative z-10). Same look, same
+  // whole-row click target, no nesting.
   return (
     <div className="overflow-hidden rounded-2xl border border-[var(--color-border-soft)] bg-white shadow-[0_1px_2px_rgba(15,17,21,0.04)]">
       <div
-        {...headerProps}
         className={[
-          "flex w-full select-none items-center justify-between gap-3 px-4 py-3.5 transition-colors",
+          "relative flex w-full select-none items-center justify-between gap-3 px-4 py-3.5 transition-colors",
           alwaysOpen ? "" : "cursor-pointer hover:bg-[var(--color-bg-soft)]",
         ].join(" ")}
       >
+        {!alwaysOpen && (
+          <button
+            type="button"
+            aria-expanded={isOpen}
+            aria-label={count !== undefined ? `${title} (${count})` : title}
+            onClick={toggle}
+            className="absolute inset-0 z-0 cursor-pointer rounded-t-2xl focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-primary)]"
+          />
+        )}
         {/* RTL start: icon + title + count */}
         <div className="flex min-w-0 items-center gap-2.5 text-right">
           <span
@@ -287,7 +283,10 @@ function DrawerSection({
           </div>
         </div>
 
-        {/* RTL end: add pill + chevron */}
+        {/* RTL end: add pill + chevron. Everything not positioned here sits
+            under the stretched toggle, so a click on it toggles; the real
+            action buttons are raised with `relative z-10` to take their own
+            clicks. */}
         <div className="flex shrink-0 items-center gap-2">
           {emptyCta && (
             <button
@@ -298,7 +297,7 @@ function DrawerSection({
                 setOpen(true);
                 emptyCta.onClick();
               }}
-              className="inline-flex items-center gap-1 rounded-full bg-[var(--color-primary-bg)] px-2.5 py-1 text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary)] hover:text-white"
+              className="relative z-10 inline-flex items-center gap-1 rounded-full bg-[var(--color-primary-bg)] px-2.5 py-1 text-[12px] font-semibold text-[var(--color-primary-strong)] transition-colors hover:bg-[var(--color-primary)] hover:text-white"
             >
               <span aria-hidden="true">+</span>
               <span>{emptyCta.label}</span>
@@ -318,7 +317,7 @@ function DrawerSection({
               // chain icon that users were mistaking for an unlink
               // affordance. Ghost / bordered chrome distinguishes it
               // from the filled primary "+ create" pill to its right.
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--color-border)] bg-white px-2.5 py-1 text-[12px] font-semibold text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
+              className="relative z-10 inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--color-border)] bg-white px-2.5 py-1 text-[12px] font-semibold text-[var(--color-fg-muted)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-strong)]"
             >
               <LinkChainGlyph />
               <span>צרף קיים</span>
@@ -777,8 +776,24 @@ export function ContactDrawerPanel({
     });
   }, []);
 
+  // The delete waiting out its undo window. QA BUG-007 (same pattern as
+  // tasks): a second delete, or the drawer closing, used to CLEAR this timer,
+  // so the earlier delete was never sent. Now both send it at once instead —
+  // a pending delete is only ever committed or undone, never dropped.
+  const pendingActivityCommitRef = React.useRef<(() => void) | null>(null);
+  const flushPendingActivityDelete = React.useCallback(() => {
+    if (pendingActivityDeleteRef.current) {
+      clearTimeout(pendingActivityDeleteRef.current);
+      pendingActivityDeleteRef.current = null;
+    }
+    const commit = pendingActivityCommitRef.current;
+    pendingActivityCommitRef.current = null;
+    commit?.();
+  }, []);
+
   const deleteActivity = React.useCallback(
     (activity: ContactActivity) => {
+      flushPendingActivityDelete();
       setData((prev) =>
         prev
           ? {
@@ -790,21 +805,25 @@ export function ContactDrawerPanel({
       setConfirmDeleteActId(null);
       onSuccessToast("הפעולה בוצעה בהצלחה", true);
 
-      if (pendingActivityDeleteRef.current) {
-        clearTimeout(pendingActivityDeleteRef.current);
-      }
-
       const token = ++activityUndoTokenRef.current;
-      pendingActivityDeleteRef.current = setTimeout(() => {
-        pendingActivityDeleteRef.current = null;
-        undoRef.current = null;
-        void deleteContactActivityAction(activity.id).then((res) => {
-          if (res.error) {
+      pendingActivityCommitRef.current = () => {
+        if (activityUndoTokenRef.current === token) undoRef.current = null;
+        void deleteContactActivityAction(activity.id)
+          .then((res) => {
+            if (res.error) {
+              restoreActivity(activity);
+              onErrorToast(res.error);
+            }
+          })
+          .catch(() => {
             restoreActivity(activity);
-            onErrorToast(res.error);
-          }
-        });
-      }, UNDO_MS);
+            onErrorToast("מחיקת התיעוד נכשלה. נסו שוב.");
+          });
+      };
+      pendingActivityDeleteRef.current = setTimeout(
+        flushPendingActivityDelete,
+        UNDO_MS,
+      );
 
       undoRef.current = () => {
         if (activityUndoTokenRef.current !== token) return;
@@ -812,21 +831,27 @@ export function ContactDrawerPanel({
           clearTimeout(pendingActivityDeleteRef.current);
           pendingActivityDeleteRef.current = null;
         }
+        pendingActivityCommitRef.current = null;
         restoreActivity(activity);
         undoRef.current = null;
       };
     },
-    [onSuccessToast, onErrorToast, restoreActivity, undoRef],
+    [
+      flushPendingActivityDelete,
+      onSuccessToast,
+      onErrorToast,
+      restoreActivity,
+      undoRef,
+    ],
   );
 
+  // Closing the drawer sends a pending delete now rather than dropping it.
   React.useEffect(
     () => () => {
       activityUndoTokenRef.current += 1;
-      if (pendingActivityDeleteRef.current) {
-        clearTimeout(pendingActivityDeleteRef.current);
-      }
+      flushPendingActivityDelete();
     },
-    [],
+    [flushPendingActivityDelete],
   );
 
   const reloadSeq = React.useRef(0);
@@ -862,6 +887,11 @@ export function ContactDrawerPanel({
   }, []);
 
   const uploadFiles = async (files: FileList | File[]) => {
+    // Failures are reported through the error toast, NOT `setLoadErr`: the
+    // reload below resolves with `setLoadErr(null)`, so an inline error set
+    // here was wiped a moment later — which is why a failed upload (e.g. a
+    // Hebrew filename) looked like nothing happened at all.
+    const failures: string[] = [];
     let anyError = false;
     for (const f of Array.from(files)) {
       // Spec 8 — type/size guard runs after the input has handed the
@@ -869,23 +899,35 @@ export function ContactDrawerPanel({
       // it; some webviews bypass it).
       const reject = validateAttachmentFile(f);
       if (reject) {
-        setLoadErr(reject);
-        anyError = true;
+        failures.push(`"${f.name}": ${reject}`);
         continue;
       }
       const fd = new FormData();
       fd.set("file", f);
-      const r = await uploadContactDocumentAction(contact.id, fd);
-      if (r.error) {
-        setLoadErr(r.error);
+      let r: Awaited<ReturnType<typeof uploadContactDocumentAction>>;
+      try {
+        r = await uploadContactDocumentAction(contact.id, fd);
+      } catch {
+        // Network drop / request body over the platform limit — the
+        // action never answered.
+        r = { error: "העלאת הקובץ נכשלה. נסו שוב." };
+      }
+      if (r.error || !r.data) {
+        failures.push(`"${f.name}": ${r.error ?? "העלאת הקובץ נכשלה"}`);
         anyError = true;
-      } else if (r.data) {
+      } else {
         appendDocument(r.data);
       }
     }
-    // Only refetch if something went wrong — successful uploads are already
-    // reflected via the optimistic `appendDocument` patches above. Skipping
-    // the reload keeps scroll position and avoids the flash of stale data.
+    if (failures.length === 1) {
+      onErrorToast(`לא ניתן להעלות את הקובץ ${failures[0]}`);
+    } else if (failures.length > 1) {
+      onErrorToast(`${failures.length} קבצים לא הועלו. ${failures[0]}`);
+    }
+    // Only refetch if a server call went wrong — successful uploads are
+    // already reflected via the optimistic `appendDocument` patches above.
+    // Skipping the reload keeps scroll position and avoids the flash of
+    // stale data.
     if (anyError) reload();
   };
 
@@ -1704,7 +1746,9 @@ export function ContactDrawerPanel({
                     setLoadErr(res.error ?? "הורדת הקובץ נכשלה");
                     return;
                   }
-                  triggerAttachmentDownload(res.url, d.fileName);
+                  // Saved under the original (Hebrew-safe) name, not the
+                  // internal storage key.
+                  void downloadAttachmentAs(res.url, d.fileName);
                 }}
                 onUnlink={() => {
                   setData((prev) =>
@@ -2142,7 +2186,25 @@ export function ContactDrawerPanel({
 
       {prompt && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/30 p-4">
+          {/* QA BUG-012 — announced as a dialog, with named fields (a
+              placeholder alone is not a label) and Escape to back out. */}
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              prompt === "process"
+                ? "פרויקט חדש"
+                : prompt === "meeting"
+                  ? "פגישה חדשה"
+                  : "פרויקט מקושר"
+            }
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setPrompt(null);
+                setPromptValue("");
+                setPromptSubtitle("");
+              }
+            }}
             className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl"
             dir="rtl"
           >
@@ -2157,6 +2219,7 @@ export function ContactDrawerPanel({
               value={promptValue}
               onChange={(e) => setPromptValue(e.target.value)}
               placeholder="כותרת"
+              aria-label="כותרת"
               className="mb-2 w-full rounded-xl border border-[var(--color-border-soft)] px-3 py-2.5 text-[14px] outline-none focus:border-[var(--color-primary)]"
               autoFocus
               onKeyDown={(e) => {
@@ -2168,6 +2231,7 @@ export function ContactDrawerPanel({
                 value={promptSubtitle}
                 onChange={(e) => setPromptSubtitle(e.target.value)}
                 placeholder="תיאור (אופציונלי)"
+                aria-label="תיאור (אופציונלי)"
                 className="w-full rounded-xl border border-[var(--color-border-soft)] px-3 py-2.5 text-[14px] outline-none focus:border-[var(--color-primary)]"
               />
             )}
@@ -2692,6 +2756,7 @@ function AttachExistingPicker({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="חפש לפי שם או פרט נוסף…"
+            aria-label="חיפוש לפי שם או פרט נוסף"
             className="h-10 w-full rounded-xl bg-[var(--color-bg-soft)] px-3 text-right text-[14px] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-1 focus:ring-[var(--color-primary)]"
           />
         </div>

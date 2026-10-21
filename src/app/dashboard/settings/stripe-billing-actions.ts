@@ -38,9 +38,8 @@ import {
   findLiveSubscription,
   persistSubscription,
   readSubscription,
-  syncStripeSeats,
 } from "@/lib/stripe/subscription";
-import { teamActiveSeats } from "@/lib/entitlements/seats";
+import { reconcileTeamSeats } from "@/lib/billing/seat-sync";
 import { trialAlreadyUsed } from "@/lib/billing/team-scope";
 import { resolveProductIdentifier } from "@/lib/tranzila/config";
 import { planListAmount } from "@/lib/stripe/config";
@@ -418,41 +417,7 @@ export async function syncSeatsAction(): Promise<{
   const admin = tryCreateAdminClient();
   if (!admin) return { error: "השירות אינו זמין כרגע." };
 
-  const seats = await teamActiveSeats(admin, target.teamId);
-
-  const { data: sub } = await admin
-    .from("billing_subscriptions")
-    .select("seats, cadence, stripe_subscription_id")
-    .eq("team_id", target.teamId)
-    .maybeSingle<{
-      seats: number | null;
-      cadence: string | null;
-      stripe_subscription_id: string | null;
-    }>();
-
-  if (!sub) return { seats, changed: false };
-  if ((sub.seats ?? 1) === seats) return { seats, changed: false };
-
-  if (isStripeConfigured() && sub.stripe_subscription_id) {
-    const cadence: Cadence = sub.cadence === "yearly" ? "yearly" : "monthly";
-    const res = await syncStripeSeats(
-      sub.stripe_subscription_id,
-      cadence,
-      seats,
-    );
-    // Do NOT store the new count when the provider rejected it: the stored
-    // value is "what we last told the provider", and lying about that is how
-    // a workspace ends up permanently under-billed with nothing to detect it.
-    if (res.error) return { error: "עדכון מספר המשתמשים בחיוב נכשל." };
-  }
-
-  const { error } = await admin
-    .from("billing_subscriptions")
-    .update({ seats })
-    .eq("team_id", target.teamId);
-  if (error) return { error: error.message };
-
-  revalidatePath("/dashboard/settings");
-  revalidatePath("/dashboard/users");
-  return { seats, changed: true };
+  // BUG-005 — the recount/compare/push/store sequence lives in one place so
+  // the accept-invitation and team-dialog paths reconcile identically.
+  return reconcileTeamSeats(admin, target.teamId);
 }

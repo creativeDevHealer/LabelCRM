@@ -54,7 +54,7 @@ import {
 import { renderActivityBody } from "@/lib/render-mentions";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
-  triggerAttachmentDownload,
+  downloadAttachmentAs,
   validateAttachmentFile,
 } from "@/lib/allowed-attachments";
 import { TaskFormDialog } from "@/components/dashboard/TasksView";
@@ -898,13 +898,14 @@ export function PipelineItemDrawer({
                     </a>
                     <div className="flex shrink-0 items-center gap-1">
                       {/* Spec 8 — Download action. Forces a save-as
-                          via `triggerAttachmentDownload` rather than
-                          relying on the browser's default open-inline
-                          behavior for PDFs / images. */}
+                          rather than relying on the browser's default
+                          open-inline behavior for PDFs / images, and
+                          saves under the original name (the storage
+                          key is an internal ASCII id). */}
                       <button
                         type="button"
                         onClick={() =>
-                          triggerAttachmentDownload(a.url, a.name)
+                          void downloadAttachmentAs(a.url, a.name)
                         }
                         aria-label={`הורד ${a.name}`}
                         title="הורד"

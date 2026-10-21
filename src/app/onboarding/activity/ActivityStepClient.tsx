@@ -60,7 +60,14 @@ const LEAD_SOURCES: OptionCardData[] = [
   { value: "other", label: "אחר" },
 ];
 
-export function ActivityStepClient({ userId }: { userId: string }) {
+export function ActivityStepClient({
+  userId,
+  signedIn,
+}: {
+  userId: string;
+  /** No account yet → "next" goes to Sign Up (Dev Corrections 13). */
+  signedIn: boolean;
+}) {
   const router = useRouter();
   const [hydrated, setHydrated] = React.useState(false);
   const [clientVolume, setClientVolume] = React.useState<string | null>(
@@ -107,7 +114,12 @@ export function ActivityStepClient({ userId }: { userId: string }) {
     if (leadSources.includes("other") && !leadSourceOther.trim()) {
       return setError("יש לרשום מקור ליד מותאם אישית");
     }
-    startTransition(() => router.push("/onboarding/migration"));
+    // Dev Corrections 13 — Sign Up sits between the questions and the
+    // import; an existing session (e.g. Google sign-in from a direct link)
+    // skips it.
+    startTransition(() =>
+      router.push(signedIn ? "/onboarding/migration" : "/signup"),
+    );
   };
 
   return (

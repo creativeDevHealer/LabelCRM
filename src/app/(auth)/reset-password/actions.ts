@@ -12,10 +12,10 @@ export async function updatePassword(
   const confirm = String(formData.get("confirm") ?? "");
 
   if (password.length < 8) {
-    return { error: "הסיסמא חייבת להכיל לפחות 8 תווים" };
+    return { error: "הסיסמה חייבת להכיל לפחות 8 תווים" };
   }
   if (password !== confirm) {
-    return { error: "נראה שהסיסמא שאימתת שונה והסיסמא שלך" };
+    return { error: "נראה שהסיסמה שאימתת שונה והסיסמה שלך" };
   }
 
   const supabase = await createClient();

@@ -3,6 +3,7 @@
 import * as React from "react";
 import { updateNotificationsAction } from "@/app/dashboard/settings/actions";
 import { ButtonSpinner } from "@/components/ui/Spinner";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import type {
   NotificationPreferences,
   NotificationPreferencesInput,
@@ -31,8 +32,8 @@ export function NotificationsTab({
   const [draft, setDraft] = React.useState<NotificationPreferences>(initial);
   const [saved, setSaved] = React.useState<NotificationPreferences>(initial);
   const [saving, setSaving] = React.useState(false);
-  const [savedAt, setSavedAt] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const { toast, showToast, dismissToast } = useToast();
 
   // Dirty = any field in the draft diverges from the last saved version.
   // Compared via JSON since the prefs object is a small flat shape and
@@ -48,19 +49,31 @@ export function NotificationsTab({
   const handleSave = async () => {
     setSaving(true);
     setError(null);
-    const res = await updateNotificationsAction(draft);
+    let res: Awaited<ReturnType<typeof updateNotificationsAction>>;
+    try {
+      res = await updateNotificationsAction(draft);
+    } catch {
+      // The action never answered (network drop) — surface it instead of
+      // leaving the spinner running.
+      res = { error: "שמירת השינויים נכשלה. נסו שוב." };
+    }
     setSaving(false);
     if (res.error || !res.data) {
-      setError(res.error ?? "שמירה נכשלה");
+      const msg = res.error ?? "שמירת השינויים נכשלה. נסו שוב.";
+      setError(msg);
+      showToast({ message: msg, variant: "error" });
       return;
     }
     setSaved(res.data);
     setDraft(res.data);
-    setSavedAt(Date.now());
+    showToast("השינויים נשמרו בהצלחה");
   };
 
   return (
     <div className="space-y-6 p-4 sm:p-8">
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           הגדרות התראות
@@ -119,13 +132,11 @@ export function NotificationsTab({
           button on the visual left. Same pattern as the General tab so
           both surfaces feel like one system. */}
       <div className="flex items-center justify-between pt-2">
+        {/* Success is confirmed by the toast; a failure also stays here
+            after the toast fades. */}
         {error ? (
-          <span className="text-[13px] font-medium text-[#FF2056]">
+          <span role="alert" className="text-[13px] font-medium text-[#FF2056]">
             {error}
-          </span>
-        ) : savedAt && !dirty ? (
-          <span className="text-[13px] font-medium text-[var(--color-primary-strong)]">
-            השינויים נשמרו
           </span>
         ) : (
           <span />
@@ -201,7 +212,8 @@ function NotificationCard({
           <button
             type="button"
             onClick={() => setOpen((o) => !o)}
-            aria-label={open ? "כווץ" : "הרחב"}
+            aria-expanded={open}
+            aria-label={`אפשרויות: ${title}`}
             className="grid h-7 w-7 place-items-center rounded-lg text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-bg-soft)] hover:text-[var(--color-fg)]"
           >
             <svg
@@ -222,7 +234,11 @@ function NotificationCard({
               <path d="m6 9 6 6 6-6" />
             </svg>
           </button>
-          <ToggleSwitch checked={enabled} onChange={onEnabledChange} />
+          <ToggleSwitch
+            checked={enabled}
+            onChange={onEnabledChange}
+            label={title}
+          />
         </div>
       </div>
 
@@ -241,6 +257,7 @@ function NotificationCard({
                 checked={opt.checked}
                 onChange={opt.onChange}
                 disabled={!enabled}
+                label={opt.label}
               />
               <span>{opt.label}</span>
             </label>
@@ -251,18 +268,25 @@ function NotificationCard({
   );
 }
 
+// QA BUG-012 — this rendered as a nameless toggle button (aria-pressed, no
+// label), so a screen reader announced only "toggle button, pressed". It is a
+// switch, and it is named after the card it controls.
 function ToggleSwitch({
   checked,
   onChange,
+  label,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
+  label: string;
 }) {
   return (
     <button
       type="button"
+      role="switch"
       onClick={() => onChange(!checked)}
-      aria-pressed={checked}
+      aria-checked={checked}
+      aria-label={label}
       className={[
         "relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors",
         checked ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]",
@@ -286,16 +310,22 @@ function Checkbox({
   checked,
   onChange,
   disabled,
+  label,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
+  /** Explicit name. The wrapping <label> also names it in browsers, but
+   *  accessibility checkers do not credit a label around a role="checkbox"
+   *  button (QA BUG-012). */
+  label: string;
 }) {
   return (
     <button
       type="button"
       role="checkbox"
       aria-checked={checked}
+      aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={[

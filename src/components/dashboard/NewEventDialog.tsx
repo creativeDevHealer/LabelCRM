@@ -14,7 +14,14 @@ import { SpinnerIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { DatePickerField } from "@/components/ui/DatePickerField";
-import { TimePickerField } from "@/components/ui/TimePickerField";
+import {
+  DEFAULT_EVENT_DURATION_MIN,
+  defaultEventStart,
+  isValidTimeRange,
+  minutesToTime,
+  parseTimeInput,
+  shiftEndForNewStart,
+} from "@/lib/calendar/event-time";
 import type { Contact } from "@/lib/db/contact-types";
 import { assignableMembers, type PersonOption } from "@/lib/db/team-types";
 import { listActiveTeamMembersAction } from "@/app/dashboard/users/actions";
@@ -92,7 +99,10 @@ export function NewEventDialog({
    *  this list just gives users a quick path to add existing people
    *  by name instead of typing their email from memory. */
   contacts?: Contact[];
-  initial: { start: Date };
+  /** Create-mode seed. `start` is normalised by defaultEventStart (a bare
+   *  day at 00:00 becomes a sensible hour) unless `exact` — a clicked
+   *  time slot, used verbatim even when it is the 00:00 row. */
+  initial: { start: Date; exact?: boolean };
   /** Pre-filled value for the "linked entity" field. Used by the contact
    *  drawer's "Schedule Meeting" quick action so the new meeting is
    *  immediately tied to that contact's name. */
@@ -168,18 +178,26 @@ export function NewEventDialog({
     input: NewEventTaskInput,
   ) => Promise<{ error?: string } | void> | { error?: string } | void;
 }) {
-  // Seed start/end from `initialValues` (edit mode) when present,
-  // otherwise fall back to `initial.start` (create mode default).
-  const seedStart = initialValues?.startsAt
-    ? new Date(initialValues.startsAt)
-    : initial.start;
-  const seedEnd = initialValues?.endsAt
-    ? new Date(initialValues.endsAt)
-    : (() => {
-        const d = new Date(initial.start);
-        d.setHours(d.getHours() + 1);
-        return d;
-      })();
+  // Seed start/end from `initialValues` (edit mode) when present.
+  // Create mode normalises `initial.start`: callers seed a bare day at
+  // 00:00 from the month grid and the "יצירת אירוע" buttons, which used to
+  // open the dialog at 00:00–01:00 — defaultEventStart turns that into the
+  // next full hour (today) or 09:00 (other days), and keeps clicked slots.
+  // Computed once: it reads the clock.
+  const [{ seedStart, seedEndTime }] = React.useState(() => {
+    const start = initialValues?.startsAt
+      ? new Date(initialValues.startsAt)
+      : initial.exact
+        ? new Date(initial.start)
+        : defaultEventStart(initial.start);
+    const startMin = start.getHours() * 60 + start.getMinutes();
+    // Same-day end: +1h, clamped to 23:59 (setHours(+1) on a 23:00 start
+    // used to wrap to "00:00" — an end before the start).
+    const endTime = initialValues?.endsAt
+      ? toTimeInput(new Date(initialValues.endsAt))
+      : minutesToTime(startMin + DEFAULT_EVENT_DURATION_MIN);
+    return { seedStart: start, seedEndTime: endTime };
+  });
   const isEdit = !!editingEventId;
   const [confirmingDelete, setConfirmingDelete] = React.useState(false);
 
@@ -196,8 +214,16 @@ export function NewEventDialog({
   );
   const [dateStr, setDateStr] = React.useState(toDateInput(seedStart));
   const [startTime, setStartTime] = React.useState(toTimeInput(seedStart));
-  const [endTime, setEndTime] = React.useState(toTimeInput(seedEnd));
+  const [endTime, setEndTime] = React.useState(seedEndTime);
+  // Moving the start drags the end along, keeping the meeting's length —
+  // the old picker left a 10:00–11:00 meeting at 14:00–11:00.
+  const changeStartTime = (next: string) => {
+    setEndTime((prevEnd) => shiftEndForNewStart(startTime, prevEnd, next));
+    setStartTime(next);
+  };
   const [allDay, setAllDay] = React.useState(initialValues?.allDay ?? false);
+  // Live hint on the end field; submit() still enforces the same rule.
+  const timeRangeInvalid = !allDay && !isValidTimeRange(startTime, endTime);
   const [reminderMinutes, setReminderMinutes] = React.useState(
     initialValues?.reminderMinutes ?? 30,
   );
@@ -315,7 +341,7 @@ export function NewEventDialog({
       allDay ? "23:59" : endTime,
     );
     if (endDate.getTime() <= startDate.getTime()) {
-      setError("שעת סיום חייבת להיות אחרי שעת ההתחלה");
+      setError("שעת הסיום חייבת להיות אחרי שעת ההתחלה");
       return;
     }
     setSubmitting(true);
@@ -434,49 +460,52 @@ export function NewEventDialog({
               start), then start time, "-", end time on the LEFT. DOM
               order matches that order so RTL flex puts each item in the
               right visual slot. */}
-          {/* Date + time row. The single DatePickerField below replaces
-              the legacy native <input type="date"> + two <input type="time">
-              trio. It exposes ONE pill that opens the project-wide
-              popover for date+time selection; the end-time keeps its
-              own small picker so the user can independently shorten
-              or extend the meeting. */}
+          {/* Date + time row (BUG-010). The date keeps the project-wide
+              picker popover; start and end are plain typeable time fields
+              — any minute (10:15, 14:47), not just the old half-hour slot
+              list. On phones the date takes its own line so both time
+              fields stay wide enough to tap. */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className={CLEAN_DATE_PILL_WRAP}>
+            <div className={`${CLEAN_DATE_PILL_WRAP} basis-full sm:basis-0`}>
               <DatePickerField
-                value={
-                  allDay
-                    ? dateStr
-                    : dateStr
-                      ? `${dateStr}T${startTime || "09:00"}`
-                      : null
-                }
-                withTime={!allDay}
+                value={dateStr || null}
+                withTime={false}
                 hideTimeToggle
                 onChange={(iso) => {
-                  if (!iso) {
-                    setDateStr("");
-                    return;
-                  }
-                  if (iso.includes("T")) {
-                    const [d, t] = iso.split("T");
-                    setDateStr(d);
-                    setStartTime((t ?? "").slice(0, 5));
-                  } else {
-                    setDateStr(iso);
-                  }
+                  // Date-only: the time lives in the fields beside it.
+                  setDateStr(iso ? iso.split("T")[0] : "");
                 }}
-                placeholder="בחר תאריך ושעת התחלה"
+                placeholder="בחר תאריך"
+                ariaLabel="תאריך"
               />
             </div>
-            <span className="text-[14px] text-[var(--color-fg-subtle)]">-</span>
-            <TimePickerField
-              value={endTime}
-              onChange={setEndTime}
-              disabled={allDay}
-              placeholder="שעת סיום"
-              className="inline-flex h-11 min-w-[100px] items-center justify-center gap-1.5 rounded-xl bg-[var(--color-bg-soft)] px-3 text-[14px] font-medium text-[var(--color-fg)] outline-none disabled:opacity-50"
-            />
+            {!allDay && (
+              <div className="flex flex-1 items-center gap-2 sm:flex-none">
+                <TimeTextField
+                  value={startTime}
+                  onCommit={changeStartTime}
+                  ariaLabel="שעת התחלה"
+                />
+                <span
+                  aria-hidden="true"
+                  className="text-[14px] text-[var(--color-fg-subtle)]"
+                >
+                  -
+                </span>
+                <TimeTextField
+                  value={endTime}
+                  onCommit={setEndTime}
+                  ariaLabel="שעת סיום"
+                  invalid={timeRangeInvalid}
+                />
+              </div>
+            )}
           </div>
+          {timeRangeInvalid && (
+            <p role="alert" className="text-[12.5px] font-medium text-[#FF2056]">
+              שעת הסיום חייבת להיות אחרי שעת ההתחלה
+            </p>
+          )}
 
           {/* Recurrence + all-day — clustered on the RTL start (visual
               right) so the check indicator sits IMMEDIATELY left of the
@@ -845,6 +874,81 @@ export function NewEventDialog({
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Typeable "HH:MM" field for the event start/end (BUG-010). Replaces the
+ * half-hour dropdown: people type the exact time. Accepts "10:15", "1015",
+ * "9", "9.30" (see parseTimeInput) — the iOS numeric keypad has no colon,
+ * hence the digit-only forms. A complete 4-digit / HH:MM entry commits as
+ * you type, so the end field follows the start immediately; anything else
+ * commits on blur / Enter, and an unparseable entry reverts.
+ */
+function TimeTextField({
+  value,
+  onCommit,
+  ariaLabel,
+  invalid = false,
+}: {
+  value: string;
+  onCommit: (next: string) => void;
+  ariaLabel: string;
+  invalid?: boolean;
+}) {
+  const [draft, setDraft] = React.useState(value);
+  // Re-sync when the value changes from outside (start moved → end shifted).
+  const [seen, setSeen] = React.useState(value);
+  if (value !== seen) {
+    setSeen(value);
+    setDraft(value);
+  }
+
+  const commit = () => {
+    const parsed = parseTimeInput(draft);
+    if (parsed) {
+      setDraft(parsed);
+      if (parsed !== value) onCommit(parsed);
+    } else {
+      setDraft(value);
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      autoComplete="off"
+      enterKeyHint="done"
+      dir="ltr"
+      maxLength={5}
+      value={draft}
+      placeholder="--:--"
+      aria-label={ariaLabel}
+      aria-invalid={invalid || undefined}
+      onChange={(e) => {
+        const raw = e.target.value.replace(/[^\d:.,]/g, "");
+        setDraft(raw);
+        if (/^\d{1,2}[:.,]\d{2}$/.test(raw) || /^\d{4}$/.test(raw)) {
+          const parsed = parseTimeInput(raw);
+          if (parsed && parsed !== value) onCommit(parsed);
+        }
+      }}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        }
+      }}
+      onFocus={(e) => e.currentTarget.select()}
+      className={[
+        "h-11 w-full min-w-0 rounded-xl bg-[var(--color-bg-soft)] px-2 text-center text-[16px] font-medium tabular-nums text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:ring-2 sm:w-[84px] sm:text-[14px]",
+        invalid
+          ? "ring-2 ring-[#FF2056] focus:ring-[#FF2056]"
+          : "focus:ring-[var(--color-primary)]",
+      ].join(" ")}
+    />
   );
 }
 

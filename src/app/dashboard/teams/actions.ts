@@ -29,6 +29,7 @@ import {
   sendInvitationEmail,
 } from "@/lib/teams/send-invitation-email";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
+import { reconcileTeamSeatsBestEffort } from "@/lib/billing/seat-sync";
 
 /* ===========================================================================
  * Server actions exposed to client components for the team-management UX.
@@ -141,6 +142,12 @@ export async function switchTeamAction(teamId: string): Promise<{
   return { ok: true };
 }
 
+/** An ILIKE pattern matching `value` exactly, case-insensitively. Roster
+ *  emails are stored as typed, invitations lowercased. */
+function likeExact(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
 /* ---------------------------------------------------------------------------
  * Invitation creation — admin sends an email to invite someone.
  * ------------------------------------------------------------------------- */
@@ -208,19 +215,40 @@ export async function createInvitationAction(input: {
           .eq("id", input.roleId)
           .maybeSingle<{ name: string }>()
       : { data: null };
-    const { error: rosterErr } = await supabase.from("team_members").upsert(
-      {
-        workspace_user_id: team.owner_user_id,
-        email,
-        full_name: "",
-        role_id: input.roleId,
-        role_name: role?.name ?? "",
-        status: "pending",
-      },
-      { onConflict: "workspace_user_id,email", ignoreDuplicates: false },
-    );
+    // BUG-005 — this used to be an upsert on `workspace_user_id,email`. The
+    // only unique index is on `(workspace_user_id, lower(email)) WHERE
+    // email <> ''`, which ON CONFLICT cannot infer from those columns, so
+    // every call failed and only logged. The row the add-user dialog had just
+    // inserted as 'active' therefore stayed 'active' — and billed a seat for
+    // someone who had not accepted. Look the row up instead.
+    const { data: existing } = await supabase
+      .from("team_members")
+      .select("id, status")
+      .eq("workspace_user_id", team.owner_user_id)
+      .ilike("email", likeExact(email))
+      .maybeSingle<{ id: string; status: string }>();
+    const { error: rosterErr } = existing
+      ? await supabase
+          .from("team_members")
+          .update({
+            role_id: input.roleId,
+            role_name: role?.name ?? "",
+            // Someone already active on this owner's roster (a member of
+            // another of their teams) stays active: flipping them to pending
+            // would end the memberships they already hold.
+            ...(existing.status === "active" ? {} : { status: "pending" }),
+          })
+          .eq("id", existing.id)
+      : await supabase.from("team_members").insert({
+          workspace_user_id: team.owner_user_id,
+          email,
+          full_name: "",
+          role_id: input.roleId,
+          role_name: role?.name ?? "",
+          status: "pending",
+        });
     if (rosterErr) {
-      console.error("[teams] roster upsert failed", rosterErr.message);
+      console.error("[teams] roster write failed", rosterErr.message);
     }
   }
 
@@ -259,9 +287,65 @@ export async function createInvitationAction(input: {
 export async function revokeInvitationAction(id: string): Promise<{ error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const supabase = await createClient();
+  const { data: inv } = await supabase
+    .from("team_invitations")
+    .select("team_id, email")
+    .eq("id", id)
+    .maybeSingle<{ team_id: string; email: string }>();
   const res = await revokeInvitation(id);
+  if (!res.error && inv) {
+    // BUG-005 — the invitee's roster row was created as 'pending' with the
+    // invitation. Once nothing is outstanding for them it is an orphan that
+    // would sit on User Management forever, so it goes with the invitation.
+    await dropOrphanedPendingRosterRow(inv.team_id, inv.email);
+    await reconcileTeamSeatsBestEffort(inv.team_id);
+  }
   revalidatePath("/dashboard/users");
   return res;
+}
+
+/** Delete the owner's 'pending' roster row for this email when none of the
+ *  owner's teams still has an outstanding invitation for it. Never touches
+ *  an active row. Best-effort. */
+async function dropOrphanedPendingRosterRow(
+  teamId: string,
+  email: string,
+): Promise<void> {
+  try {
+    const supabase = await createClient();
+    const { data: team } = await supabase
+      .from("teams")
+      .select("owner_user_id")
+      .eq("id", teamId)
+      .maybeSingle<{ owner_user_id: string }>();
+    if (!team) return;
+    const { data: owned } = await supabase
+      .from("teams")
+      .select("id")
+      .eq("owner_user_id", team.owner_user_id);
+    const teamIds = ((owned ?? []) as { id: string }[]).map((t) => t.id);
+    const { data: still } = await supabase
+      .from("team_invitations")
+      .select("id")
+      .in("team_id", teamIds.length ? teamIds : [teamId])
+      .eq("email_lower", email.trim().toLowerCase())
+      .is("accepted_at", null)
+      .is("revoked_at", null)
+      .limit(1);
+    if ((still ?? []).length > 0) return;
+    await supabase
+      .from("team_members")
+      .delete()
+      .eq("workspace_user_id", team.owner_user_id)
+      .eq("status", "pending")
+      .ilike("email", likeExact(email.trim()));
+  } catch (err) {
+    console.error(
+      "[teams] pending roster cleanup failed",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 export async function acceptInvitationAction(token: string): Promise<{
@@ -347,8 +431,60 @@ export async function removeTeamMemberAction(input: {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await removeMembership(input);
+  if (!res.error) {
+    // BUG-005 — losing the membership ends access, but the roster row stayed
+    // 'active' and kept billing a seat for someone who can no longer sign
+    // in. Deactivate it once they hold no membership in any of the owner's
+    // teams (the roster is per owner, so a member of a sibling team is
+    // still a user).
+    await deactivateRosterRowIfGone(input.teamId, input.userId);
+    await reconcileTeamSeatsBestEffort(input.teamId);
+  }
   revalidatePath("/dashboard/users");
   return res;
+}
+
+/** Owner-session best-effort: mark the removed member's roster row
+ *  'suspended' when they have no membership left in the owner's teams. RLS
+ *  limits the roster write to the owner, which is who calls this. */
+async function deactivateRosterRowIfGone(
+  teamId: string,
+  userId: string,
+): Promise<void> {
+  try {
+    const supabase = await createClient();
+    const { data: team } = await supabase
+      .from("teams")
+      .select("owner_user_id")
+      .eq("id", teamId)
+      .maybeSingle<{ owner_user_id: string }>();
+    if (!team || team.owner_user_id === userId) return;
+    const { data: owned } = await supabase
+      .from("teams")
+      .select("id")
+      .eq("owner_user_id", team.owner_user_id);
+    const teamIds = ((owned ?? []) as { id: string }[]).map((t) => t.id);
+    if (teamIds.length) {
+      const { data: left } = await supabase
+        .from("team_memberships")
+        .select("id")
+        .eq("user_id", userId)
+        .in("team_id", teamIds)
+        .limit(1);
+      if ((left ?? []).length > 0) return;
+    }
+    await supabase
+      .from("team_members")
+      .update({ status: "suspended", removed_at: new Date().toISOString() })
+      .eq("workspace_user_id", team.owner_user_id)
+      .eq("user_id", userId)
+      .eq("status", "active");
+  } catch (err) {
+    console.error(
+      "[teams] roster deactivate failed",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
 }
 
 /** Rename a team (RLS: owner only). */

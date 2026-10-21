@@ -316,6 +316,23 @@ const contactColumnType = (
   return CONTACT_COLUMN_TYPES[key] ?? "text";
 };
 
+/** Value-picker options for the advanced filter's dropdown columns. Option
+ *  values are what `contactCellText` returns for the column — the type's
+ *  LABEL (it renders "שיתוף פעולה", not "קולגה") and the status name —
+ *  since that is the text the evaluator compares against. */
+const contactFilterOptions = (
+  key: string,
+  statusNames: readonly string[],
+): { value: string; label: string }[] | undefined => {
+  if (key === "type") {
+    return CONTACT_TYPES.map((o) => ({ value: o.label, label: o.label }));
+  }
+  if (key === "status") {
+    return statusNames.map((s) => ({ value: s, label: s }));
+  }
+  return undefined;
+};
+
 /** Recursively prune any leaf condition whose `column` matches the given
  *  key. Used when a custom field is deleted — we don't want orphan
  *  conditions referencing a vanished column. */
@@ -2012,6 +2029,9 @@ export function ContactsView({
                     value: c.key,
                     label: c.label,
                     type: contactColumnType(c.key, customFields),
+                    // QA BUG-002 — the dropdown columns' value pickers were
+                    // never given options ("אין אפשרויות").
+                    options: contactFilterOptions(c.key, statusNames),
                   })),
                   ...CONTACT_FORM_FIELD_COLUMNS.map<FilterColumnDef<string>>(
                     (c) => ({

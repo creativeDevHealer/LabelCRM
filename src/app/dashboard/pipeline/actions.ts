@@ -341,13 +341,11 @@ export async function uploadItemAttachmentAction(
   const rejected = serverValidateAttachment(file);
   if (rejected) return { error: rejected };
   const buffer = await file.arrayBuffer();
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const up = await uploadItemAttachmentFile(
     itemId,
     buffer,
     file.name,
     file.type || "application/octet-stream",
-    stamp,
   );
   if (up.error || !up.url) return { error: up.error ?? "העלאה נכשלה" };
   const res = await createItemAttachment(itemId, {

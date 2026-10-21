@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   OPS_BY_TYPE,
+  defaultOpForType,
   defaultValueForOp,
   valueShape,
   type FilterColumnDef,
@@ -262,13 +263,18 @@ function ConditionEditor<C extends string>({
   const colType = colDef?.type ?? condition.type;
   const ops = OPS_BY_TYPE[colType];
 
-  // Column change resets the operator + value to the new type's defaults.
+  // Column change resets the value; the operator survives only when the NEW
+  // column's type offers it. (QA BUG-002 — this used to test the OLD
+  // column's catalog, so text → "סוג איש קשר" kept "מכיל" on a dropdown
+  // column, which the evaluator matched against nothing: the table emptied
+  // the moment the column was picked.)
   const handleColumn = (nextCol: C) => {
     const def = columnDefs.find((c) => c.value === nextCol);
     if (!def) return;
-    const nextOp = ops.includes(condition.op)
+    const nextOps = OPS_BY_TYPE[def.type];
+    const nextOp = nextOps.includes(condition.op)
       ? condition.op
-      : OPS_BY_TYPE[def.type][0];
+      : defaultOpForType(def.type);
     onChange({
       column: nextCol,
       type: def.type,
@@ -282,6 +288,9 @@ function ConditionEditor<C extends string>({
     // text they've typed when flipping between "contains" / "equals".
     const sameShape = valueShape(condition.op) === valueShape(nextOp);
     onChange({
+      // Re-sync the cached type too, so a condition saved with a stale type
+      // heals as soon as it is edited.
+      type: colType,
       op: nextOp,
       value: sameShape ? condition.value : defaultValueForOp(nextOp),
     });
@@ -321,9 +330,12 @@ function ConditionEditor<C extends string>({
           className="!bg-white"
         />
         <Dropdown
-          value={condition.op}
+          // An operator the column's type doesn't offer (an older saved
+          // view) shows as unpicked; the evaluator ignores that condition.
+          value={ops.includes(condition.op) ? condition.op : ""}
           onChange={(v) => handleOp(v as FilterOp)}
           options={ops.map((o) => ({ value: o, label: o }))}
+          placeholder="בחר אופרטור"
           size="sm"
           ariaLabel="אופרטור"
           className="!bg-white"
@@ -468,7 +480,7 @@ function ValueEditor<C extends string>({
         value={single}
         onChange={(v) => onChange({ kind: "single", v })}
         options={options}
-        placeholder="—"
+        placeholder="בחר ערך"
         size="sm"
         ariaLabel="ערך"
         className="!bg-white"

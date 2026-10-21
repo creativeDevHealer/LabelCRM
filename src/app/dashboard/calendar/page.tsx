@@ -30,10 +30,17 @@ export default async function CalendarPage() {
   }
 
   return (
-    <CalendarView
-      initialCalendars={calendars}
-      initialEvents={events}
-      contacts={contacts}
-    />
+    <>
+      {/* QA BUG-012 — the screen had no h1. Visually hidden: the calendar's
+          own toolbar is the visible title, and an extra row would cost the
+          grid height. `sr-only` is absolutely positioned, so it never takes
+          part in the view's flex layout. */}
+      <h1 className="sr-only">יומן פגישות</h1>
+      <CalendarView
+        initialCalendars={calendars}
+        initialEvents={events}
+        contacts={contacts}
+      />
+    </>
   );
 }

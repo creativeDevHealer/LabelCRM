@@ -16,21 +16,15 @@ import {
   type SignatureField,
 } from "@/lib/db/document-types";
 import { HIDDEN_FILE_INPUT_CLS } from "@/components/ui/useFileDrop";
+import { fmtDocDateTime } from "@/lib/document-dates";
 
 const MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB — matches the design copy.
 
-/** Format "YYYY-MM-DD[THH:MM]" for the expiration trigger label. */
-function fmtExpiresWithTime(value: string): string {
-  const [datePart, timePart] = value.split("T");
-  const d = new Date(datePart);
-  if (Number.isNaN(d.getTime())) return value;
-  const date = d.toLocaleDateString("he-IL", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-  });
-  return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
-}
+/** Format "YYYY-MM-DD[THH:MM]" for the expiration trigger label — the same
+ *  formatter as the table and drawer (QA BUG-008). `new Date("YYYY-MM-DD")`
+ *  is UTC midnight, so the old browser-local formatting showed the previous
+ *  day west of UTC. */
+const fmtExpiresWithTime = fmtDocDateTime;
 
 type Props = {
   linkableContacts: Contact[];

@@ -143,6 +143,34 @@ export const FAIR_USE_FOOTNOTE =
 export const SEAT_PRICING_NOTE = "+ ₪29 לחודש לכל משתמש פעיל נוסף";
 
 /**
+ * BUG-005 — a shekel amount as shown in a price breakdown: whole numbers bare
+ * (`29`), anything else to the agora (`208.80`).
+ *
+ * The breakdown used to print the per-seat price with `toFixed(0)`, so a
+ * yearly seat (₪208.80) read "2 × 209 ₪" next to a line total of ₪417.60 —
+ * a sum the customer could not reproduce. Every figure in a breakdown goes
+ * through this so the multiplication on screen always checks out.
+ */
+export function formatBreakdownAmount(amount: number): string {
+  const cents = Math.round(amount * 100);
+  return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
+}
+
+/**
+ * The seat-price line for a subscriber's own cadence. `SEAT_PRICING_NOTE` is
+ * the monthly list price; quoting "₪29 לחודש" to a yearly subscriber, whose
+ * seat is billed ₪208.80 a year (the same 40% annual discount as the plan),
+ * would misstate their price.
+ */
+export function seatPricingNote(
+  cadence: "monthly" | "yearly",
+  seatPrice: number,
+): string {
+  if (cadence === "monthly") return SEAT_PRICING_NOTE;
+  return `+ ₪${formatBreakdownAmount(seatPrice)} לשנה לכל משתמש פעיל נוסף`;
+}
+
+/**
  * The eight capabilities every paid plan includes (§3 / §4 shared block).
  * Extracted so בסיסי and צמיחה cannot drift apart on the shared rows.
  */

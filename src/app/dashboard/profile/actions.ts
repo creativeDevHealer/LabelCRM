@@ -24,7 +24,7 @@ const touch = () => revalidatePath("/dashboard", "layout");
 export async function updateProfileAction(
   patch: ProfileUpdate,
 ): Promise<{ error?: string }> {
-  const res = await updateCurrentProfile(patch);
+  const res = await updateCurrentProfile(patch, { failIfNoRow: true });
   if (!res.error) touch();
   return res;
 }
@@ -53,7 +53,10 @@ export async function uploadProfilePhotoAction(
   // If this update fails the file is already in the bucket, but the
   // profile won't point at it — surface that as an error so the caller
   // can decide whether to retry.
-  const persist = await updateCurrentProfile({ avatar_url: res.url });
+  const persist = await updateCurrentProfile(
+    { avatar_url: res.url },
+    { failIfNoRow: true },
+  );
   if (persist.error) return { error: persist.error };
 
   touch();

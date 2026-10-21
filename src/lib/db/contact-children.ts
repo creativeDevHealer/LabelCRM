@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { crmReadAllowed } from "@/lib/billing/dal-gate";
+import { buildStorageObjectKey, UPLOAD_FAILED_MESSAGE } from "@/lib/storage-key";
 
 export type ContactTask = {
   id: string;
@@ -360,12 +361,22 @@ export async function uploadContactDocument(
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
   const supabase = await createClient();
-  const safeName = file.name.replace(/[^a-zA-Z0-9._\u0590-\u05FF-]/g, "_");
-  const path = `${userId}/${contactId}/${Date.now()}_${safeName}`;
+  // The storage key never contains the raw filename: Supabase Storage
+  // rejects non-ASCII keys ("Invalid key"), which is why Hebrew filenames
+  // used to fail (this line used to keep \u0590-\u05FF in the key on
+  // purpose). The original name is stored on the row (`file_name`) for
+  // display and as the download name.
+  const path = buildStorageObjectKey([userId, contactId], file.name);
   const { error: upErr } = await supabase.storage
     .from("contact-documents")
-    .upload(path, file, { upsert: false });
-  if (upErr) return { error: upErr.message };
+    .upload(path, file, {
+      upsert: false,
+      contentType: file.type || "application/octet-stream",
+    });
+  if (upErr) {
+    console.error("[contact-documents] upload failed", path, upErr.message);
+    return { error: UPLOAD_FAILED_MESSAGE };
+  }
   const { data, error } = await supabase
     .from("contact_documents")
     .insert({
@@ -377,7 +388,12 @@ export async function uploadContactDocument(
     })
     .select("id, file_name, file_path, size_bytes, created_at")
     .single();
-  if (error || !data) return { error: error?.message ?? "שמירת מטא-דאטה נכשלה" };
+  if (error || !data) {
+    // Don't leave an orphan object behind when the row couldn't be saved.
+    await supabase.storage.from("contact-documents").remove([path]);
+    console.error("[contact-documents] row insert failed", error?.message);
+    return { error: "שמירת הקובץ נכשלה. נסו שוב." };
+  }
   return {
     data: {
       id: data.id,

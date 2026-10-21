@@ -42,12 +42,12 @@ export async function signUpFromInviteAction(
   }
 
   const email = invitation.email.trim();
-  if (!password) return { error: "יש להזין סיסמא" };
+  if (!password) return { error: "יש להזין סיסמה" };
   if (password.length < 8) {
-    return { error: "הסיסמא חייבת להכיל לפחות 8 תווים" };
+    return { error: "הסיסמה חייבת להכיל לפחות 8 תווים" };
   }
   if (password !== confirm) {
-    return { error: "נראה שהסיסמא שאימתת שונה והסיסמא שלך" };
+    return { error: "נראה שהסיסמה שאימתת שונה והסיסמה שלך" };
   }
 
   const supabase = await createClient();
@@ -67,7 +67,7 @@ export async function signUpFromInviteAction(
     if (error.message.toLowerCase().includes("registered")) {
       return {
         error:
-          "כתובת הדוא׳ל כבר רשומה. התחבר עם החשבון הקיים ואז קבל את ההזמנה.",
+          "כתובת הדוא״ל כבר רשומה. התחבר עם החשבון הקיים ואז קבל את ההזמנה.",
       };
     }
     return { error: error.message };

@@ -1,7 +1,8 @@
-import type {
-  FilterCondition,
-  FilterNode,
-  FilterTree,
+import {
+  isNodeActive,
+  type FilterCondition,
+  type FilterNode,
+  type FilterTree,
 } from "./dashboard-utils";
 
 /* ===========================================================================
@@ -41,18 +42,20 @@ function matchNode<Column extends string, Item>(
   currentUser: string,
 ): boolean {
   if (node.kind === "condition") {
+    // QA BUG-002 — an incomplete condition (column picked, no value yet;
+    // or saved that way in a segment) is a no-op, never "matches nothing".
+    if (!isNodeActive(node)) return true;
     return matchCondition(node, item, getCellText, currentUser);
   }
-  // Empty group = no filter = passes.
-  if (node.children.length === 0) return true;
+  // Incomplete conditions (and groups holding only those) are dropped
+  // before combining, so under OR they don't make every row pass and under
+  // AND they don't make every row fail. Nothing left = no filter = passes.
+  const active = node.children.filter((c) => isNodeActive(c));
+  if (active.length === 0) return true;
   if (node.logic === "OR") {
-    return node.children.some((c) =>
-      matchNode(c, item, getCellText, currentUser),
-    );
+    return active.some((c) => matchNode(c, item, getCellText, currentUser));
   }
-  return node.children.every((c) =>
-    matchNode(c, item, getCellText, currentUser),
-  );
+  return active.every((c) => matchNode(c, item, getCellText, currentUser));
 }
 
 function matchCondition<Column extends string, Item>(

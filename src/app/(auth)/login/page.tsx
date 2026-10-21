@@ -32,7 +32,7 @@ function LoginForm() {
     queryError ? decodeURIComponent(queryError) : null,
   );
   const [info, setInfo] = React.useState<string | null>(
-    resetFlag === "success" ? "הסיסמא עודכנה בהצלחה. ניתן להתחבר עם הסיסמא החדשה." : null,
+    resetFlag === "success" ? "הסיסמה עודכנה בהצלחה. ניתן להתחבר עם הסיסמה החדשה." : null,
   );
   const [pending, startTransition] = React.useTransition();
 
@@ -81,7 +81,7 @@ function LoginForm() {
       <form className="flex flex-col gap-4" action={handleSubmit}>
         <Input
           name="email"
-          label="דוא׳ל"
+          label="דוא״ל"
           type="email"
           placeholder="sellostore@company.com"
           dir="ltr"
@@ -93,7 +93,7 @@ function LoginForm() {
 
         <PasswordInput
           name="password"
-          label="סיסמא"
+          label="סיסמה"
           placeholder="****************"
           autoComplete="current-password"
           required
@@ -110,7 +110,7 @@ function LoginForm() {
             href="/forgot-password"
             className="text-[14px] text-[var(--color-primary-strong)] hover:underline"
           >
-            שחכת את הסיסמא?
+            שכחת את הסיסמה?
           </Link>
         </div>
 
@@ -131,7 +131,7 @@ function LoginForm() {
       <p className="text-[14px] text-[var(--color-fg-muted)]">
         אין לך חשבון?{" "}
         <Link
-          href="/signup"
+          href="/onboarding/profile"
           className="font-medium text-[var(--color-primary-strong)] hover:underline"
         >
           צרו חשבון חדש

@@ -673,7 +673,9 @@ function PreferencesView({
                   type="button"
                   role="switch"
                   aria-checked={enabled}
-                  aria-label={`${enabled ? "כבה" : "הפעל"} התראות ${NOTIFICATION_DOMAIN_LABELS[domain]}`}
+                  // A switch's name stays put; aria-checked says on/off
+                  // (QA BUG-012 — "כבה …, on" read as two contradicting facts).
+                  aria-label={`התראות ${NOTIFICATION_DOMAIN_LABELS[domain]}`}
                   onClick={() => void toggle(domain)}
                   disabled={isSystem || isSaving || prefs === null}
                   className={[

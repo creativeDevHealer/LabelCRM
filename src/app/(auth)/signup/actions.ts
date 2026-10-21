@@ -14,13 +14,13 @@ export async function signUpWithPassword(
   const confirm = String(formData.get("confirm") ?? "");
 
   if (!email || !password) {
-    return { error: "יש למלא דוא׳ל וסיסמא" };
+    return { error: "יש למלא דוא״ל וסיסמה" };
   }
   if (password.length < 8) {
-    return { error: "הסיסמא חייבת להכיל לפחות 8 תווים" };
+    return { error: "הסיסמה חייבת להכיל לפחות 8 תווים" };
   }
   if (password !== confirm) {
-    return { error: "נראה שהסיסמא שאימתת שונה והסיסמא שלך" };
+    return { error: "נראה שהסיסמה שאימתת שונה והסיסמה שלך" };
   }
 
   const supabase = await createClient();
@@ -35,7 +35,7 @@ export async function signUpWithPassword(
 
   if (error) {
     if (error.message.toLowerCase().includes("registered")) {
-      return { error: "כתובת הדוא׳ל כבר רשומה" };
+      return { error: "כתובת הדוא״ל כבר רשומה" };
     }
     return { error: error.message };
   }
@@ -45,7 +45,7 @@ export async function signUpWithPassword(
   // user whose `identities` array is empty. Without this check the
   // existing user lands on /verify waiting for a code that never comes.
   if (data.user && (data.user.identities?.length ?? 0) === 0) {
-    return { error: "כתובת הדוא׳ל כבר רשומה. נסה להתחבר או לשחזר סיסמא." };
+    return { error: "כתובת הדוא״ל כבר רשומה. נסה להתחבר או לשחזר סיסמה." };
   }
 
   // §41 user_signed_up — the funnel's "נרשמו" stage (§13). No team_id yet: the

@@ -20,6 +20,7 @@ import { createInvitationAction } from "@/app/dashboard/teams/actions";
 import {
   createInvitation,
   getCurrentTeam,
+  isTeamMemberEmail,
   listTeamMemberIdentities,
 } from "@/lib/db/teams";
 import {
@@ -102,6 +103,7 @@ export async function listActiveTeamMembersAction(): Promise<TeamMember[]> {
         verificationSentAt: null,
         // They are in the team by definition — they accepted to get here.
         invitationAccepted: true,
+        invitationPending: false,
       });
     }
     return [...roster, ...extra];
@@ -169,20 +171,36 @@ export async function createMemberAction(
 ): Promise<{ data?: TeamMember; error?: string; inviteError?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await createTeamMember(input);
+
+  // BUG-005 — somebody being invited is NOT an active user until they
+  // accept. This row used to be inserted as 'active', which billed a seat the
+  // moment the owner typed an email (and the invite path's attempt to
+  // downgrade it to 'pending' never matched the table's unique index, so it
+  // failed silently). Write 'pending'; `accept_team_invitation` promotes it.
+  //
+  // Exception: an email that already belongs to a team member (the owner
+  // adding their own row, or re-adding someone who is already in) — no
+  // invitation will be sent, so there is nothing to wait for.
+  const email = input.email?.trim() ?? "";
+  const currentTeam = await getCurrentTeam();
+  const alreadyIn =
+    !!email && !!currentTeam && (await isTeamMemberEmail(currentTeam.id, email));
+  const res = await createTeamMember(
+    input,
+    email && !alreadyIn ? { persistedStatus: "pending" } : {},
+  );
   if (res.error || !res.data) {
     return res;
   }
   touch();
+  // A pending row does not move the count; an email-less directory row does.
   await reconcileSeats();
 
   // Fire the invitation only when we have an email — directory rows
   // without an email are a legitimate use case (reference contacts
   // that don't need login access).
-  const email = input.email?.trim();
-  if (!email) return res;
+  if (!email || alreadyIn) return res;
 
-  const currentTeam = await getCurrentTeam();
   if (!currentTeam) {
     // Shouldn't happen — every user has at least one team after the
     // Phase 1 backfill — but degrade gracefully if it does.
@@ -275,12 +293,225 @@ export async function deleteMembersAction(
 ): Promise<{ error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await deleteTeamMembers(ids);
+  if (ids.length === 0) return {};
+
+  // BUG-005 — same guards as the single-row remove: owner only, and never
+  // the owner's own row (it is the seat every plan includes; deleting it
+  // would not evict them — a trigger protects their membership — but would
+  // leave a workspace with no admin on its roster).
+  const ctx = await ownerContext();
+  if ("error" in ctx) return { error: ctx.error };
+  const { data: rows, error: readErr } = await ctx.supabase
+    .from("team_members")
+    .select("id, email, status, user_id")
+    .eq("workspace_user_id", ctx.team.ownerUserId)
+    .in("id", ids);
+  if (readErr) return { error: readErr.message };
+  const found = (rows ?? []) as RosterRow[];
+  if (found.some((r) => isOwnerRow(r, ctx))) {
+    return { error: OWNER_REMOVAL_ERROR };
+  }
+  if (found.length === 0) return {};
+
+  const res = await deleteTeamMembers(found.map((r) => r.id));
   if (!res.error) {
+    // A deleted invitee must not be able to join through the link they
+    // already have in their inbox.
+    await revokeOutstandingInvitations(
+      ctx,
+      found.map((r) => r.email),
+    );
     touch();
     await reconcileSeats();
   }
   return res;
+}
+
+/* ----------------- Cancel invitation / remove user (BUG-005) ----------- */
+
+type RosterRow = {
+  id: string;
+  email: string | null;
+  status: string | null;
+  user_id: string | null;
+};
+
+type OwnerContext = {
+  supabase: Awaited<ReturnType<typeof createClient>>;
+  team: { id: string; ownerUserId: string };
+  ownerEmail: string;
+};
+
+const OWNER_REMOVAL_ERROR = "לא ניתן להסיר את בעל הצוות";
+
+/**
+ * The caller, provided they own the current team. Managing the roster is
+ * owner-only — the UI hides these controls from everyone else and the
+ * `team_members` write policies (`workspace_user_id = auth.uid()`) enforce
+ * it — but a clean Hebrew refusal beats a silent zero-row delete.
+ */
+async function ownerContext(): Promise<OwnerContext | { error: string }> {
+  const supabase = await createClient();
+  const { data: claims } = await supabase.auth.getClaims();
+  const userId = claims?.claims?.sub;
+  if (!userId) return { error: "לא מחובר" };
+  const team = await getCurrentTeam();
+  if (!team) return { error: "לא נמצא צוות פעיל" };
+  if (team.ownerUserId !== userId) {
+    return { error: "רק בעל הצוות יכול לנהל משתמשים" };
+  }
+  const ownerEmail =
+    (claims?.claims?.email as string | undefined)?.trim().toLowerCase() ?? "";
+  return { supabase, team, ownerEmail };
+}
+
+function isOwnerRow(row: RosterRow, ctx: OwnerContext): boolean {
+  if (row.user_id && row.user_id === ctx.team.ownerUserId) return true;
+  const email = (row.email ?? "").trim().toLowerCase();
+  return !!email && email === ctx.ownerEmail;
+}
+
+async function readRosterRow(
+  ctx: OwnerContext,
+  memberId: string,
+): Promise<RosterRow | null> {
+  const { data } = await ctx.supabase
+    .from("team_members")
+    .select("id, email, status, user_id")
+    .eq("id", memberId)
+    .eq("workspace_user_id", ctx.team.ownerUserId)
+    .maybeSingle<RosterRow>();
+  return data ?? null;
+}
+
+/** The owner's team ids — the roster is per owner, so an invitation to any of
+ *  their teams is an invitation onto this roster. */
+async function ownedTeamIds(ctx: OwnerContext): Promise<string[]> {
+  const { data } = await ctx.supabase
+    .from("teams")
+    .select("id")
+    .eq("owner_user_id", ctx.team.ownerUserId);
+  const ids = ((data ?? []) as { id: string }[]).map((t) => t.id);
+  return ids.length ? ids : [ctx.team.id];
+}
+
+/** Revoke (not delete — it is a record of what was sent) every outstanding
+ *  invitation for these emails, so the links already in their inboxes stop
+ *  working. */
+async function revokeOutstandingInvitations(
+  ctx: OwnerContext,
+  emails: Array<string | null>,
+): Promise<{ error?: string }> {
+  const lowered = Array.from(
+    new Set(
+      emails.map((e) => (e ?? "").trim().toLowerCase()).filter(Boolean),
+    ),
+  );
+  if (lowered.length === 0) return {};
+  const teamIds = await ownedTeamIds(ctx);
+  const { error } = await ctx.supabase
+    .from("team_invitations")
+    .update({ revoked_at: new Date().toISOString() })
+    .in("team_id", teamIds)
+    .in("email_lower", lowered)
+    .is("accepted_at", null)
+    .is("revoked_at", null);
+  return error ? { error: error.message } : {};
+}
+
+/** Whether the email still has an invitation nobody has acted on. */
+async function hasOutstandingInvitation(
+  ctx: OwnerContext,
+  email: string,
+): Promise<boolean> {
+  const e = email.trim().toLowerCase();
+  if (!e) return false;
+  const teamIds = await ownedTeamIds(ctx);
+  const { data } = await ctx.supabase
+    .from("team_invitations")
+    .select("id")
+    .in("team_id", teamIds)
+    .eq("email_lower", e)
+    .is("accepted_at", null)
+    .is("revoked_at", null)
+    .limit(1);
+  return (data ?? []).length > 0;
+}
+
+/**
+ * "בטל הזמנה" — withdraw an invitation that has not been accepted.
+ *
+ * Revokes the invitation (the emailed link stops working) and takes the
+ * invitee off the roster. They are not billed, so the seat count normally
+ * does not move — it is still reconciled, which also heals a subscription
+ * that was charged for them under the old behaviour.
+ *
+ * Only for someone who has not joined: once the row is linked to an account
+ * they are a member, and the right action is "הסר משתמש".
+ *
+ * Not billing-gated on purpose: withdrawing an invitation only ever reduces
+ * what a workspace pays, and a lapsed workspace must be able to do that
+ * before it resubscribes.
+ */
+export async function cancelInvitationAction(
+  memberId: string,
+): Promise<{ error?: string }> {
+  const ctx = await ownerContext();
+  if ("error" in ctx) return { error: ctx.error };
+
+  const row = await readRosterRow(ctx, memberId);
+  if (!row) return { error: "המשתמש לא נמצא" };
+  if (isOwnerRow(row, ctx)) return { error: OWNER_REMOVAL_ERROR };
+
+  const pending =
+    !row.user_id &&
+    (row.status === "pending" ||
+      (await hasOutstandingInvitation(ctx, row.email ?? "")));
+  if (!pending) {
+    return {
+      error: "המשתמש כבר הצטרף לצוות — ניתן להסיר אותו במקום לבטל את ההזמנה",
+    };
+  }
+
+  const revoked = await revokeOutstandingInvitations(ctx, [row.email]);
+  if (revoked.error) return { error: revoked.error };
+
+  const res = await deleteTeamMembers([row.id]);
+  if (res.error) return res;
+
+  touch();
+  await reconcileSeats();
+  return {};
+}
+
+/**
+ * "הסר משתמש" — take someone off the team.
+ *
+ * Deleting the roster row ends their access: the
+ * `on_roster_delete_revoke_membership` trigger drops the membership RLS reads.
+ * Any outstanding invitation is revoked as well, so they cannot rejoin through
+ * an old link. The owner's own row is refused — it is the seat every plan
+ * includes, and the owner cannot be removed from their own workspace.
+ *
+ * Not billing-gated, for the same reason as `cancelInvitationAction`.
+ */
+export async function removeMemberAction(
+  memberId: string,
+): Promise<{ error?: string }> {
+  const ctx = await ownerContext();
+  if ("error" in ctx) return { error: ctx.error };
+
+  const row = await readRosterRow(ctx, memberId);
+  if (!row) return { error: "המשתמש לא נמצא" };
+  if (isOwnerRow(row, ctx)) return { error: OWNER_REMOVAL_ERROR };
+
+  const res = await deleteTeamMembers([row.id]);
+  if (res.error) return res;
+
+  await revokeOutstandingInvitations(ctx, [row.email]);
+  touch();
+  await reconcileSeats();
+  return {};
 }
 
 /**

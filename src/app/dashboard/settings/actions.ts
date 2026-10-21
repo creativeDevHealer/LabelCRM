@@ -14,6 +14,11 @@ import {
   type SystemSettingsInput,
 } from "@/lib/db/settings";
 import { billingGateError } from "@/lib/billing/access";
+import {
+  FIX_FIELDS_MESSAGE,
+  validateGeneralSettings,
+  type GeneralFieldErrors,
+} from "@/lib/settings-validation";
 
 const touch = () => revalidatePath("/dashboard/settings");
 
@@ -21,12 +26,29 @@ const touch = () => revalidatePath("/dashboard/settings");
 
 export async function updateSystemSettingsAction(
   patch: SystemSettingsInput,
-): Promise<{ data?: SystemSettings; error?: string }> {
+): Promise<{
+  data?: SystemSettings;
+  error?: string;
+  /** Per-field messages (e.g. `{ email: "כתובת מייל לא תקינה" }`) when the
+   *  payload was rejected for validation — the form puts them on the fields. */
+  fieldErrors?: GeneralFieldErrors;
+}> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await upsertSystemSettings(patch);
-  if (!res.error) touch();
-  return res;
+  // Server-side validation is the authority: the DB has no format checks,
+  // so without this anything the client let through was stored as-is.
+  const fieldErrors = validateGeneralSettings(patch);
+  if (Object.keys(fieldErrors).length > 0) {
+    return { error: FIX_FIELDS_MESSAGE, fieldErrors };
+  }
+  try {
+    const res = await upsertSystemSettings(patch);
+    if (!res.error) touch();
+    return res;
+  } catch (e) {
+    console.error("[settings] updateSystemSettings failed", e);
+    return { error: "שמירת השינויים נכשלה. נסו שוב." };
+  }
 }
 
 export async function uploadLogoAction(

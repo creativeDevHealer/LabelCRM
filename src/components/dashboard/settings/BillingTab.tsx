@@ -32,7 +32,10 @@ import {
   reconcileStripeCheckoutAction,
 } from "@/app/dashboard/settings/stripe-billing-actions";
 import type { SeatBreakdown } from "@/lib/entitlements/seats";
-import { SEAT_PRICING_NOTE } from "@/lib/db/settings-types";
+import {
+  formatBreakdownAmount,
+  seatPricingNote,
+} from "@/lib/db/settings-types";
 import {
   captureAttribution,
   trackPlanCheckout,
@@ -350,6 +353,9 @@ export function BillingTab() {
     subscription && subscription.planId !== "free"
       ? BILLING_PLANS.find((p) => p.id === subscription.planId)
       : undefined;
+  // Same derivation the overview action uses to price `seats`.
+  const seatCadence: "monthly" | "yearly" =
+    subscription?.cadence === "yearly" ? "yearly" : "monthly";
 
   return (
     <div className="space-y-6 p-4 sm:p-8">
@@ -490,30 +496,46 @@ export function BillingTab() {
                 ₪129 plus two extra users, without emailing us to ask. */}
             {hasAccess && seats && seats.extraSeats > 0 && (
               <dl className="mt-5 flex flex-col gap-1.5 border-t border-[var(--color-border-soft)] pt-4 text-[12.5px]">
+                {/* BUG-005 — every figure here is for the subscription's own
+                    billing period and printed to the agora, so the line
+                    "n × price" multiplies out to the amount beside it. The
+                    per-seat price used to be rounded to a whole shekel
+                    (yearly ₪208.80 showed as 209) and the period was never
+                    named. */}
                 <div className="flex items-center justify-between gap-4">
                   <dt className="text-[var(--color-fg-muted)]">
                     {currentPlan ? `חבילת ${currentPlan.name}` : "המסלול"}
                   </dt>
                   <dd className="font-semibold text-[var(--color-fg)]">
-                    <bdi>{seats.planAmount.toFixed(2)} ₪</bdi>
+                    <bdi>{formatBreakdownAmount(seats.planAmount)} ₪</bdi>
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <dt className="text-[var(--color-fg-muted)]">
-                    {`${seats.extraSeats} משתמשים פעילים נוספים × ${seats.seatPrice.toFixed(0)} ₪`}
+                    {seats.extraSeats === 1
+                      ? `משתמש פעיל נוסף אחד × ${formatBreakdownAmount(seats.seatPrice)} ₪`
+                      : `${seats.extraSeats} משתמשים פעילים נוספים × ${formatBreakdownAmount(seats.seatPrice)} ₪`}
                   </dt>
                   <dd className="font-semibold text-[var(--color-fg)]">
-                    <bdi>{seats.seatAmount.toFixed(2)} ₪</bdi>
+                    <bdi>{formatBreakdownAmount(seats.seatAmount)} ₪</bdi>
                   </dd>
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-4 border-t border-[var(--color-border-soft)] pt-2">
                   <dt className="font-semibold text-[var(--color-fg)]">
-                    {`סה"כ (${seats.activeSeats} משתמשים פעילים)`}
+                    {`סה"כ ${seatCadence === "yearly" ? "לשנה" : "לחודש"} (${seats.activeSeats} משתמשים פעילים)`}
                   </dt>
                   <dd className="font-semibold text-[var(--color-fg)]">
-                    <bdi>{seats.total.toFixed(2)} ₪</bdi>
+                    <bdi>{formatBreakdownAmount(seats.total)} ₪</bdi>
                   </dd>
                 </div>
+                {seatCadence === "yearly" && (
+                  <div className="flex items-center justify-between gap-4 text-[var(--color-fg-subtle)]">
+                    <dt>שווה ערך לחודש</dt>
+                    <dd>
+                      <bdi>{formatBreakdownAmount(seats.total / 12)} ₪</bdi>
+                    </dd>
+                  </div>
+                )}
               </dl>
             )}
 
@@ -521,7 +543,17 @@ export function BillingTab() {
                 adding a colleague is never a surprise on the next invoice. */}
             {hasAccess && seats && seats.extraSeats === 0 && (
               <p className="mt-4 border-t border-[var(--color-border-soft)] pt-3 text-[12px] text-[var(--color-fg-subtle)]">
-                {SEAT_PRICING_NOTE}
+                {seatPricingNote(seatCadence, seats.seatPrice)}
+              </p>
+            )}
+
+            {/* BUG-005 — say plainly who is counted, so an owner with
+                outstanding invitations is not left wondering whether they
+                are already paying for them. */}
+            {hasAccess && seats && (
+              <p className="mt-2 text-[11.5px] text-[var(--color-fg-subtle)]">
+                משתמשים שהוזמנו וטרם אישרו את ההזמנה, ומשתמשים לא פעילים, אינם
+                נספרים לחיוב.
               </p>
             )}
           </div>

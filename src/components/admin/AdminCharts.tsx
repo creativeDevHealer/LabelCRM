@@ -178,56 +178,62 @@ export function GrowthChart({ points }: { points: GrowthPoint[] }) {
  * shape makes the small tail stages unreadable once the top stage is large.
  */
 /**
- * Drop-off by page. Each row: how many people reached the step, the share of
- * the previous step that did, and how many were lost on the way — with the
- * single biggest loss highlighted, since that is the page to fix first.
+ * Journey table (Dev Corrections 13, Task 4): step · reached · continued ·
+ * drop-off. The step with the highest drop-off rate (among steps someone
+ * reached) is highlighted, since that is the page to fix first.
  */
 export function JourneyChart({ steps }: { steps: JourneyStep[] }) {
-  const top = Math.max(1, ...steps.map((s) => s.count));
   const worst = steps.reduce<JourneyStep | null>(
-    (w, s) => ((s.dropped ?? 0) > (w?.dropped ?? 0) ? s : w),
+    (w, s) =>
+      s.dropPct !== null && s.dropPct > (w?.dropPct ?? -1) ? s : w,
     null,
   );
 
   return (
-    <ol className="space-y-3">
-      {steps.map((step) => {
-        const isWorst = worst !== null && step.key === worst.key;
-        return (
-          <li key={step.key}>
-            <div className="mb-1 flex items-baseline justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[13px] text-[var(--color-fg)]">
-                {step.label}
-                <InfoTip text={step.hint} />
-              </span>
-              <span className="flex items-baseline gap-2">
-                {step.dropped !== null && step.dropped > 0 && (
-                  <span
-                    className={`text-[11px] ${isWorst ? "font-semibold text-[#b42318]" : "text-[var(--color-fg-muted)]"}`}
-                  >
-                    {`−${formatNumber(step.dropped)} עזבו`}
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[520px] text-[13px]">
+        <thead>
+          <tr className="text-right text-[11px] text-[var(--color-fg-muted)]">
+            <th className="py-2 pe-3 font-medium">שלב</th>
+            <th className="py-2 pe-3 text-left font-medium">הגיעו</th>
+            <th className="py-2 pe-3 text-left font-medium">המשיכו</th>
+            <th className="py-2 text-left font-medium">נשירה</th>
+          </tr>
+        </thead>
+        <tbody>
+          {steps.map((s) => {
+            const isWorst = worst !== null && s.key === worst.key && (s.dropped ?? 0) > 0;
+            return (
+              <tr
+                key={s.key}
+                className={`border-t border-[var(--color-border-soft)] ${isWorst ? "bg-[#fdeaea]" : ""}`}
+              >
+                <td className="py-2 pe-3">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="font-medium">{s.label}</span>
+                    <span className="text-[var(--color-fg-muted)]">· {s.page}</span>
+                    <InfoTip text={s.hint} />
                   </span>
-                )}
-                <span className="text-[13px] font-semibold">
-                  {formatNumber(step.count)}
-                </span>
-                {step.pctOfPrev !== null && (
-                  <span className="text-[11px] text-[var(--color-fg-muted)]">
-                    {formatPercent(step.pctOfPrev)}
-                  </span>
-                )}
-              </span>
-            </div>
-            <div className="h-2.5 overflow-hidden rounded-full bg-[var(--color-bg-soft)]">
-              <div
-                className={`h-full rounded-full ${isWorst ? "bg-[#f4a3a3]" : "bg-[var(--color-primary)]"}`}
-                style={{ width: `${Math.max(1, (step.count / top) * 100)}%` }}
-              />
-            </div>
-          </li>
-        );
-      })}
-    </ol>
+                </td>
+                <td className="py-2 pe-3 text-left font-semibold tabular-nums">
+                  {formatNumber(s.reached)}
+                </td>
+                <td className="py-2 pe-3 text-left tabular-nums">
+                  {s.continued === null ? "—" : formatNumber(s.continued)}
+                </td>
+                <td
+                  className={`py-2 text-left tabular-nums ${isWorst ? "font-semibold text-[#b42318]" : ""}`}
+                >
+                  {s.dropPct === null
+                    ? "—"
+                    : `${formatPercent(s.dropPct)} (${formatNumber(s.dropped ?? 0)})`}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

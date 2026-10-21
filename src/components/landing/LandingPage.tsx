@@ -775,7 +775,7 @@ function ComparisonSection() {
               {/* narrow column — keep the label on one line. Dev Corrections
                   (10) §6: marketing CTAs don't name the number of trial days. */}
               <SoftCta
-                href="/signup"
+                href="/onboarding/profile"
                 className="w-full"
                 style={{
                   whiteSpace: "nowrap",

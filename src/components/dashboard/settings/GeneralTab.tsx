@@ -10,6 +10,31 @@ import { ButtonSpinner } from "@/components/ui/Spinner";
 import { SpinnerIcon } from "@/components/icons";
 import { AvatarCropDialog } from "@/components/ui/AvatarCropDialog";
 import { AVATAR_ACCEPT, avatarFileError } from "@/lib/avatar-image";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
+import {
+  FIX_FIELDS_MESSAGE,
+  splitValidSettings,
+  validateGeneralSettings,
+  type GeneralFieldErrors,
+  type GeneralFieldKey,
+} from "@/lib/settings-validation";
+
+/** Hebrew field names for the "not saved" toast. */
+const FIELD_LABEL: Record<GeneralFieldKey, string> = {
+  companyName: "שם העסק",
+  businessId: "ח.פ / ע.מ",
+  phone: "טלפון",
+  email: "מייל",
+  postalCode: "מיקוד",
+};
+const FIELD_ORDER: GeneralFieldKey[] = [
+  "companyName",
+  "businessId",
+  "phone",
+  "email",
+  "postalCode",
+];
+const fieldId = (k: GeneralFieldKey) => `settings-general-${k}`;
 
 export function GeneralTab({ initial }: { initial: SystemSettings }) {
   // `settings` = the live draft the form binds to.
@@ -20,8 +45,13 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
   const [saved, setSaved] = React.useState<SystemSettings>(initial);
   const [saving, setSaving] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
-  const [savedAt, setSavedAt] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const { toast, showToast, dismissToast } = useToast();
+  /** Field errors the SERVER returned for the values last sent. Shown until
+   *  the user edits that field again. */
+  const [serverErrors, setServerErrors] = React.useState<GeneralFieldErrors>(
+    {},
+  );
 
   // Comparing the editable fields only — `updatedAt` is server-managed
   // and would otherwise always show as dirty after a save.
@@ -42,20 +72,24 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
   const updateField = (
     key: keyof Omit<SystemSettings, "updatedAt">,
     value: string,
-  ) => setSettings((s) => ({ ...s, [key]: value }));
+  ) => {
+    setSettings((s) => ({ ...s, [key]: value }));
+    setServerErrors((e) => {
+      if (!(key in e)) return e;
+      const next = { ...e };
+      delete next[key as GeneralFieldKey];
+      return next;
+    });
+  };
 
   /* -------------------------------------------------------------------
-   * Validation — per-field rules, surfaced as inline errors below
-   * each input. Errors only render after the user has touched the
-   * field OR clicked Save once (so a freshly-loaded form doesn't
-   * scream red at the user on first render).
+   * Validation — per-field rules (shared with the server action in
+   * `lib/settings-validation`), surfaced as inline errors below each
+   * input. Errors only render after the user has touched the field OR
+   * clicked Save once (so a freshly-loaded form doesn't scream red at the
+   * user on first render). Errors the server returned always show.
    * ----------------------------------------------------------------- */
-  type FieldKey =
-    | "companyName"
-    | "businessId"
-    | "phone"
-    | "email"
-    | "postalCode";
+  type FieldKey = GeneralFieldKey;
 
   const [touched, setTouched] = React.useState<Record<FieldKey, boolean>>({
     companyName: false,
@@ -66,70 +100,60 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
   });
   const [attemptedSave, setAttemptedSave] = React.useState(false);
 
-  const errors = React.useMemo<Partial<Record<FieldKey, string>>>(() => {
-    const out: Partial<Record<FieldKey, string>> = {};
-
-    // Company name — required. Empty / whitespace-only fails.
-    if (!settings.companyName.trim()) {
-      out.companyName = "שדה חובה";
-    } else if (settings.companyName.trim().length < 2) {
-      out.companyName = "שם קצר מדי";
-    }
-
-    // Israeli ח.פ / ע.מ — exactly 9 digits when present. Optional.
-    const bid = settings.businessId.trim();
-    if (bid && !/^\d{9}$/.test(bid)) {
-      out.businessId = "מספר ח.פ / ע.מ חייב להיות 9 ספרות";
-    }
-
-    // Israeli phone — accept 9-10 digits with optional dashes / spaces
-    // / leading +972. Optional.
-    const phoneDigits = settings.phone.replace(/[\s\-()]/g, "");
-    if (phoneDigits) {
-      const ok =
-        /^0\d{8,9}$/.test(phoneDigits) || /^\+9725\d{8}$/.test(phoneDigits);
-      if (!ok) {
-        out.phone = "מספר טלפון לא תקין";
-      }
-    }
-
-    // Email — basic format check. Optional.
-    const em = settings.email.trim();
-    if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
-      out.email = "כתובת אימייל לא תקינה";
-    }
-
-    // Israeli postal code — 5 or 7 digits when present. Optional.
-    const pc = settings.postalCode.replace(/\s/g, "");
-    if (pc && !/^\d{5}(\d{2})?$/.test(pc)) {
-      out.postalCode = "מיקוד חייב להיות 5 או 7 ספרות";
-    }
-
-    return out;
-  }, [settings]);
+  const errors = React.useMemo<GeneralFieldErrors>(
+    () => ({ ...validateGeneralSettings(settings), ...serverErrors }),
+    [settings, serverErrors],
+  );
 
   const hasErrors = Object.keys(errors).length > 0;
 
   /** Show an error iff it exists AND the field was touched (or a save
    *  attempt fired). Keeps the form quiet until the user engaged. */
   const visibleError = (k: FieldKey): string | undefined =>
-    touched[k] || attemptedSave ? errors[k] : undefined;
+    touched[k] || attemptedSave || serverErrors[k] ? errors[k] : undefined;
 
   const markTouched = (k: FieldKey) =>
     setTouched((t) => (t[k] ? t : { ...t, [k]: true }));
 
+  const focusField = (k: FieldKey) => {
+    const el = document.getElementById(fieldId(k));
+    if (el instanceof HTMLInputElement) {
+      el.focus();
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  };
+
+  /** Toast text naming the fields that did NOT save. */
+  const notSavedMessage = (bad: FieldKey[], somethingSaved: boolean) => {
+    if (bad.length === 1 && bad[0] === "email") {
+      return somethingSaved
+        ? "שאר השינויים נשמרו. כתובת מייל לא תקינה — המייל לא נשמר"
+        : "כתובת מייל לא תקינה — השינויים לא נשמרו";
+    }
+    const names = bad.map((k) => FIELD_LABEL[k]).join(", ");
+    return somethingSaved
+      ? `שאר השינויים נשמרו. יש לתקן: ${names}`
+      : `השינויים לא נשמרו. יש לתקן: ${names}`;
+  };
+
+  /*
+   * BUG-006 — this used to be all-or-nothing: ONE invalid field (typically
+   * the email) aborted the whole save, the only feedback was a small line of
+   * text by the button, and nothing told the user that their OTHER edits
+   * had not been stored either — so after a refresh everything was gone.
+   *
+   * Now: the valid fields are saved, the invalid ones stay in the form,
+   * marked red, focused, and named in an error toast; a success toast
+   * confirms a full save. The server validates the same rules and returns
+   * per-field errors, and any thrown failure surfaces as an error instead
+   * of leaving the spinner running.
+   */
   const handleSave = async () => {
     // First click on Save flips all error chips visible — so a user
     // who hadn't blurred any field still sees what's wrong before
     // the action fires.
     setAttemptedSave(true);
-    if (hasErrors) {
-      setError("נא לתקן את השדות המסומנים");
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    const res = await updateSystemSettingsAction({
+    const draft = {
       logoUrl: settings.logoUrl,
       companyName: settings.companyName,
       businessId: settings.businessId,
@@ -138,15 +162,65 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
       city: settings.city,
       address: settings.address,
       postalCode: settings.postalCode,
-    });
-    setSaving(false);
-    if (res.error || !res.data) {
-      setError(res.error ?? "שמירה נכשלה");
+    };
+    const { valid, fieldErrors } = splitValidSettings(draft);
+    const bad = FIELD_ORDER.filter((k) => fieldErrors[k]);
+    const validChanged = (
+      Object.keys(valid) as (keyof typeof valid)[]
+    ).some((k) => valid[k] !== saved[k]);
+
+    if (bad.length > 0 && !validChanged) {
+      // Nothing savable — don't call the server, say so loudly.
+      setError(FIX_FIELDS_MESSAGE);
+      showToast({ message: notSavedMessage(bad, false), variant: "error" });
+      focusField(bad[0]);
       return;
     }
-    setSettings(res.data);
-    setSaved(res.data);
-    setSavedAt(Date.now());
+
+    setSaving(true);
+    setError(null);
+    let res: Awaited<ReturnType<typeof updateSystemSettingsAction>>;
+    try {
+      res = await updateSystemSettingsAction(valid);
+    } catch {
+      res = { error: "שמירת השינויים נכשלה. נסו שוב." };
+    }
+    setSaving(false);
+
+    if (res.error || !res.data) {
+      const msg = res.error ?? "שמירת השינויים נכשלה. נסו שוב.";
+      if (res.fieldErrors && Object.keys(res.fieldErrors).length > 0) {
+        setServerErrors(res.fieldErrors);
+        const serverBad = FIELD_ORDER.filter((k) => res.fieldErrors?.[k]);
+        showToast({
+          message: notSavedMessage(serverBad, false),
+          variant: "error",
+        });
+        if (serverBad[0]) focusField(serverBad[0]);
+      } else {
+        showToast({ message: msg, variant: "error" });
+      }
+      setError(msg);
+      return;
+    }
+
+    const persisted = res.data;
+    setSaved(persisted);
+    // Keep the user's invalid drafts in the form (still dirty, still red)
+    // so they can fix them; everything else reflects what was stored.
+    setSettings((cur) => {
+      const next = { ...persisted };
+      for (const k of bad) next[k] = cur[k];
+      return next;
+    });
+
+    if (bad.length > 0) {
+      setError(FIX_FIELDS_MESSAGE);
+      showToast({ message: notSavedMessage(bad, true), variant: "error" });
+      focusField(bad[0]);
+    } else {
+      showToast("השינויים נשמרו בהצלחה");
+    }
   };
 
   // Logo picker now funnels through the shared AvatarCropDialog so
@@ -175,10 +249,16 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
     const file = new File([blob], "logo.jpg", { type: "image/jpeg" });
     const fd = new FormData();
     fd.append("file", file);
-    const res = await uploadLogoAction(fd);
+    let res: { url?: string; error?: string };
+    try {
+      res = await uploadLogoAction(fd);
+    } catch {
+      res = { error: "העלאת הלוגו נכשלה. נסו שוב." };
+    }
     setUploading(false);
     if (res.error || !res.url) {
       setError(res.error ?? "העלאת הלוגו נכשלה");
+      showToast({ message: res.error ?? "העלאת הלוגו נכשלה", variant: "error" });
       return;
     }
     setSettings((s) => ({ ...s, logoUrl: res.url! }));
@@ -188,6 +268,9 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
 
   return (
     <div className="space-y-6 p-4 sm:p-8">
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           הגדרות כלליות
@@ -275,6 +358,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 value={settings.companyName}
                 onChange={(v) => updateField("companyName", v)}
                 onBlur={() => markTouched("companyName")}
+                id={fieldId("companyName")}
                 placeholder="החברה שלי בע״מ"
                 icon={<BuildingGlyph />}
                 invalid={!!visibleError("companyName")}
@@ -285,6 +369,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 value={settings.businessId}
                 onChange={(v) => updateField("businessId", v)}
                 onBlur={() => markTouched("businessId")}
+                id={fieldId("businessId")}
                 placeholder="123456789"
                 icon={<HashGlyph />}
                 ltr
@@ -296,6 +381,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 value={settings.phone}
                 onChange={(v) => updateField("phone", v)}
                 onBlur={() => markTouched("phone")}
+                id={fieldId("phone")}
                 placeholder="05X-XXXXXXX"
                 icon={<PhoneGlyph />}
                 inputType="tel"
@@ -308,6 +394,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 value={settings.email}
                 onChange={(v) => updateField("email", v)}
                 onBlur={() => markTouched("email")}
+                id={fieldId("email")}
                 placeholder="mymail@mail.com"
                 icon={<MailGlyph />}
                 inputType="email"
@@ -336,6 +423,7 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
                 value={settings.postalCode}
                 onChange={(v) => updateField("postalCode", v)}
                 onBlur={() => markTouched("postalCode")}
+                id={fieldId("postalCode")}
                 placeholder="מיקוד"
                 icon={<MailboxGlyph />}
                 ltr
@@ -351,13 +439,12 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
           With justify-between, this puts the button flush on the row's
           inline-end edge — left-aligned per the design. */}
       <div className="flex items-center justify-between">
-        {error ? (
-          <span className="text-[13px] font-medium text-[#FF2056]">
+        {/* Success is confirmed by the toast; this line keeps a failure
+            visible after the toast fades. "Fix the fields" clears itself
+            once nothing is invalid any more. */}
+        {error && (error !== FIX_FIELDS_MESSAGE || hasErrors) ? (
+          <span role="alert" className="text-[13px] font-medium text-[#FF2056]">
             {error}
-          </span>
-        ) : savedAt && !dirty ? (
-          <span className="text-[13px] font-medium text-[var(--color-primary-strong)]">
-            השינויים נשמרו
           </span>
         ) : (
           <span />
@@ -365,13 +452,11 @@ export function GeneralTab({ initial }: { initial: SystemSettings }) {
         <button
           type="button"
           onClick={() => void handleSave()}
-          /* Don't pre-emptively disable Save while errors aren't yet
-             visible — the user may not realize WHY the button is
-             dead. Let them click once; that flips errors visible
-             via `attemptedSave` and surfaces the real reason. */
-          disabled={
-            saving || uploading || !dirty || (attemptedSave && hasErrors)
-          }
+          /* Never disabled just because a field is invalid: a click must
+             always either save the valid fields or say exactly what is
+             wrong. Disabling on errors is how a user with valid edits
+             plus one bad email got stuck with nothing saved. */
+          disabled={saving || uploading || !dirty}
           aria-busy={saving || undefined}
           className="relative inline-flex h-11 items-center gap-2 rounded-2xl bg-[#0F1115] px-6 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -425,7 +510,9 @@ function IconInput({
   inputType = "text",
   ltr = false,
   invalid = false,
+  id,
 }: {
+  id?: string;
   value: string;
   onChange: (v: string) => void;
   onBlur?: () => void;
@@ -450,9 +537,17 @@ function IconInput({
         {icon}
       </span>
       <input
+        id={id}
         dir={ltr ? "ltr" : undefined}
-        type={inputType === "email" ? "email" : "text"}
-        inputMode={inputType === "tel" ? "tel" : undefined}
+        // Plain text + email keyboard rather than type="email": the
+        // browser's email sanitisation (trimming, punycode-converting the
+        // domain) rewrites a controlled value under React. Validation is
+        // ours (lib/settings-validation), on both client and server.
+        type="text"
+        inputMode={
+          inputType === "tel" ? "tel" : inputType === "email" ? "email" : undefined
+        }
+        autoComplete={inputType === "email" ? "email" : undefined}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onBlur={onBlur}

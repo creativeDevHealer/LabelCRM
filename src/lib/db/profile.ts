@@ -67,18 +67,32 @@ export const getCurrentProfile = cache(async (): Promise<Profile | null> => {
  */
 export async function updateCurrentProfile(
   patch: ProfileUpdate,
+  /** Report an UPDATE that matched no row as a failure. The profile page
+   *  sets this; other callers keep their previous behaviour. */
+  opts: { failIfNoRow?: boolean } = {},
 ): Promise<{ error?: string }> {
   const supabase = await createClient();
   const { data: claimsData } = await supabase.auth.getClaims();
   const userId = claimsData?.claims?.sub;
   if (!userId) return { error: "לא מחובר" };
 
-  const { error } = await supabase
+  const { data: updated, error } = await supabase
     .from("profiles")
     .update(patch)
-    .eq("id", userId);
+    .eq("id", userId)
+    .select("id");
 
-  if (error) return { error: error.message };
+  if (error) {
+    console.error("[profile] update failed", error.message);
+    return { error: "שמירת השינויים נכשלה. נסו שוב." };
+  }
+  // An UPDATE that matches no row (missing profile row, RLS filtering it
+  // out) is not an error to PostgREST — it would report success while
+  // storing nothing, i.e. a silent discard. Treat it as the failure it is.
+  if (opts.failIfNoRow && (!updated || updated.length === 0)) {
+    console.error("[profile] update matched no row", userId);
+    return { error: "שמירת השינויים נכשלה. נסו שוב." };
+  }
 
   // Spec 13 — fan the user-visible fields out to the matching
   // team_members row so the User Management grid reflects edits made

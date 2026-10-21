@@ -44,6 +44,7 @@ import {
 } from "@/lib/dashboard-utils";
 import { evaluateFilterTree } from "@/lib/evaluate-filter-chain";
 import {
+  PENDING_INVITE_LABEL,
   PERMISSION_MODULES,
   TEAM_MEMBER_STATUS_OPTIONS,
   TEAM_STATUS_LABEL,
@@ -62,8 +63,10 @@ import {
 import { NewUserDialog } from "@/components/dashboard/NewUserDialog";
 import { RoleManagementDialog } from "@/components/dashboard/RoleManagementDialog";
 import {
+  cancelInvitationAction,
   createMemberAction,
   deleteMembersAction,
+  removeMemberAction,
   updateMemberAction,
 } from "@/app/dashboard/users/actions";
 import { usePermissions } from "@/lib/permissions/PermissionsProvider";
@@ -258,6 +261,16 @@ export function UsersView({
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [confirmBulkDelete, setConfirmBulkDelete] = React.useState(false);
+  const [bulkDeleteError, setBulkDeleteError] = React.useState<string | null>(
+    null,
+  );
+  // BUG-005 — single-row "בטל הזמנה" / "הסר משתמש" confirmation.
+  const [confirmRow, setConfirmRow] = React.useState<{
+    member: TeamMember;
+    kind: "cancel" | "remove";
+  } | null>(null);
+  const [rowBusy, setRowBusy] = React.useState(false);
+  const [rowError, setRowError] = React.useState<string | null>(null);
 
   const clearSelection = () => setSelected(new Set());
   const toggleOne = (id: string) =>
@@ -666,7 +679,7 @@ export function UsersView({
     const kind = USER_GROUP_KIND[key];
     const order =
       key === "status"
-        ? TEAM_MEMBER_STATUS_OPTIONS.map((o) => o.label)
+        ? [...TEAM_MEMBER_STATUS_OPTIONS.map((o) => o.label), PENDING_INVITE_LABEL]
         : key === "roleName"
           ? roles.map((r) => r.name)
           : key === "emailVerified"
@@ -732,12 +745,59 @@ export function UsersView({
     if (!isOwner) return;
     const ids = Array.from(selected);
     if (ids.length === 0) return;
+    setBulkDeleteError(null);
     const res = await deleteMembersAction(ids);
-    if (res.error) return;
+    if (res.error) {
+      // Was swallowed — the modal just sat there. Say why.
+      setBulkDeleteError(res.error);
+      return;
+    }
     setMembers((p) => p.filter((m) => !selected.has(m.id)));
     clearSelection();
     setConfirmBulkDelete(false);
     setSelectionMode(false);
+  };
+
+  /** The workspace owner's own row — never removable, never cancellable. */
+  const isOwnerRow = React.useCallback(
+    (m: TeamMember) =>
+      !!currentUserEmail &&
+      m.email.trim().toLowerCase() === currentUserEmail.trim().toLowerCase(),
+    [currentUserEmail],
+  );
+
+  const askRowAction = (member: TeamMember, kind: "cancel" | "remove") => {
+    if (!isOwner || isOwnerRow(member)) return;
+    setRowError(null);
+    setEditingMember(null);
+    setConfirmRow({ member, kind });
+  };
+
+  /** BUG-005 — run the confirmed cancel / remove. The server re-syncs the
+   *  billed seat count and revalidates the billing page; the row leaves the
+   *  local list immediately. */
+  const runRowAction = async () => {
+    if (!confirmRow) return;
+    setRowBusy(true);
+    setRowError(null);
+    const res =
+      confirmRow.kind === "cancel"
+        ? await cancelInvitationAction(confirmRow.member.id)
+        : await removeMemberAction(confirmRow.member.id);
+    setRowBusy(false);
+    if (res.error) {
+      setRowError(res.error);
+      return;
+    }
+    const id = confirmRow.member.id;
+    setMembers((p) => p.filter((m) => m.id !== id));
+    setSelected((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    setConfirmRow(null);
   };
 
   /* ---------------- select-all / toggle-all helpers ---------------- */
@@ -759,6 +819,9 @@ export function UsersView({
     if (!isOwner) return;
     const res = await updateMemberAction(id, { status });
     if (res.data) setMembers((p) => p.map((m) => (m.id === id ? res.data! : m)));
+    // Was silently dropped, which is how a failed deactivation looked like a
+    // successful one while the user stayed active (and billed).
+    else if (res.error) window.alert(res.error);
   };
 
   /* ===========================================================================
@@ -850,10 +913,16 @@ export function UsersView({
                       c.key === "roleName"
                         ? roles.map((r) => ({ value: r.name, label: r.name }))
                         : c.key === "status"
-                          ? TEAM_MEMBER_STATUS_OPTIONS.map((o) => ({
-                              value: TEAM_STATUS_LABEL[o.value],
-                              label: o.label,
-                            }))
+                          ? [
+                              ...TEAM_MEMBER_STATUS_OPTIONS.map((o) => ({
+                                value: TEAM_STATUS_LABEL[o.value],
+                                label: o.label,
+                              })),
+                              {
+                                value: PENDING_INVITE_LABEL,
+                                label: PENDING_INVITE_LABEL,
+                              },
+                            ]
                           : undefined,
                   }),
                 )}
@@ -1169,6 +1238,10 @@ export function UsersView({
                         <Td key={c.key} dir={c.key === "email" || c.key === "phone" ? "ltr" : undefined} className={c.key === "email" || c.key === "phone" ? "text-right" : ""}>
                           {renderCell(c.key, m, role, {
                             onSetStatus: (next) => void setStatus(m.id, next),
+                            onCancelInvitation:
+                              isOwner && !isOwnerRow(m)
+                                ? () => askRowAction(m, "cancel")
+                                : undefined,
                           })}
                         </Td>
                       ))}
@@ -1393,7 +1466,10 @@ export function UsersView({
         count={selected.size}
         noun="משתמשים"
         onClearSelection={clearSelection}
-        onDelete={() => setConfirmBulkDelete(true)}
+        onDelete={() => {
+          setBulkDeleteError(null);
+          setConfirmBulkDelete(true);
+        }}
       />
 
       {/* Bulk-delete confirm modal. */}
@@ -1416,6 +1492,11 @@ export function UsersView({
             <p className="mt-2 text-[14px] text-[var(--color-fg-muted)]">
               האם אתה בטוח שברצונך למחוק {selected.size} {selected.size === 1 ? "משתמש" : "משתמשים"}? לא ניתן לבטל פעולה זו.
             </p>
+            {bulkDeleteError && (
+              <p className="mt-3 text-[13px] font-medium text-[#FF2056]">
+                {bulkDeleteError}
+              </p>
+            )}
             <div className="mt-6 flex items-center justify-end gap-3">
               <button
                 type="button"
@@ -1436,12 +1517,72 @@ export function UsersView({
         </div>
       )}
 
+      {/* BUG-005 — cancel-invitation / remove-user confirm modal. */}
+      {confirmRow && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !rowBusy) setConfirmRow(null);
+          }}
+          className="dialog-anim-backdrop fixed inset-0 z-[80] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+        >
+          <div
+            dir="rtl"
+            className="dialog-anim-card w-full max-w-[420px] rounded-2xl bg-white p-6 shadow-[0_20px_60px_rgba(15,17,21,0.25)]"
+          >
+            <h3 className="text-[18px] font-bold text-[var(--color-fg)]">
+              {confirmRow.kind === "cancel" ? "ביטול הזמנה" : "הסרת משתמש"}
+            </h3>
+            <p className="mt-2 text-[14px] text-[var(--color-fg-muted)]">
+              {confirmRow.kind === "cancel"
+                ? `ההזמנה שנשלחה אל ${confirmRow.member.email || confirmRow.member.fullName} תבוטל, הקישור שבמייל יפסיק לעבוד והמשתמש יוסר מהרשימה. משתמש שטרם הצטרף אינו נספר לחיוב.`
+                : `${confirmRow.member.fullName || confirmRow.member.email} יוסר מהצוות ויאבד את הגישה למערכת. החיוב על משתמשים נוספים יעודכן בהתאם.`}
+            </p>
+            {rowError && (
+              <p className="mt-3 text-[13px] font-medium text-[#FF2056]">
+                {rowError}
+              </p>
+            )}
+            <div className="mt-6 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setConfirmRow(null)}
+                disabled={rowBusy}
+                className="text-[14px] font-medium text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)] disabled:opacity-50"
+              >
+                חזרה
+              </button>
+              <button
+                type="button"
+                onClick={() => void runRowAction()}
+                disabled={rowBusy}
+                aria-busy={rowBusy || undefined}
+                className="h-10 rounded-2xl bg-[#FF2056] px-5 text-[14px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+              >
+                {confirmRow.kind === "cancel" ? "בטל הזמנה" : "הסר משתמש"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Dialogs */}
       {(newUserOpen || editingMember) && (
         <NewUserDialog
           initial={editingMember}
           roles={roles}
           currentUserEmail={currentUserEmail}
+          onCancelInvitation={
+            editingMember?.invitationPending && isOwner && !isOwnerRow(editingMember)
+              ? () => askRowAction(editingMember, "cancel")
+              : undefined
+          }
+          onRemove={
+            editingMember && !editingMember.invitationPending && isOwner && !isOwnerRow(editingMember)
+              ? () => askRowAction(editingMember, "remove")
+              : undefined
+          }
           onClose={() => {
             setNewUserOpen(false);
             setEditingMember(null);
@@ -1475,6 +1616,8 @@ function renderCell(
   role: TeamRole | null,
   actions: {
     onSetStatus: (next: TeamMemberStatus) => void;
+    /** BUG-005 — present when the viewer may cancel this row's invitation. */
+    onCancelInvitation?: () => void;
   },
 ): React.ReactNode {
   switch (key) {
@@ -1509,6 +1652,35 @@ function renderCell(
         </span>
       );
     case "status":
+      // BUG-005 — an invitee who has not joined is neither active nor a
+      // deactivated user, and must not look like either: they are not
+      // billed and cannot be switched on by hand. Their only action is to
+      // withdraw the invitation.
+      if (m.invitationPending) {
+        return (
+          <span className="inline-flex items-center gap-2">
+            <span
+              title="ההזמנה טרם אושרה — המשתמש אינו נספר לחיוב"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#FEF3C7] px-2.5 py-1 text-[12px] font-semibold text-[#92400E]"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+              {PENDING_INVITE_LABEL}
+            </span>
+            {actions.onCancelInvitation && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  actions.onCancelInvitation?.();
+                }}
+                className="text-[12px] font-semibold text-[#FF2056] hover:underline"
+              >
+                בטל הזמנה
+              </button>
+            )}
+          </span>
+        );
+      }
       return (
         <StatusPill
           status={m.status}

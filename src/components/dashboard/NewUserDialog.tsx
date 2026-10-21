@@ -33,10 +33,18 @@ export function NewUserDialog({
   onClose,
   onSave,
   currentUserEmail = "",
+  onCancelInvitation,
+  onRemove,
 }: {
   initial: TeamMember | null;
   roles: TeamRole[];
   onClose: () => void;
+  /** BUG-005 — shown as "בטל הזמנה" in edit mode for an invitee who has
+   *  not joined. Takes precedence over `onRemove`. */
+  onCancelInvitation?: () => void;
+  /** BUG-005 — shown as "הסר משתמש" in edit mode. Omit for rows the
+   *  caller may not remove. */
+  onRemove?: () => void;
   onSave: (input: {
     fullName: string;
     email: string;
@@ -426,9 +434,28 @@ export function NewUserDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+        <div className="flex flex-wrap items-center justify-end gap-4 border-t border-[var(--color-border-soft)] px-6 py-4">
+          {/* BUG-005 — the destructive action for an existing row: withdraw
+              a pending invitation, or remove a member. Never offered on the
+              owner's own row (the caller passes neither for it). */}
+          {isEdit && !isAdminRow && (onCancelInvitation || onRemove) && (
+            <button
+              type="button"
+              onClick={onCancelInvitation ?? onRemove}
+              className="me-auto text-[13.5px] font-semibold text-[#FF2056] transition-opacity hover:opacity-80"
+            >
+              {onCancelInvitation ? "בטל הזמנה" : "הסר משתמש"}
+            </button>
+          )}
           {error && (
-            <span className="me-auto text-[13px] font-medium text-[#FF2056]">
+            <span
+              className={[
+                "text-[13px] font-medium text-[#FF2056]",
+                isEdit && !isAdminRow && (onCancelInvitation || onRemove)
+                  ? ""
+                  : "me-auto",
+              ].join(" ")}
+            >
               {error}
             </span>
           )}

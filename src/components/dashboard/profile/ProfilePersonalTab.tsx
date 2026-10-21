@@ -5,6 +5,7 @@ import { updateProfileAction } from "@/app/dashboard/profile/actions";
 import type { Profile } from "@/lib/db/profile";
 import { occupationLabel } from "@/lib/occupations";
 import { ButtonSpinner } from "@/components/ui/Spinner";
+import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 
 type Draft = {
   fullName: string;
@@ -41,8 +42,8 @@ export function ProfilePersonalTab({
   );
   const [saved, setSaved] = React.useState<Draft>(draft);
   const [saving, setSaving] = React.useState(false);
-  const [savedAt, setSavedAt] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const { toast, showToast, dismissToast } = useToast();
 
   // Two status pills mirror the design — they're decorative read-only
   // markers in this personal-profile context; actual active/suspended
@@ -57,19 +58,27 @@ export function ProfilePersonalTab({
   const handleSave = async () => {
     setSaving(true);
     setError(null);
-    const res = await updateProfileAction({
-      full_name: draft.fullName.trim(),
-      role: draft.role.trim(),
-      phone: draft.phone.trim(),
-      email: draft.email.trim(),
-    });
+    let res: { error?: string };
+    try {
+      res = await updateProfileAction({
+        full_name: draft.fullName.trim(),
+        role: draft.role.trim(),
+        phone: draft.phone.trim(),
+        email: draft.email.trim(),
+      });
+    } catch {
+      // The action never answered (network drop) — say so instead of
+      // leaving the spinner running forever.
+      res = { error: "שמירת השינויים נכשלה. נסו שוב." };
+    }
     setSaving(false);
     if (res.error) {
       setError(res.error);
+      showToast({ message: res.error, variant: "error" });
       return;
     }
     setSaved(draft);
-    setSavedAt(Date.now());
+    showToast("השינויים נשמרו בהצלחה");
     if (initial) {
       onProfileChange({
         ...initial,
@@ -83,6 +92,9 @@ export function ProfilePersonalTab({
 
   return (
     <div className="space-y-6 p-4 sm:p-8">
+      <Toaster>
+        {toast && <Toast {...toast} onDismiss={dismissToast} />}
+      </Toaster>
       <header className="border-b border-[var(--color-border-soft)] pb-4 text-right">
         <h2 className="text-[20px] font-bold text-[var(--color-fg)]">
           פרטים אישיים
@@ -141,11 +153,11 @@ export function ProfilePersonalTab({
 
       {/* Save row */}
       <div className="flex items-center justify-between">
+        {/* Success is confirmed by the toast; a failure also stays here
+            after the toast fades. */}
         {error ? (
-          <span className="text-[13px] font-medium text-[#FF2056]">{error}</span>
-        ) : savedAt && !dirty ? (
-          <span className="text-[13px] font-medium text-[var(--color-primary-strong)]">
-            השינויים נשמרו
+          <span role="alert" className="text-[13px] font-medium text-[#FF2056]">
+            {error}
           </span>
         ) : (
           <span />

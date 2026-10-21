@@ -671,6 +671,18 @@ export async function acceptInvitation(token: string): Promise<{
   }
   const row = (data as Array<{ team_id: string; team_name: string }>)?.[0];
   if (!row) return { error: "ההזמנה לא נמצאה" };
+
+  // BUG-005 — accepting is the moment an invitee becomes a billable user
+  // (the RPC flips their roster row from 'pending' to 'active'), so the seat
+  // count is pushed here rather than when the owner typed the email. Done in
+  // the DAL so all three accept paths (invite page, verify flow, dashboard
+  // card) reconcile. Imported lazily: it pulls in the Stripe SDK, and the
+  // seat module itself imports this file.
+  const { reconcileTeamSeatsBestEffort } = await import(
+    "@/lib/billing/seat-sync"
+  );
+  await reconcileTeamSeatsBestEffort(row.team_id);
+
   return { team: { id: row.team_id, name: row.team_name } };
 }
 

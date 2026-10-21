@@ -121,3 +121,28 @@ export function triggerAttachmentDownload(url: string, filename?: string) {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 }
+
+/**
+ * Download `url` saved under `filename` — the ORIGINAL (possibly Hebrew)
+ * name the user uploaded.
+ *
+ * Storage keys are internal ASCII ids (see `lib/storage-key`), and browsers
+ * ignore `<a download>` on a cross-origin URL such as a Supabase signed /
+ * public URL, so a plain link would save the file under its key. Fetching
+ * into a same-origin blob: URL makes the `download` name stick. Falls back
+ * to the plain link if the fetch fails (CORS, network).
+ */
+export async function downloadAttachmentAs(
+  url: string,
+  filename: string,
+): Promise<void> {
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blobUrl = URL.createObjectURL(await res.blob());
+    triggerAttachmentDownload(blobUrl, filename);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+  } catch {
+    triggerAttachmentDownload(url, filename);
+  }
+}

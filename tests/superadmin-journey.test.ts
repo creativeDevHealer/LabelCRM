@@ -5,6 +5,7 @@ afterEach(() => {
   vi.doUnmock("@/lib/superadmin/access");
   vi.doUnmock("@/lib/supabase/server");
   vi.doUnmock("@/lib/analytics/events");
+  vi.doUnmock("@/lib/supabase/admin");
 });
 
 describe("loadJourney — drop-off by page", () => {
@@ -26,55 +27,89 @@ describe("loadJourney — drop-off by page", () => {
     const steps = await loadJourney({ key: "7d", from: "2026-10-14", to: "2026-10-20" } as never);
     const by = Object.fromEntries(steps.map((s) => [s.key, s]));
 
-    expect(by.signup_page).toMatchObject({ count: 78, dropped: null, pctOfPrev: null });
-    // The big loss: opened the page and never sent the form.
-    expect(by.code_sent).toMatchObject({ count: 9, dropped: 69 });
-    expect(by.code_verified).toMatchObject({ count: 8, dropped: 1 });
-    expect(by.activity).toMatchObject({ count: 7, dropped: 1 });
-    // A step with no data yet reports zero, not a crash or NaN.
-    expect(by.plan).toMatchObject({ count: 0 });
-    expect(by.trial.pctOfPrev).toBeNull();
+    // The client's columns: reached / continued / dropped / drop-off %.
+    expect(by.signup_page).toMatchObject({ reached: 78, continued: 9, dropped: 69 });
+    expect(by.signup_page.dropPct).toBeCloseTo((69 / 78) * 100);
+    expect(by.code_sent).toMatchObject({ reached: 9, continued: 8, dropped: 1 });
+    expect(by.profile).toMatchObject({ reached: 8, continued: 7, dropped: 1 });
+    // Onboarding pages are numbered; Sign Up / Paywall are their own stages.
+    expect(by.profile.label).toBe("שלב Onboarding 1");
+    expect(by.activity.label).toBe("שלב Onboarding 2");
+    expect(by.code_sent.label).toBe("Sign Up");
+    expect(by.plan.label).toBe("Paywall");
+    // A step with no data reports zero and no drop-off %, not NaN.
+    expect(by.plan).toMatchObject({ reached: 0, dropPct: null });
+    // The last step has no "next".
+    expect(steps.at(-1)).toMatchObject({ continued: null, dropped: null, dropPct: null });
     for (const s of steps) expect(s.hint.length).toBeGreaterThan(10);
   });
 });
 
-describe("trackOnboardingStepAction", () => {
+describe("analytics beacon — onboarding steps before and after Sign Up", () => {
   function setup(userId: string | null) {
     const trackEvent = vi.fn();
+    const adoptions: { user: unknown; visitor: unknown }[] = [];
     vi.doMock("@/lib/analytics/events", () => ({ trackEvent }));
     vi.doMock("@/lib/supabase/server", () => ({
       createClient: async () => ({
         auth: { getClaims: async () => ({ data: userId ? { claims: { sub: userId } } : null }) },
       }),
     }));
-    return trackEvent;
+    vi.doMock("@/lib/supabase/admin", () => ({
+      tryCreateAdminClient: () => ({
+        from: () => ({
+          update: (patch: { user_id: unknown }) => ({
+            is: () => ({
+              eq: async (_col: string, visitor: unknown) => {
+                adoptions.push({ user: patch.user_id, visitor });
+                return { error: null };
+              },
+            }),
+          }),
+        }),
+      }),
+    }));
+    return { trackEvent, adoptions };
   }
 
-  it("records a real onboarding page for the signed-in user", async () => {
-    const trackEvent = setup("u1");
-    const { trackOnboardingStepAction } = await import("@/app/onboarding/step-actions");
-    await trackOnboardingStepAction("migration");
+  const post = async (body: object, visitor?: string) => {
+    const { NextRequest } = await import("next/server");
+    const { POST } = await import("@/app/api/analytics/track/route");
+    return POST(
+      new NextRequest("https://www.uselabel.io/api/analytics/track", {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: visitor ? { cookie: `lbl_vid=${visitor}` } : {},
+      }),
+    );
+  };
+
+  it("records an anonymous questionnaire page against the visitor id", async () => {
+    const { trackEvent, adoptions } = setup(null);
+    const res = await post({ event: "onboarding_step_viewed", step: "profile" }, "v1");
+    expect(res.status).toBe(200);
     expect(trackEvent).toHaveBeenCalledWith(
       expect.objectContaining({
         type: "onboarding_step_viewed",
-        userId: "u1",
-        metadata: { step: "migration" },
+        userId: null,
+        metadata: expect.objectContaining({ visitorId: "v1", step: "profile" }),
       }),
     );
+    expect(adoptions).toEqual([]);
   });
 
-  it("ignores anything that is not an onboarding step (public endpoint)", async () => {
-    const trackEvent = setup("u1");
-    const { trackOnboardingStepAction } = await import("@/app/onboarding/step-actions");
-    await trackOnboardingStepAction("<script>");
-    await trackOnboardingStepAction("dashboard");
-    expect(trackEvent).not.toHaveBeenCalled();
+  it("after Sign Up, moves the visitor's earlier events onto the user (one person, not two)", async () => {
+    const { trackEvent, adoptions } = setup("u1");
+    await post({ event: "onboarding_step_viewed", step: "migration" }, "v1");
+    expect(adoptions).toEqual([{ user: "u1", visitor: "v1" }]);
+    expect(trackEvent).toHaveBeenCalledWith(expect.objectContaining({ userId: "u1" }));
   });
 
-  it("ignores signed-out callers", async () => {
-    const trackEvent = setup(null);
-    const { trackOnboardingStepAction } = await import("@/app/onboarding/step-actions");
-    await trackOnboardingStepAction("profile");
+  it("rejects steps that are not onboarding pages (public endpoint)", async () => {
+    const { trackEvent } = setup(null);
+    expect((await post({ event: "onboarding_step_viewed", step: "<script>" })).status).toBe(400);
+    expect((await post({ event: "onboarding_step_viewed", step: "dashboard" })).status).toBe(400);
+    expect((await post({ event: "contact_created" })).status).toBe(400);
     expect(trackEvent).not.toHaveBeenCalled();
   });
 });

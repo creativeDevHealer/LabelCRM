@@ -479,6 +479,47 @@ export function countConditions<Column extends string>(
   return node.children.reduce((s, c) => s + countConditions(c), 0);
 }
 
+/**
+ * QA BUG-002 — a condition only filters once it is fully specified: its
+ * operator belongs to its column type's catalog, and the operator's value
+ * shape is filled in (a non-blank single value, both ends of a range, at
+ * least one item of a multi list). Anything less — the user has just picked
+ * a column, or a value-less condition was saved into a segment — is a
+ * no-op, so an incomplete row never empties the table.
+ */
+export function isConditionComplete<Column extends string>(
+  cond: FilterCondition<Column>,
+): boolean {
+  const ops = OPS_BY_TYPE[cond.type];
+  if (!ops || !ops.includes(cond.op)) return false;
+  const value = cond.value;
+  switch (valueShape(cond.op)) {
+    case "none":
+      return true;
+    case "single":
+      return value?.kind === "single" && value.v.trim().length > 0;
+    case "range":
+      return (
+        value?.kind === "range" &&
+        value.from.trim().length > 0 &&
+        value.to.trim().length > 0
+      );
+    case "multi":
+      return (
+        value?.kind === "many" && value.v.some((s) => s.trim().length > 0)
+      );
+  }
+}
+
+/** True when the node filters anything: a complete condition, or a group
+ *  holding at least one (recursively). */
+export function isNodeActive<Column extends string>(
+  node: FilterNode<Column>,
+): boolean {
+  if (node.kind === "condition") return isConditionComplete(node);
+  return node.children.some((c) => isNodeActive(c));
+}
+
 /* ---------------- Tree manipulation helpers ---------------- */
 // All produce a brand-new tree (immutable update). The view's setState
 // can just hand the previous tree in and store the result.

@@ -110,6 +110,24 @@ export function MigrationStepClient({ userId }: { userId: string }) {
     if (bounced) setError(bounced);
   }, []);
 
+  // Dev Corrections 13 — this is now the first page after Sign Up, and a
+  // fresh account lands here directly. Someone who signed up without going
+  // through the questionnaire (a direct /signup link) is sent to the first
+  // unanswered step now, rather than only after pressing "continue".
+  // Reading the draft here also adopts the answers given while signed out.
+  React.useEffect(() => {
+    const draft = readOnboardingDraft(userId);
+    if (!draft.fullName || !draft.company || !draft.occupation) {
+      router.replace("/onboarding/profile");
+    } else if (
+      !draft.clientVolume ||
+      !draft.mainGoal ||
+      !draft.leadSources?.length
+    ) {
+      router.replace("/onboarding/activity");
+    }
+  }, [userId, router]);
+
   const proceed = () => {
     setError(null);
 

@@ -13,7 +13,8 @@
  * Active Users in the Workspace's User Management area", which is the
  * `team_members` roster behind /dashboard/users. `status = 'active'` is the
  * only state that bills — the roster also has 'on_hold', 'pending' and
- * 'suspended', and none of those is someone using the product.
+ * 'suspended', and none of those is someone using the product. An invitation
+ * that has not been accepted never bills (BUG-005, see `countBillableRoster`).
  *
  * The roster is the INPUT. The number actually charged lives on
  * `billing_subscriptions.seats`, because it has to match what the payment
@@ -39,6 +40,95 @@ const BILLABLE_STATUSES = ["active"];
  * Counting
  * ======================================================================== */
 
+/** The slice of a roster row the seat rule needs. */
+export type SeatRosterRow = {
+  email: string | null;
+  status: string | null;
+  user_id: string | null;
+};
+
+/**
+ * BUG-005 — the seat rule itself, kept pure so it can be tested.
+ *
+ * A row bills when it is `active` AND it is not an invitation nobody has
+ * accepted yet. The second clause exists because the roster has historically
+ * marked invitees `active` the moment they were added (the add-user path wrote
+ * `status: 'active'`, and the invite path's attempt to downgrade it to
+ * `pending` never matched the table's unique index, so it failed silently).
+ * Every invitee was therefore charged from the second the owner typed their
+ * email.
+ *
+ * Invitees are now written as `pending`, but rows created before the fix are
+ * still `active` in the database. They are recognised by what an accepted
+ * member always has and an invitee never does: a linked account
+ * (`user_id`, stamped by `accept_team_invitation`). An unlinked row whose
+ * email still has an outstanding invitation is somebody who has not joined.
+ *
+ * Rows with no outstanding invitation are left alone — that covers the owner's
+ * own row (they were never invited) and directory rows predating invitations.
+ */
+export function countBillableRoster(
+  rows: SeatRosterRow[],
+  pendingInviteEmails: ReadonlySet<string>,
+): number {
+  let n = 0;
+  for (const r of rows) {
+    if (!r.status || !BILLABLE_STATUSES.includes(r.status)) continue;
+    const email = (r.email ?? "").trim().toLowerCase();
+    if (!r.user_id && email && pendingInviteEmails.has(email)) continue;
+    n++;
+  }
+  return n;
+}
+
+/** Any Supabase client — the cookie-scoped one or the service-role one. Typed
+ *  loosely because the two clients' generics differ and only `.from()` is
+ *  used. */
+type AnyClient = Pick<AdminClient, "from">;
+
+/**
+ * Billable users in one owner's roster.
+ *
+ * Outstanding invitations are looked up across every team the owner owns
+ * because the roster is keyed by owner, not by team. Expired-but-unaccepted
+ * invitations still count as "not joined": an invitee who never clicked must
+ * not be billed just because the link aged out.
+ *
+ * Returns null on a read failure so callers can apply their own fallback.
+ */
+async function countOwnerRosterSeats(
+  client: AnyClient,
+  ownerUserId: string,
+): Promise<number | null> {
+  const { data: rows, error } = await client
+    .from("team_members")
+    .select("email, status, user_id")
+    .eq("workspace_user_id", ownerUserId)
+    .in("status", BILLABLE_STATUSES);
+  if (error || !rows) return null;
+
+  const pending = new Set<string>();
+  const { data: teams } = await client
+    .from("teams")
+    .select("id")
+    .eq("owner_user_id", ownerUserId);
+  const teamIds = ((teams ?? []) as { id: string }[]).map((t) => t.id);
+  if (teamIds.length) {
+    const { data: invs } = await client
+      .from("team_invitations")
+      .select("email")
+      .in("team_id", teamIds)
+      .is("accepted_at", null)
+      .is("revoked_at", null);
+    for (const i of (invs ?? []) as { email: string | null }[]) {
+      const e = (i.email ?? "").trim().toLowerCase();
+      if (e) pending.add(e);
+    }
+  }
+
+  return countBillableRoster(rows as SeatRosterRow[], pending);
+}
+
 /**
  * Active users in the current team's roster.
  *
@@ -52,11 +142,7 @@ export async function currentActiveSeats(): Promise<number> {
   if (!team) return INCLUDED_SEATS;
   try {
     const supabase = await createClient();
-    const { count } = await supabase
-      .from("team_members")
-      .select("id", { count: "exact", head: true })
-      .eq("workspace_user_id", team.ownerUserId)
-      .in("status", BILLABLE_STATUSES);
+    const count = await countOwnerRosterSeats(supabase, team.ownerUserId);
     return Math.max(INCLUDED_SEATS, count ?? INCLUDED_SEATS);
   } catch {
     return INCLUDED_SEATS;
@@ -80,11 +166,7 @@ export async function teamActiveSeats(
       .maybeSingle<{ owner_user_id: string }>();
     if (!team) return INCLUDED_SEATS;
 
-    const { count } = await admin
-      .from("team_members")
-      .select("id", { count: "exact", head: true })
-      .eq("workspace_user_id", team.owner_user_id)
-      .in("status", BILLABLE_STATUSES);
+    const count = await countOwnerRosterSeats(admin, team.owner_user_id);
     return Math.max(INCLUDED_SEATS, count ?? INCLUDED_SEATS);
   } catch {
     return INCLUDED_SEATS;

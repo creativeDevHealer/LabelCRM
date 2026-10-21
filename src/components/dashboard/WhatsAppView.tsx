@@ -744,6 +744,9 @@ export function WhatsAppView({
   if (connected === null) {
     return (
       <div dir="rtl" className="mx-auto max-w-[560px] px-6 py-10">
+        {/* QA BUG-012 — the visible "וואטסאפ" h1 lives in the inbox header,
+            which this state (and the connect state below) never renders. */}
+        <h1 className="sr-only">וואטסאפ</h1>
         <div className="flex items-center justify-center gap-3 rounded-3xl border border-[var(--color-border-soft)] bg-white p-10">
           <span className="h-5 w-5 animate-spin rounded-full border-2 border-[var(--color-border)] border-t-[var(--color-primary)]" />
           <span className="text-[14px] text-[var(--color-fg-muted)]">
@@ -757,6 +760,7 @@ export function WhatsAppView({
   if (!connected) {
     return (
       <div dir="rtl" className="mx-auto max-w-[560px] px-6 py-10">
+        <h1 className="sr-only">וואטסאפ</h1>
         <div data-tour="whatsapp-connect" className="rounded-3xl border border-[var(--color-border-soft)] bg-white p-6">
           <WahaConnectPanel heading="חיבור וואטסאפ" />
           <p className="mt-4 text-right text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
@@ -1029,9 +1033,10 @@ export function WhatsAppView({
                           type="button"
                           onClick={() => void toggleFavorite(c)}
                           aria-pressed={c.isFavorite}
-                          aria-label={
-                            c.isFavorite ? "הסרה מהמועדפים" : "הוספה למועדפים"
-                          }
+                          // QA BUG-012 — a stable name that says WHICH
+                          // conversation; aria-pressed carries the state
+                          // (a flipping label read "remove, not pressed").
+                          aria-label={`מועדף: ${chatTitle(c)}`}
                           className={`absolute end-1.5 top-1/2 grid h-7 w-7 -translate-y-1/2 place-items-center rounded-full transition-colors ${
                             c.isFavorite
                               ? "text-[#D97706]"
@@ -1061,6 +1066,11 @@ export function WhatsAppView({
               activeId ? "flex" : "hidden md:flex",
             ].join(" ")}
           >
+            {/* QA BUG-012 — on a phone an open conversation hides the list
+                pane (display:none) and with it the page's visible h1. Stand
+                in for it below md only, so there is exactly one h1 at every
+                width. */}
+            {activeId && <h1 className="sr-only md:hidden">וואטסאפ</h1>}
             {!activeId ? (
               <ThreadPlaceholder waitingForSync={syncing && !hasChats} />
             ) : !activeChat ? (

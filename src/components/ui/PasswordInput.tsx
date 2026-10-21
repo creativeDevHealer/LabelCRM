@@ -28,7 +28,7 @@ export function PasswordInput({ label, error, ...rest }: Props) {
           tabIndex={-1}
           onClick={() => setShown((v) => !v)}
           className="-m-2 p-2 text-[var(--color-fg-subtle)] transition-colors hover:text-[var(--color-fg)]"
-          aria-label={shown ? "הסתר סיסמא" : "הצג סיסמא"}
+          aria-label={shown ? "הסתר סיסמה" : "הצג סיסמה"}
         >
           {shown ? <EyeIcon size={18} /> : <EyeOffIcon size={18} />}
         </button>

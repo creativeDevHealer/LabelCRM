@@ -1,12 +1,13 @@
-import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
+import { ANONYMOUS_DRAFT_ID } from "@/lib/onboarding/draft";
 import { ProfileStepClient } from "./ProfileStepClient";
 
 export default async function ProfileStepPage() {
   const supabase = await createClient();
   const { data } = await supabase.auth.getClaims();
-  const userId = data?.claims?.sub;
-  if (!userId) redirect("/login");
+  // Dev Corrections 13 — reachable before Sign Up; the draft is keyed
+  // anonymously until there is an account.
+  const userId = data?.claims?.sub ?? ANONYMOUS_DRAFT_ID;
 
   // Google sign-ins arrive with the account's name in user_metadata
   // (`full_name`, or `name` on some providers) — pre-fill it rather than make

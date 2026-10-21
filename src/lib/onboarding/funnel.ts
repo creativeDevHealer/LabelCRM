@@ -18,6 +18,28 @@
  * The funnel in order. The first three run BEFORE `onboarding_completed` is
  * set; the last three run after it.
  */
+/**
+ * Dev Corrections 13 (client-approved alternative flow, 2026-10-22):
+ *
+ *   Landing → profile → activity → Sign Up → migration → processing
+ *           → integrations → plan (Paywall)
+ *
+ * The questionnaire runs WITHOUT an account (answers stay in the browser
+ * draft, lib/onboarding/draft). Sign Up comes before the import and the
+ * integrations because those write into the user's workspace and save
+ * per-user tokens — they need an account to exist.
+ */
+export const ANONYMOUS_ONBOARDING_ROUTES: ReadonlySet<string> = new Set([
+  "/onboarding",
+  "/onboarding/profile",
+  "/onboarding/activity",
+]);
+
+/** Where a signed-in user who has not finished onboarding resumes: the first
+ *  step after Sign Up. That step sends them back to the questionnaire if the
+ *  browser draft is incomplete (e.g. they signed up from a direct link). */
+export const POST_SIGNUP_ONBOARDING_START = "/onboarding/migration";
+
 export const ONBOARDING_FUNNEL = [
   "/onboarding/profile",
   "/onboarding/activity",

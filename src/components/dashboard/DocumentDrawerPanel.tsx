@@ -22,6 +22,7 @@ import {
 import { ContactDrawer } from "@/components/dashboard/ContactsView";
 import { useContactCustomFields } from "@/lib/use-contact-custom-fields";
 import { fmtDate as sharedFmtDate } from "@/lib/dashboard-utils";
+import { fmtDocDateTime } from "@/lib/document-dates";
 import { DISPLAY_TIME_ZONE } from "@/lib/grouping";
 import {
   DrawerResizeHandle,
@@ -72,7 +73,9 @@ type Props = {
     id: string,
     patch: Partial<DocumentInput>,
   ) => Promise<CrmDocument | null>;
-  onDelete: () => void;
+  /** Runs the actual delete. When it returns a promise the confirm pill
+   *  shows a busy state until it settles (the drawer unmounts on success). */
+  onDelete: () => void | Promise<unknown>;
   onToast: (msg: string) => void;
   /** Wipe every captured signature on the document. The drawer requests
    *  this via the destructive button + double-confirm; the parent runs
@@ -90,15 +93,9 @@ function fmtDate(iso: string | null): string {
   return sharedFmtDate(iso);
 }
 
-/** Show "DD/MM/YYYY HH:MM" when the value carries a time, "DD/MM/YYYY" when
- * it's date-only. Mirrors Tasks/Contacts so date+time fields render the
- * same everywhere. */
-function fmtDateWithTime(value: string | null): string {
-  if (!value) return "—";
-  const [datePart, timePart] = value.split("T");
-  const date = fmtDate(datePart);
-  return timePart ? `${date} ${timePart.slice(0, 5)}` : date;
-}
+/** "DD.MM.YYYY HH:MM" — a zone-less picker value keeps its literal time, a
+ *  stored instant shows Israel time (QA BUG-008; see lib/document-dates). */
+const fmtDateWithTime = fmtDocDateTime;
 
 const DOC_DATE_TIME_FMT = new Intl.DateTimeFormat("en-GB", {
   timeZone: DISPLAY_TIME_ZONE,
@@ -309,6 +306,18 @@ export function DocumentDrawerPanel({
     string | null
   >(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const confirmDeleteNow = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    try {
+      await onDelete();
+    } finally {
+      // On success the parent closes (unmounts) the drawer; on failure the
+      // pill returns so the user can retry or cancel.
+      setDeleting(false);
+    }
+  };
   const [expiresAnchor, setExpiresAnchor] = React.useState<DOMRect | null>(null);
   const expiresBtnRef = React.useRef<HTMLButtonElement>(null);
   // Reset Signatures uses double confirmation. First state is the
@@ -624,14 +633,17 @@ export function DocumentDrawerPanel({
                 <div className="inline-flex h-9 items-stretch overflow-hidden whitespace-nowrap rounded-full border border-[#FF2056]">
                   <button
                     type="button"
-                    onClick={onDelete}
-                    className="inline-flex items-center gap-1.5 bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#e01b4c]"
+                    onClick={() => void confirmDeleteNow()}
+                    disabled={deleting}
+                    aria-busy={deleting}
+                    className="inline-flex items-center gap-1.5 bg-[#FF2056] px-4 text-[13px] font-semibold text-white transition-colors hover:bg-[#e01b4c] disabled:cursor-wait disabled:opacity-70"
                   >
-                    אישור מחיקה
+                    {deleting ? "מוחק…" : "אישור מחיקה"}
                     <TrashGlyphSmall />
                   </button>
                   <button
                     type="button"
+                    disabled={deleting}
                     onClick={() => setConfirmDelete(false)}
                     className="border-s border-[#FF2056] bg-white px-4 text-[13px] font-medium text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
                   >

@@ -85,6 +85,22 @@ export type TeamMemberStatusPersisted =
   | "pending"
   | "suspended";
 
+/**
+ * The value written to `team_members.status` for a UI status.
+ *
+ * The column's check constraint (20260607120000) allows
+ * active / on_hold / pending / suspended — not `inactive`. Writing the UI
+ * value verbatim made every "deactivate" click fail the constraint, and the
+ * grid swallowed the error, so a user the owner thought they had deactivated
+ * stayed active and kept being billed. `suspended` reads back as `inactive`
+ * through `normalizeStatus`.
+ */
+export function toPersistedStatus(
+  s: TeamMemberStatus,
+): "active" | "suspended" {
+  return s === "active" ? "active" : "suspended";
+}
+
 /** Project a possibly-legacy status value onto the new binary set. */
 export function normalizeStatus(
   s: TeamMemberStatusPersisted | string | null | undefined,
@@ -169,6 +185,14 @@ export type TeamMember = {
    *  "ממתינה" in the grid). Computed by `listTeamMembers` against
    *  `team_invitations.accepted_at`. */
   invitationAccepted: boolean;
+  /** BUG-005 — invited but has not joined yet. Such a row is NOT an active
+   *  user: it is never billed as a seat, cannot be assigned work, and its
+   *  only management action is "בטל הזמנה". `status` is projected to
+   *  `inactive` for these rows so every "is active?" check agrees; the grid
+   *  renders a distinct "ממתין להצטרפות" pill instead of the status menu.
+   *  Computed by the DAL (roster status 'pending', or a legacy unlinked row
+   *  whose invitation is still outstanding). */
+  invitationPending: boolean;
 };
 
 /**
@@ -257,6 +281,12 @@ export const TEAM_STATUS_LABEL: Record<TeamMemberStatus, string> =
     TEAM_MEMBER_STATUS_OPTIONS.map((o) => [o.value, o.label]),
   ) as Record<TeamMemberStatus, string>;
 
+/** BUG-005 — label for a roster row whose invitation has not been accepted.
+ *  Deliberately not one of TEAM_MEMBER_STATUS_OPTIONS: it is not a state the
+ *  owner can pick (activating an invitee by hand would bill them before they
+ *  ever joined), only one they can leave by cancelling the invitation. */
+export const PENDING_INVITE_LABEL = "ממתין להצטרפות";
+
 /** Text representation used for free-text search and sort. Mirrors
  *  `documentColumnValue` / `contactColumnValue` shape. */
 export function userColumnValue(
@@ -281,7 +311,9 @@ export function userColumnValue(
     case "lastLoginAt":
       return formatDate(m.lastLoginAt);
     case "status":
-      return TEAM_STATUS_LABEL[m.status];
+      return m.invitationPending
+        ? PENDING_INVITE_LABEL
+        : TEAM_STATUS_LABEL[m.status];
     case "emailVerified":
       // Key kept as "emailVerified" for column-ordering / hide-state
       // backward compat (UsersView state is persisted by key); the

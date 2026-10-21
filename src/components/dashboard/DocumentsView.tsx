@@ -18,13 +18,13 @@ import { CheckIcon, LayersIcon, SearchIcon } from "@/components/icons";
 import { Dropdown } from "@/components/ui/Dropdown";
 import { BulkActionBar } from "@/components/ui/BulkActionBar";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
-import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import {
   InlineEditCell,
   type EditKind,
 } from "@/components/dashboard/InlineEditCell";
 import { ExcelImportExportDialog } from "@/components/dashboard/ExcelImportExportDialog";
 import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
+import { fmtDocDateTime } from "@/lib/document-dates";
 import {
   type OpenTool as SharedOpenTool,
   ToolbarPopover,
@@ -49,7 +49,6 @@ import {
   computeAutofitWidth,
   emptyTree,
   fmtDate,
-  fmtDateWithTime,
   normalizeFilters as normalizeFiltersShared,
   removeNode,
   updateCondition as updateConditionInTree,
@@ -173,6 +172,9 @@ const DEFAULT_COL_WIDTH: Record<DocColKey, number> = {
   createdAt: 160,
   actions: 160,
 };
+const DELETE_NO_PERMISSION_MESSAGE = "אין לך הרשאה למחוק מסמכים בצוות זה.";
+const DELETE_FAILED_MESSAGE = "מחיקת המסמך נכשלה. בדקו את החיבור ונסו שוב.";
+
 const FALLBACK_COL_WIDTH = 170;
 const MIN_COL_WIDTH = 64;
 const MAX_COL_WIDTH = 640;
@@ -730,19 +732,9 @@ export function DocumentsView({
     [showToastRaw],
   );
 
-  // Undo support for the destructive document delete. Spec: every
-  // permanent action should be undoable. The hook handles the 3s
-  // optimistic-remove window and re-insertion on undo.
-  const undoRef = React.useRef<(() => void) | null>(null);
   const setErrorToast = React.useCallback(
     (msg: string) => showToastRaw({ message: msg, variant: "error" }),
     [showToastRaw],
-  );
-  const commitDeleteWithUndo = useDelayedDelete<CrmDocument>(
-    setDocuments,
-    deleteDocumentsAction,
-    undoRef,
-    setErrorToast,
   );
 
   // Drawer always reads from the latest row in state — derive on render so it
@@ -925,30 +917,63 @@ export function DocumentsView({
     return res.data;
   };
 
-  // Open the styled confirm dialog. The actual deletion runs from
-  // `executeDelete` only after the user confirms.
+  // Bulk delete from the table opens the styled confirm dialog; the actual
+  // deletion runs from `executeDelete` only after the user confirms.
   const handleDelete = (ids: string[]) => {
-    if (!canEdit) return;
     if (ids.length === 0) return;
+    if (!canEdit) {
+      setErrorToast(DELETE_NO_PERMISSION_MESSAGE);
+      return;
+    }
     setPendingDeleteIds(ids);
   };
 
-  const executeDelete = async (ids: string[]) => {
-    // Soft-delete with 3-second undo window. The hook flushes the
-    // real server-side delete after the window elapses; clicking the
-    // toast's "בטל פעולה" cancels it and re-inserts the rows.
-    const removed = documents.filter((d) => ids.includes(d.id));
-    commitDeleteWithUndo(ids, removed);
-    setSelected(new Set());
-    if (openDoc && ids.includes(openDoc.id)) setOpenDoc(null);
-    showToastRaw({
-      message: ids.length === 1 ? "המסמך נמחק" : "המסמכים נמחקו",
-      variant: "success",
-      onUndo: () => {
-        undoRef.current?.();
-        undoRef.current = null;
-      },
-    });
+  // QA BUG-013 — the delete used to be a 3-second client-side timer that
+  // only THEN called the server (an "undo window"). The success toast showed
+  // immediately, but a refresh, a hard navigation or closing the tab inside
+  // the window dropped the request — and a second delete inside the window
+  // cancelled the first one's timer — so the document was back on the next
+  // load. The request now goes out on confirm and the list changes only for
+  // the ids the server reports as deleted.
+  const deletingRef = React.useRef(false);
+  const executeDelete = async (ids: string[]): Promise<boolean> => {
+    if (ids.length === 0 || deletingRef.current) return false;
+    if (!canEdit) {
+      setErrorToast(DELETE_NO_PERMISSION_MESSAGE);
+      return false;
+    }
+    deletingRef.current = true;
+    try {
+      const res = await deleteDocumentsAction(ids).catch(() => ({
+        error: DELETE_FAILED_MESSAGE,
+        deletedIds: [] as string[],
+      }));
+      const gone = new Set(res.deletedIds ?? []);
+      if (gone.size > 0) {
+        setDocuments((prev) => prev.filter((d) => !gone.has(d.id)));
+        setSelected((prev) => {
+          const next = new Set(prev);
+          for (const id of gone) next.delete(id);
+          return next;
+        });
+        setOpenDoc((cur) => (cur && gone.has(cur.id) ? null : cur));
+      }
+      if (res.error) {
+        setErrorToast(
+          gone.size > 0
+            ? `${gone.size} מתוך ${ids.length} מסמכים נמחקו. ${res.error}`
+            : res.error,
+        );
+        return false;
+      }
+      showToastRaw({
+        message: gone.size === 1 ? "המסמך נמחק" : `${gone.size} מסמכים נמחקו`,
+        variant: "success",
+      });
+      return true;
+    } finally {
+      deletingRef.current = false;
+    }
   };
 
   const handleBulkStatus = async (status: DocumentStatus) => {
@@ -1834,7 +1859,10 @@ export function DocumentsView({
           currentUser={currentUser}
           onClose={() => setOpenDoc(null)}
           onUpdate={handleUpdate}
-          onDelete={() => handleDelete([openDocLive.id])}
+          // The drawer's own "מחק מסמך" → "אישור מחיקה" pill is already the
+          // double confirmation; a third modal on top of it read as "nothing
+          // happened" (QA BUG-013).
+          onDelete={() => executeDelete([openDocLive.id])}
           onToast={showToast}
           mentionOptions={buildMentionOptions({
             contacts: linkableContacts,
@@ -2107,13 +2135,13 @@ function DocBodyCell({
     case "expiresAt":
       return (
         <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
-          {wrap(fmtDateWithTime(doc.expiresAt), "ltr")}
+          {wrap(fmtDocDateTime(doc.expiresAt), "ltr")}
         </Td>
       );
     case "sentAt":
       return (
         <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
-          {doc.sentAt ? fmtDateWithTime(doc.sentAt) : (
+          {doc.sentAt ? fmtDocDateTime(doc.sentAt) : (
             <span className="text-[var(--color-fg-subtle)]">—</span>
           )}
         </Td>
@@ -2121,7 +2149,7 @@ function DocBodyCell({
     case "signedAt":
       return (
         <Td className="text-center text-[var(--color-fg-muted)]" dir="ltr">
-          {doc.signedAt ? fmtDateWithTime(doc.signedAt) : (
+          {doc.signedAt ? fmtDocDateTime(doc.signedAt) : (
             <span className="text-[var(--color-fg-subtle)]">—</span>
           )}
         </Td>

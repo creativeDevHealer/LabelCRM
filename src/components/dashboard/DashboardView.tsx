@@ -2387,7 +2387,8 @@ function CustomizeDrawer({
                   type="button"
                   role="switch"
                   aria-checked={!isHidden}
-                  aria-label={isHidden ? "הצג" : "הסתר"}
+                  // QA BUG-012 — name the widget; aria-checked is the state.
+                  aria-label={`הצגת ${meta.label}`}
                   onClick={() => toggleHidden(meta.key)}
                   className={[
                     "relative h-6 w-10 shrink-0 rounded-full transition-colors",

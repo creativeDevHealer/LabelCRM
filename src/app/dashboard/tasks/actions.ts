@@ -6,13 +6,16 @@ import {
   createTask,
   createTasks,
   updateTask,
-  deleteTasks,
+  deleteTasksWithSnapshot,
+  restoreDeletedTasks,
   listTasks,
   setTasksStatus,
   listTaskActivities,
   createTaskActivity,
   updateTaskActivity,
-  deleteTaskActivity,
+  deleteTaskActivityWithSnapshot,
+  restoreTaskActivity,
+  type DeletedTasksSnapshot,
   type Task,
   type TaskInput,
   type TaskStatus,
@@ -156,12 +159,28 @@ async function notifyAssignee(opts: {
   }
 }
 
+/**
+ * BUG-007 — deletes immediately. The returned snapshot is what
+ * `restoreTasksAction` needs for the toast's undo; callers that don't offer
+ * undo just ignore it.
+ */
 export async function deleteTasksAction(
   ids: string[],
+): Promise<{ error?: string; snapshot?: DeletedTasksSnapshot }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const res = await deleteTasksWithSnapshot(ids);
+  if (!res.error) touch();
+  return res;
+}
+
+/** Undo for `deleteTasksAction`: re-inserts the tasks with the same ids. */
+export async function restoreTasksAction(
+  snapshot: DeletedTasksSnapshot,
 ): Promise<{ error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await deleteTasks(ids);
+  const res = await restoreDeletedTasks(snapshot);
   if (!res.error) touch();
   return res;
 }
@@ -216,10 +235,21 @@ export async function updateTaskActivityAction(
 
 export async function deleteTaskActivityAction(
   id: string,
+): Promise<{ error?: string; snapshot?: Record<string, unknown> }> {
+  const gate = await billingGateError();
+  if (gate) return { error: gate };
+  const res = await deleteTaskActivityWithSnapshot(id);
+  if (!res.error) touch();
+  return res;
+}
+
+/** Undo for `deleteTaskActivityAction`. */
+export async function restoreTaskActivityAction(
+  snapshot: Record<string, unknown>,
 ): Promise<{ error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await deleteTaskActivity(id);
+  const res = await restoreTaskActivity(snapshot);
   if (!res.error) touch();
   return res;
 }

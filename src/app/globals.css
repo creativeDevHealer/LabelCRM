@@ -4,7 +4,18 @@
    phone held sideways (e.g. 844×390) on the desktop-style panel, ~180px tall.
    `panel` needs room in BOTH directions; `sheet` is its exact complement. */
 @custom-variant panel (@media (min-width: 40rem) and (min-height: 35rem));
-@custom-variant sheet (@media (max-width: 39.998rem), (max-height: 34.998rem));
+/* Block form, not the one-line shorthand: the shorthand splits on the comma of
+   a media-query list and emitted `.sheet\:hidden { (max-height: …) {…} }`,
+   which the dev server rejects outright ("Invalid empty selector") and the
+   production build silently drops — so `sheet:` utilities never applied. */
+@custom-variant sheet {
+  @media (max-width: 39.998rem) {
+    @slot;
+  }
+  @media (max-height: 34.998rem) {
+    @slot;
+  }
+}
 
 @theme {
   --font-sans: var(--font-talent), ui-sans-serif, system-ui, sans-serif;

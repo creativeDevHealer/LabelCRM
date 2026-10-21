@@ -41,7 +41,12 @@ import { NewCalendarDialog } from "@/components/dashboard/NewCalendarDialog";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { ButtonSpinner } from "@/components/ui/Spinner";
 import { Skeleton } from "@/components/ui/Skeleton";
-import { useConfirm } from "@/components/ui/ConfirmDialog";
+import { ConfirmDialog, useConfirm } from "@/components/ui/ConfirmDialog";
+import {
+  eventInsightKey,
+  getCachedInsight,
+  getOrGenerateInsight,
+} from "@/lib/calendar/insight-cache";
 import { useDelayedDelete } from "@/lib/use-delayed-delete";
 import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 import type { Contact } from "@/lib/db/contact-types";
@@ -79,6 +84,8 @@ export function CalendarView({
   const [newEventSeed, setNewEventSeed] = React.useState<{
     start: Date;
     allDay?: boolean;
+    /** A clicked hour slot — use its time verbatim (even 00:00). */
+    exact?: boolean;
   } | null>(null);
   // Spec 6.3 — edit mode for an existing event. When set, the same
   // NewEventDialog opens pre-filled from this event's values and
@@ -770,8 +777,12 @@ export function CalendarView({
                 onClick={() =>
                   handleUpdateCalendar(c.id, { isVisible: !c.isVisible })
                 }
-                aria-pressed={c.isVisible}
-                aria-label={c.isVisible ? "הסתר יומן" : "הצג יומן"}
+                // QA BUG-012 — it looks and acts like a checkbox; the name
+                // said which way it would flip ("הסתר יומן", pressed) but
+                // never which calendar. State lives in aria-checked now.
+                role="checkbox"
+                aria-checked={c.isVisible}
+                aria-label={`הצגת היומן ${c.name}`}
                 className="grid h-5 w-5 place-items-center rounded-[5px]"
                 style={{
                   backgroundColor: c.isVisible ? c.color : "transparent",
@@ -1035,7 +1046,7 @@ export function CalendarView({
                 calendars={calendars}
                 onPickSlot={(start) => {
                   if (!canEdit) return;
-                  setNewEventSeed({ start });
+                  setNewEventSeed({ start, exact: true });
                   setNewEventOpen(true);
                 }}
                 onPickEvent={setOpenEvent}
@@ -1056,7 +1067,7 @@ export function CalendarView({
                 calendars={calendars}
                 onPickSlot={(start) => {
                   if (!canEdit) return;
-                  setNewEventSeed({ start });
+                  setNewEventSeed({ start, exact: true });
                   setNewEventOpen(true);
                 }}
                 onPickEvent={setOpenEvent}
@@ -1075,6 +1086,7 @@ export function CalendarView({
               }
               onClose={() => setOpenEvent(null)}
               onDelete={() => handleDeleteEvent(openEvent.id)}
+              canDelete={canEdit}
               onEdit={() => {
                 // Spec 6.3 — open the same NewEventDialog in edit
                 // mode, pre-filled from the currently-open event.
@@ -1154,7 +1166,7 @@ export function CalendarView({
         <NewEventDialog
           calendars={calendars}
           contacts={contacts}
-          initial={{ start: newEventSeed.start }}
+          initial={{ start: newEventSeed.start, exact: newEventSeed.exact }}
           initialLinkedEntity={newEventLinkedName}
           // Spec 6.3 — edit-mode props. Both fall back to undefined in
           // create mode so the dialog behaves identically to before.
@@ -2054,6 +2066,7 @@ export function EventQuickView({
   onClose,
   onDelete,
   onEdit,
+  canDelete = true,
   presentation = "panel",
 }: {
   event: CalendarEvent;
@@ -2061,18 +2074,28 @@ export function EventQuickView({
   onClose: () => void;
   onDelete: () => void;
   onEdit?: () => void;
+  /** Show the delete action. The calendar passes its edit permission;
+   *  other callers keep the previous behaviour (delete available). */
+  canDelete?: boolean;
   /** "panel" (default) = inline side panel for the calendar layout.
    *  "modal" = centered overlay with a backdrop, for reuse outside the
    *  calendar (e.g. the assistant page) where there's no grid row to sit in. */
   presentation?: "panel" | "modal";
 }) {
+  // Note 4.1 — delete straight from the panel, behind a confirmation.
+  const [confirmingDelete, setConfirmingDelete] = React.useState(false);
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      // Escape belongs to the confirmation while it's open — closing the
+      // panel underneath it would leave the confirm pointing at nothing.
+      if (e.key === "Escape" && !confirmingDelete) onClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, confirmingDelete]);
+  const requestDelete = () => {
+    if (canDelete) setConfirmingDelete(true);
+  };
 
   const s = new Date(event.startsAt);
   const en = new Date(event.endsAt);
@@ -2111,28 +2134,44 @@ export function EventQuickView({
         ? event.linkedEntity.split(/[,;]/).map((s) => s.trim()).filter(Boolean)
         : [];
 
-  // Spec 6.4 — real AI meeting-prep insight. Fetched per event when the
-  // panel opens; falls back to a heuristic tip on the server side so this
-  // is never empty.
-  const [aiInsight, setAiInsight] = React.useState<string | null>(null);
-  const [aiLoading, setAiLoading] = React.useState(true);
+  // Spec 6.4 — real AI meeting-prep insight; falls back to a heuristic tip
+  // on the server side so this is never empty.
+  // Note 4.2 — keyed by a hash of the fields the prompt reads and cached in
+  // the browser (lib/calendar/insight-cache), so reopening a meeting reuses
+  // its insight; only a change to title/time/attendees/description/location
+  // generates a new one.
+  const insightInput = {
+    title: event.title,
+    startsAt: event.startsAt,
+    endsAt: event.endsAt,
+    allDay: event.allDay,
+    location: event.location,
+    description: event.description,
+    participants: participantsList,
+    linkedEntity: event.linkedEntity,
+    meetLink: event.meetLink,
+  };
+  const insightKey = eventInsightKey(insightInput);
+  const [aiInsight, setAiInsight] = React.useState<string | null>(() =>
+    getCachedInsight(insightKey),
+  );
+  const [aiLoading, setAiLoading] = React.useState(aiInsight === null);
   React.useEffect(() => {
     let cancelled = false;
+    const cached = getCachedInsight(insightKey);
+    if (cached !== null) {
+      setAiInsight(cached);
+      setAiLoading(false);
+      return;
+    }
     setAiLoading(true);
     setAiInsight(null);
-    void generateEventInsightAction({
-      title: event.title,
-      startsAt: event.startsAt,
-      endsAt: event.endsAt,
-      allDay: event.allDay,
-      location: event.location,
-      description: event.description,
-      participants: participantsList,
-      linkedEntity: event.linkedEntity,
-      meetLink: event.meetLink,
+    void getOrGenerateInsight(insightKey, async () => {
+      const res = await generateEventInsightAction(insightInput);
+      return { text: res.text, cacheable: res.source === "ai" };
     })
-      .then((res) => {
-        if (!cancelled) setAiInsight(res.text);
+      .then((text) => {
+        if (!cancelled) setAiInsight(text);
       })
       .catch(() => {
         if (!cancelled) setAiInsight(null);
@@ -2143,8 +2182,9 @@ export function EventQuickView({
     return () => {
       cancelled = true;
     };
+    // insightKey covers every field insightInput carries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [event.id]);
+  }, [insightKey]);
 
   const talkToAiAboutMeeting = () => {
     const whenLabel = new Date(event.startsAt).toLocaleDateString("he-IL", {
@@ -2173,27 +2213,41 @@ export function EventQuickView({
       dir="rtl"
       className={asideClass}
     >
-        {/* Top bar — video disc (RTL start, right) + close X (RTL end, left).
-            Source order [video-disc, close] gives this visual layout.
-            Right-click the close button to delete. */}
+        {/* Top bar — video disc (RTL start, right) + actions (RTL end,
+            left): delete, then close. The trash button stays in view even
+            when the phone sheet scrolls (Note 4.1). Right-clicking close
+            still deletes, but now through the same confirmation. */}
         <div className="flex items-center justify-between">
           <span className="grid h-12 w-12 place-items-center rounded-full bg-[var(--color-bg-soft)] text-[var(--color-fg-muted)]">
             <VideoGlyph size={22} />
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              onDelete();
-            }}
-            aria-label="סגור (לחיצה ימנית למחיקה)"
-            className="grid h-8 w-8 place-items-center text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M18 6 6 18M6 6l12 12" />
-            </svg>
-          </button>
+          <div className="flex items-center gap-1">
+            {canDelete && (
+              <button
+                type="button"
+                onClick={requestDelete}
+                aria-label="מחיקת אירוע"
+                title="מחיקת אירוע"
+                className="grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:bg-[#FFE0E2] hover:text-[#FF2056] focus-visible:bg-[#FFE0E2] focus-visible:text-[#FF2056]"
+              >
+                <TrashPanelGlyph />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                requestDelete();
+              }}
+              aria-label="סגור"
+              className="grid h-10 w-10 place-items-center rounded-full text-[var(--color-fg-muted)] transition-colors hover:text-[var(--color-fg)]"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
         </div>
 
         {/* Identity — title, date, time, calendar chip. Date and
@@ -2356,7 +2410,7 @@ export function EventQuickView({
             the stripe on the right edge. */}
         <div className="mt-7 rounded-2xl border-s-2 border-s-[var(--color-primary)] bg-[var(--color-bg-soft)]/60 p-4">
           <div className="mb-2 flex items-center justify-start gap-2 text-[14px] font-semibold text-[var(--color-fg)]">
-            <span>תובנות Label Ai</span>
+            <span>תובנות Label AI</span>
             <SparkleGlyph />
           </div>
           {aiLoading ? (
@@ -2391,6 +2445,34 @@ export function EventQuickView({
         >
           ערוך פרטים
         </button>
+        {canDelete && (
+          <button
+            type="button"
+            onClick={requestDelete}
+            className="mt-3 inline-flex h-12 w-full shrink-0 items-center justify-center gap-2 rounded-2xl border border-[#FFC9CF] bg-white text-[14px] font-semibold text-[#FF2056] transition-colors hover:bg-[#FFE0E2]"
+          >
+            <TrashPanelGlyph />
+            <span>מחיקת אירוע</span>
+          </button>
+        )}
+        {/* Portaled: the panel/modal card animates with a transform, which
+            would otherwise trap a fixed-position overlay inside it. */}
+        {confirmingDelete &&
+          createPortal(
+            <ConfirmDialog
+              open
+              tone="danger"
+              title="מחיקת אירוע"
+              body={`האם למחוק את האירוע "${event.title || "ללא כותרת"}"?`}
+              confirmLabel="מחיקה"
+              onCancel={() => setConfirmingDelete(false)}
+              onConfirm={() => {
+                setConfirmingDelete(false);
+                onDelete();
+              }}
+            />,
+            document.body,
+          )}
     </aside>
   );
 
@@ -2518,6 +2600,24 @@ function PencilTinyMenuGlyph() {
     >
       <path d="M12 20h9" />
       <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" />
+    </svg>
+  );
+}
+
+function TrashPanelGlyph() {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6" />
     </svg>
   );
 }
