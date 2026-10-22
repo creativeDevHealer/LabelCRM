@@ -839,6 +839,15 @@ const JOURNEY: {
  */
 export async function loadJourney(range: DateRange): Promise<JourneyStep[]> {
   const { fromIso, toIso } = rangeBounds(range);
+  return loadJourneyBetween(fromIso, toIso);
+}
+
+/** The journey between two exact instants — the daily Make report uses this
+ *  with an Israel calendar day (lib/dates/israel-day), which isn't a UTC day. */
+export async function loadJourneyBetween(
+  fromIso: string,
+  toIso: string,
+): Promise<JourneyStep[]> {
   const { data } = await adminDb().rpc("super_admin_journey_counts", {
     p_from: fromIso,
     p_to: toIso,
@@ -859,6 +868,8 @@ export async function loadJourney(range: DateRange): Promise<JourneyStep[]> {
     const dropped = continued === null ? null : reached - continued;
     return {
       key: s.key,
+      event: s.event,
+      step: s.step ?? null,
       label: s.onboarding
         ? `שלב Onboarding ${++onboardingNo}`
         : (s.stage ?? ""),

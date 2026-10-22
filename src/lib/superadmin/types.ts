@@ -191,6 +191,10 @@ export type FunnelStage = {
  *  continued / dropped / drop-off % per page, onboarding pages numbered. */
 export type JourneyStep = {
   key: string;
+  /** The analytics event counted (e.g. "onboarding_step_viewed"). */
+  event: string;
+  /** Its `metadata.step` for onboarding pages ("profile"…), else null. */
+  step: string | null;
   /** "שלב Onboarding 3" for onboarding pages, else the stage name. */
   label: string;
   /** The page or question name shown next to the number. */
