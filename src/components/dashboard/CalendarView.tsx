@@ -49,9 +49,10 @@ import {
 import { useUndoableDelete } from "@/lib/use-delayed-delete";
 import { restoreFromBin } from "@/lib/recycle-bin/client";
 import {
-  MOVED_TO_BIN_MESSAGE,
   MOVED_TO_BIN_UNDO_LABEL,
-  movedToBinMessage,
+  CALENDAR_REMOVED_MESSAGE,
+  deletedMessage,
+  restoredMessage,
 } from "@/lib/recycle-bin/types";
 import { useCanEdit } from "@/lib/permissions/PermissionsProvider";
 import type { Contact } from "@/lib/db/contact-types";
@@ -415,7 +416,7 @@ export function CalendarView({
       showToastRaw(
         undoable
           ? {
-              message: movedToBinMessage(count),
+              message: deletedMessage("calendar_event", count),
               variant: "success",
               undoLabel: MOVED_TO_BIN_UNDO_LABEL,
               onUndo: () => {
@@ -423,7 +424,7 @@ export function CalendarView({
                 undoEventRef.current = null;
               },
             }
-          : { message: movedToBinMessage(count) },
+          : { message: deletedMessage("calendar_event", count) },
       );
     },
     [showToastRaw],
@@ -433,7 +434,8 @@ export function CalendarView({
     [showToastRaw],
   );
   const onEventsRestored = React.useCallback(
-    () => showToastRaw({ message: "האירוע שוחזר" }),
+    (count: number) =>
+      showToastRaw({ message: restoredMessage("calendar_event", count) }),
     [showToastRaw],
   );
   const commitEventDelete = useUndoableDelete<CalendarEvent, string[]>({
@@ -567,7 +569,9 @@ export function CalendarView({
     }
     const binIds = res.binIds ?? [];
     showToastRaw({
-      message: MOVED_TO_BIN_MESSAGE,
+      // BUG-014 — a connected Google calendar is removed from Label only;
+      // Google is untouched.
+      message: res.google ? CALENDAR_REMOVED_MESSAGE : deletedMessage("calendar"),
       variant: "success",
       ...(binIds.length > 0
         ? {
@@ -578,7 +582,9 @@ export function CalendarView({
                 if (r.error) {
                   takeOut();
                   showToastRaw({ message: r.error, variant: "error" });
+                  return;
                 }
+                showToastRaw({ message: restoredMessage("calendar") });
               });
             },
           }
@@ -684,7 +690,7 @@ export function CalendarView({
         // same data, and (for a synced event) re-created in Google.
         const binIds = res.binIds ?? [];
         showToastRaw({
-          message: MOVED_TO_BIN_MESSAGE,
+          message: deletedMessage("calendar_event"),
           variant: "success",
           ...(binIds.length > 0
             ? {
@@ -701,7 +707,9 @@ export function CalendarView({
                         prev.filter((e) => e.id !== snapshot.id),
                       );
                       showToastRaw({ message: r.error, variant: "error" });
+                      return;
                     }
+                    showToastRaw({ message: restoredMessage("calendar_event") });
                   });
                 },
               }
@@ -1361,7 +1369,7 @@ export function CalendarView({
                     }}
                     className="block w-full px-4 py-2 text-right text-[13px] font-medium text-[#FF2056] hover:bg-[#FF2056]/8"
                   >
-                    🗑 מחיקה
+                    🗑 {calMenu.calendar.externalCalendarId ? "הסרה מ-Label" : "מחיקה"}
                   </button>
                 </>
               )}
@@ -1972,6 +1980,9 @@ function DeleteCalendarConfirmDialog({
   const subtitle = calendar.teamLabel?.trim()
     ? `${calendar.teamLabel} (${calendar.name})`
     : calendar.name;
+  // BUG-014 — a connected Google calendar is REMOVED from Label, never
+  // deleted: the Google calendar and its events are not touched.
+  const isGoogle = !!calendar.externalCalendarId;
 
   return (
     <div
@@ -1998,7 +2009,7 @@ function DeleteCalendarConfirmDialog({
           </span>
           <div className="min-w-0 flex-1 text-right">
             <h2 className="text-[18px] font-bold text-[var(--color-fg)]">
-              מחיקת יומן
+              {isGoogle ? "הסרה מ-Label" : "מחיקת יומן"}
             </h2>
             <p className="mt-0.5 truncate text-[13px] text-[var(--color-fg-muted)]">
               {subtitle}
@@ -2017,7 +2028,9 @@ function DeleteCalendarConfirmDialog({
         {/* Body — question + emphasised warning callout. */}
         <div className="px-6 py-5">
           <p className="text-right text-[14px] leading-6 text-[var(--color-fg)]">
-            האם אתה בטוח שברצונך למחוק את היומן &quot;{calendar.name}&quot;?
+            {isGoogle
+              ? <>האם להסיר את היומן &quot;{calendar.name}&quot; מ-Label?</>
+              : <>האם אתה בטוח שברצונך למחוק את היומן &quot;{calendar.name}&quot;?</>}
           </p>
           <div className="mt-4 rounded-xl border border-[#FFC6CD] bg-[#FFF3F5] p-4 text-right">
             {/* Heading sits at the RTL start (right): icon to the LEFT of
@@ -2031,7 +2044,9 @@ function DeleteCalendarConfirmDialog({
               <WarningGlyph size={16} className="text-[#FF2056]" />
             </div>
             <p className="text-[13px] leading-6 text-[var(--color-fg-muted)]">
-              היומן וכל האירועים השייכים אליו יועברו לסל המחזור, ויישמרו בו 30 יום לפני מחיקה לצמיתות.
+              {isGoogle
+                ? "היומן והאירועים שלו יוסרו מ-Label בלבד והסנכרון שלו ייעצר. היומן ב-Google וכל האירועים שבו לא יושפעו. ניתן להחזיר אותו מסל המחזור במשך 30 יום."
+                : "היומן וכל האירועים השייכים אליו יועברו לסל המחזור, ויישמרו בו 30 יום לפני מחיקה לצמיתות."}
             </p>
           </div>
         </div>
@@ -2061,7 +2076,7 @@ function DeleteCalendarConfirmDialog({
                 submitting ? "invisible" : "",
               ].join(" ")}
             >
-              <span>מחק יומן</span>
+              <span>{isGoogle ? "הסרה מ-Label" : "מחק יומן"}</span>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
               </svg>

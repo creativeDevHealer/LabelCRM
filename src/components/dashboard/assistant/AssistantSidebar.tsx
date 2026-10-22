@@ -38,6 +38,7 @@ import {
   fmtDisplayTime,
   storedTimeLabel,
 } from "@/lib/dates/display-zone";
+import { deletedMessage } from "@/lib/recycle-bin/types";
 
 /**
  * Left rail on the assistant page. Two stacked cards:
@@ -143,7 +144,7 @@ function MeetingsCard({
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    showToast("הפגישה הועברה לסל המחזור");
+    showToast(deletedMessage("calendar_event"));
   };
   return (
     <section className="flex max-h-[320px] min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border border-[var(--color-border-soft)] bg-white p-5 xl:max-h-none">
@@ -388,7 +389,7 @@ function TasksCard({
       showToast({ message: res.error, variant: "error" });
       return;
     }
-    showToast("המשימה הועברה לסל המחזור");
+    showToast(deletedMessage("task"));
   };
 
   const submitNewTask = async (input: TaskInput) => {

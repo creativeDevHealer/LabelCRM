@@ -19,9 +19,9 @@ import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { useUndoableDelete } from "@/lib/use-delayed-delete";
 import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
 import {
-  MOVED_TO_BIN_MESSAGE,
   MOVED_TO_BIN_UNDO_LABEL,
-  movedToBinMessage,
+  deletedMessage,
+  restoredMessage,
 } from "@/lib/recycle-bin/types";
 import type { Contact } from "@/lib/db/contact-types";
 import type { TeamMember } from "@/lib/db/team-types";
@@ -687,7 +687,7 @@ export function PipelinesView({
       showToastRaw(
         undoable
           ? {
-              message: movedToBinMessage(count),
+              message: deletedMessage("pipeline_item", count),
               variant: "success",
               undoLabel: MOVED_TO_BIN_UNDO_LABEL,
               onUndo: () => {
@@ -695,13 +695,14 @@ export function PipelinesView({
                 undoRef.current = null;
               },
             }
-          : { message: movedToBinMessage(count) },
+          : { message: deletedMessage("pipeline_item", count) },
       );
     },
     [showToastRaw],
   );
   const onItemsRestored = React.useCallback(
-    () => showToastRaw({ message: "הפרויקט שוחזר" }),
+    (count: number) =>
+      showToastRaw({ message: restoredMessage("pipeline_item", count) }),
     [showToastRaw],
   );
   const commitItemDelete = useUndoableDelete<PipelineItem, string[]>({
@@ -1831,7 +1832,7 @@ export function PipelinesView({
     }
     const binIds = res.binIds ?? [];
     showToastRaw({
-      message: MOVED_TO_BIN_MESSAGE,
+      message: deletedMessage("pipeline"),
       variant: "success",
       ...(binIds.length > 0
         ? {
@@ -1844,7 +1845,9 @@ export function PipelinesView({
                   takeOut();
                   setActivePipelineId(remaining[0]?.id ?? "");
                   setErrorToast(r.error);
+                  return;
                 }
+                showToastRaw({ message: restoredMessage("pipeline") });
               });
             },
           }

@@ -21,7 +21,8 @@ import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { restoreFromBin } from "@/lib/recycle-bin/client";
 import {
   MOVED_TO_BIN_UNDO_LABEL,
-  movedToBinMessage,
+  deletedMessage,
+  restoredMessage,
 } from "@/lib/recycle-bin/types";
 import {
   InlineEditCell,
@@ -978,7 +979,7 @@ export function DocumentsView({
       const binIds = res.binIds ?? [];
       const restored = documents.filter((d) => gone.has(d.id));
       showToastRaw({
-        message: movedToBinMessage(gone.size),
+        message: deletedMessage("document", gone.size),
         variant: "success",
         ...(binIds.length > 0
           ? {
@@ -992,7 +993,9 @@ export function DocumentsView({
                   if (r.error) {
                     setDocuments((prev) => prev.filter((d) => !gone.has(d.id)));
                     setErrorToast(r.error);
+                    return;
                   }
+                  showToastRaw({ message: restoredMessage("document", gone.size) });
                 });
               },
             }

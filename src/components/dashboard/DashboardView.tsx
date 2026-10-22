@@ -65,6 +65,7 @@ import type { Contact as CrmContact } from "@/lib/db/contact-types";
 import type { TeamRole } from "@/lib/db/team-types";
 import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { restoreFromBin } from "@/lib/recycle-bin/client";
+import { deletedMessage, restoredMessage } from "@/lib/recycle-bin/types";
 
 /* ===========================================================================
  * Widget registry — used by both the visible grid and the customize
@@ -585,7 +586,7 @@ export function DashboardView({
     setMentionTasks((prev) => prev.filter((t) => t.id !== id));
     setDrawerTask(null);
     // Recycle Bin: the task went to the bin; "ביטול" brings it back.
-    showToast(binToast("המשימה הועברה לסל המחזור", res.binIds));
+    showToast(binToast("task", res.binIds));
     void refreshSnapshot();
   };
 
@@ -597,13 +598,17 @@ export function DashboardView({
       return;
     }
     setDrawerEvent(null);
-    showToast(binToast("הפגישה הועברה לסל המחזור", res.binIds));
+    showToast(binToast("calendar_event", res.binIds));
     void refreshSnapshot();
   };
 
   /** Toast for a delete that moved items to the Recycle Bin, with "ביטול"
    *  restoring them (and refreshing the dashboard) when bin ids came back. */
-  function binToast(message: string, binIds: string[] | undefined) {
+  function binToast(
+    type: "task" | "calendar_event",
+    binIds: string[] | undefined,
+  ) {
+    const message = deletedMessage(type);
     if (!binIds?.length) return message;
     return {
       message,
@@ -614,6 +619,7 @@ export function DashboardView({
           showToast({ message: undo.error, variant: "error" as const });
           return;
         }
+        showToast(restoredMessage(type));
         void refreshSnapshot();
       },
     };

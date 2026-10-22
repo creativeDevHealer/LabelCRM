@@ -482,3 +482,39 @@ describe("helpers", () => {
     expect(pipelineAttachmentPath("https://example.com/file.pdf")).toBeNull();
   });
 });
+
+// BUG-015 — found only against the live database: `contacts.phone_normalised`
+// is `generated always … stored`, the snapshot is `select *`, and Postgres
+// refuses an insert that writes a generated column. Every contact restore
+// failed. The in-memory db now rejects generated columns the same way.
+describe("restore and generated columns (BUG-015)", () => {
+  it("restores a contact whose snapshot carries the generated phone_normalised", async () => {
+    db.generatedColumns.contacts = ["phone_normalised"];
+    // The live row carries the computed value, as `select *` returns it.
+    db.seed("contacts", [
+      { id: "c-gen", team_id: TEAM, user_id: "u-owner", full_name: "גל", phone: "050-1234567", phone_normalised: "972501234567" },
+    ]);
+    const ctx = owner();
+    const moved = await moveRowsToBin(ctx, "contact", ["c-gen"], { teamId: TEAM });
+    expect(moved.binIds).toHaveLength(1);
+
+    const res = await restoreBinRows(ctx, moved.binIds);
+    expect(res.failed).toEqual([]);
+    expect(res.restored.map((r) => r.entityId)).toEqual(["c-gen"]);
+    expect(db.table("contacts").some((r) => r.id === "c-gen")).toBe(true);
+  });
+
+  it("still restores when a generated column it doesn't know about is refused", async () => {
+    // A generated column added by a future migration: the engine drops the
+    // column Postgres names and retries instead of failing the restore.
+    db.generatedColumns.tasks = ["title_search"];
+    db.seed("tasks", [
+      { id: "t-gen", team_id: TEAM, user_id: "u-owner", title: "משימה", status: "פתוח", title_search: "משימה" },
+    ]);
+    const ctx = owner();
+    const moved = await moveRowsToBin(ctx, "task", ["t-gen"], { teamId: TEAM });
+    const res = await restoreBinRows(ctx, moved.binIds);
+    expect(res.failed).toEqual([]);
+    expect(db.table("tasks").some((r) => r.id === "t-gen")).toBe(true);
+  });
+});

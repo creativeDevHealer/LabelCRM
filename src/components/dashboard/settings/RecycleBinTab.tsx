@@ -11,6 +11,7 @@ import {
   RECYCLE_BIN_RETENTION_DAYS,
   RECYCLE_BIN_TYPE_LABEL,
   daysRemaining,
+  restoredMessage,
   type RecycleBinEntityType,
   type RecycleBinItem,
 } from "@/lib/recycle-bin/types";
@@ -112,12 +113,19 @@ export function RecycleBinTab() {
         return;
       }
       const n = res.restoredIds.length;
+      // BUG-016 — name the entity ("איש הקשר שוחזר בהצלחה") when every restored
+      // item is of one type; mixed selections get the generic count.
+      const types = new Set(
+        (items ?? [])
+          .filter((it) => res.restoredIds.includes(it.id))
+          .map((it) => it.entityType),
+      );
       const base =
         n === 0
           ? "הפריט כבר קיים במערכת"
-          : n === 1
-            ? "הפריט שוחזר"
-            : `${n} פריטים שוחזרו`;
+          : types.size === 1
+            ? restoredMessage([...types][0], n)
+            : `${n} פריטים שוחזרו בהצלחה`;
       if (res.warnings.length > 0) {
         showToast({
           message: `${base}. ${res.warnings[0]}${

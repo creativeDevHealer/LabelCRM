@@ -488,14 +488,45 @@ async function remapMissingUsers(ctx: EngineCtx, rows: Row[]): Promise<Row[]> {
   );
 }
 
+/** Columns Postgres computes itself (`generated always … stored`). The snapshot
+ *  is `select *`, so it carries their values — and Postgres refuses an insert
+ *  that writes one ("cannot insert a non-DEFAULT value into column …").
+ *  BUG-015: every contact restore failed on `phone_normalised` this way. */
+const GENERATED_COLUMNS: Record<string, readonly string[]> = {
+  contacts: ["phone_normalised"],
+};
+
+function withoutColumns(rows: Row[], columns: Iterable<string>): Row[] {
+  const drop = new Set(columns);
+  if (drop.size === 0) return rows;
+  return rows.map((r) => {
+    const copy: Row = { ...r };
+    for (const c of drop) delete copy[c];
+    return copy;
+  });
+}
+
+/** The generated column Postgres refused, if that is what this error is —
+ *  the safety net for a generated column added after this list was written. */
+export function generatedColumnInError(error: PgError): string | null {
+  const m = /cannot insert a non-DEFAULT value into column "([^"]+)"/i.exec(
+    error.message ?? "",
+  );
+  return m ? m[1] : null;
+}
+
 async function insertWithAuthorRepair(
   ctx: EngineCtx,
   table: string,
   rows: Row[],
   conflictKey?: string,
 ): Promise<PgError | null> {
-  let attempt = rows;
-  for (let i = 0; i < 2; i++) {
+  let attempt = withoutColumns(rows, GENERATED_COLUMNS[table] ?? []);
+  let authorsRepaired = false;
+  const stripped = new Set<string>();
+  // One repair per distinct problem: missing authors once, and each refused
+  // generated column once. Bounded so a persistent error can't loop.
+  for (let i = 0; i < 6; i++) {
     const q = conflictKey
       ? ctx.admin
           .from(table)
@@ -503,7 +534,15 @@ async function insertWithAuthorRepair(
       : ctx.admin.from(table).insert(attempt);
     const { error } = await q;
     if (!error) return null;
-    if (i === 0 && isFkViolation(error as PgError, "user_id")) {
+    const generated = generatedColumnInError(error as PgError);
+    if (generated && !stripped.has(generated)) {
+      stripped.add(generated);
+      console.warn(`[recycle-bin] ${table}.${generated} is generated — add it to GENERATED_COLUMNS`);
+      attempt = withoutColumns(attempt, [generated]);
+      continue;
+    }
+    if (!authorsRepaired && isFkViolation(error as PgError, "user_id")) {
+      authorsRepaired = true;
       attempt = await remapMissingUsers(ctx, attempt);
       continue;
     }

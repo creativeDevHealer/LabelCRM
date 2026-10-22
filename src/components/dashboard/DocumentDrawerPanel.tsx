@@ -63,6 +63,7 @@ import {
   updateDocumentActivityAction,
 } from "@/app/dashboard/documents/actions";
 import { sendDocumentSignatureEmailAction } from "@/app/dashboard/documents/email-actions";
+import { deletedMessage } from "@/lib/recycle-bin/types";
 
 type Props = {
   document: CrmDocument;
@@ -280,7 +281,7 @@ export function DocumentDrawerPanel({
         return;
       }
       setOpenLinkedContact(null);
-      onToast("איש הקשר הועבר לסל המחזור");
+      onToast(deletedMessage("contact"));
     });
   };
   const handleContactUpload = async (

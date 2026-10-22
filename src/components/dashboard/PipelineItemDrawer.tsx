@@ -70,6 +70,7 @@ import {
 import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-actions";
 import type { TaskInput } from "@/lib/db/task-types";
 import type { ContactInput } from "@/lib/db/contact-types";
+import { deletedMessage } from "@/lib/recycle-bin/types";
 
 type Props = {
   item: PipelineItem;
@@ -248,7 +249,7 @@ export function PipelineItemDrawer({
         return;
       }
       setOpenLinkedContact(null);
-      onToast("איש הקשר הועבר לסל המחזור");
+      onToast(deletedMessage("contact"));
     });
   };
   const handleContactUpload = async (

@@ -93,6 +93,12 @@ export async function GET(req: Request) {
         email: tokens.email ?? "",
       },
     });
+    // BUG-014 — reconnecting re-adds the Google calendars this account had
+    // removed from Label; the full import below dedupes on the event id.
+    const { clearMyRemovedGoogleCalendars } = await import(
+      "@/lib/google-calendar/removed-calendars"
+    );
+    await clearMyRemovedGoogleCalendars();
     // Initial full sync immediately after connect.
     const { syncGoogleCalendarAction } = await import(
       "@/app/dashboard/integrations/google-calendar-actions"

@@ -155,7 +155,8 @@ import { runUndoableDelete, useUndoableDelete } from "@/lib/use-delayed-delete";
 import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
 import {
   MOVED_TO_BIN_UNDO_LABEL,
-  movedToBinMessage,
+  deletedMessage,
+  restoredMessage,
 } from "@/lib/recycle-bin/types";
 import { isLimitError } from "@/lib/entitlements/limit-signal";
 import { AssigneePicker } from "@/components/dashboard/AssigneePicker";
@@ -739,11 +740,11 @@ export function TasksView({
   const onTasksDeleted = React.useCallback(
     (count: number, undoable: boolean) => {
       if (!undoable) {
-        showToast(movedToBinMessage(count));
+        showToast(deletedMessage("task", count));
         return;
       }
       showToastRaw({
-        message: movedToBinMessage(count),
+        message: deletedMessage("task", count),
         variant: "success",
         undoLabel: MOVED_TO_BIN_UNDO_LABEL,
         onUndo: () => {
@@ -763,7 +764,7 @@ export function TasksView({
   );
   const onTasksRestored = React.useCallback(
     (count: number) =>
-      showToast(count === 1 ? "המשימה שוחזרה" : `${count} משימות שוחזרו`),
+      showToast(restoredMessage("task", count)),
     [showToast],
   );
   const onTasksRestoreError = React.useCallback(
@@ -3241,7 +3242,7 @@ export function TaskDrawer({
         return;
       }
       setOpenLinkedContact(null);
-      onSuccessToast("איש הקשר הועבר לסל המחזור");
+      onSuccessToast(deletedMessage("contact"));
     });
   };
   const handleContactUpload = async (

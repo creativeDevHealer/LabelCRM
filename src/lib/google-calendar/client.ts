@@ -612,6 +612,31 @@ export async function deleteGoogleCalendarEvent(opts: {
   }
 }
 
+/** Move an event to another Google calendar (keeps the event id). */
+export async function moveGoogleCalendarEvent(opts: {
+  calendarId: string;
+  eventId: string;
+  destination: string;
+}): Promise<GoogleEvent> {
+  const token = await getValidAccessToken();
+  const url = new URL(
+    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(
+      opts.calendarId,
+    )}/events/${encodeURIComponent(opts.eventId)}/move`,
+  );
+  url.searchParams.set("destination", opts.destination);
+  const resp = await fetch(url.toString(), {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!resp.ok) {
+    throw new Error(
+      `Google event move failed: ${resp.status} ${await resp.text()}`,
+    );
+  }
+  return (await resp.json()) as GoogleEvent;
+}
+
 export async function patchGoogleCalendarListEntry(opts: {
   calendarId: string;
   summaryOverride?: string;

@@ -11,6 +11,7 @@ import { uploadContactDocumentAction } from "@/app/dashboard/contacts/children-a
 import type { Contact, ContactInput } from "@/lib/db/contact-types";
 import type { ShowToastOpts } from "@/components/ui/Toast";
 import { useContactCustomFields } from "@/lib/use-contact-custom-fields";
+import { deletedMessage } from "@/lib/recycle-bin/types";
 
 /** Which part of the contact the WhatsApp header asked for. */
 export type ContactFocus = "details" | "tasks";
@@ -107,7 +108,7 @@ export function WhatsAppContactDrawer({
       onErrorToast(res.error);
       return;
     }
-    onSuccessToast("איש הקשר הועבר לסל המחזור");
+    onSuccessToast(deletedMessage("contact"));
     onDeleted();
   };
 

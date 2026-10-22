@@ -22,6 +22,7 @@ import {
 } from "@/lib/google-calendar/event-mapper";
 import type { GoogleTask } from "@/lib/google-calendar/client";
 import { ensureGoogleCalendarWatches } from "@/lib/google-calendar/watch";
+import { listRemovedGoogleCalendarIds } from "@/lib/google-calendar/removed-calendars";
 import { createClient } from "@/lib/supabase/server";
 import {
   listCalendarEvents,
@@ -161,7 +162,7 @@ export async function syncGoogleCalendarAction(): Promise<{
     // so we keep a token map keyed by calendar id and seed each
     // calendar's first sync with a 30-day-back timeMin window.
     const allCals = await listGoogleCalendarList();
-    const targetCals = allCals.filter((c) => {
+    const listedCals = allCals.filter((c) => {
       // Respect the user's "show this calendar" checkbox in Google's
       // own UI — if they un-ticked it there, they don't want the
       // events anywhere. `selected` is undefined for some calendars
@@ -178,6 +179,12 @@ export async function syncGoogleCalendarAction(): Promise<{
       if (c.accessRole !== "owner" && c.accessRole !== "writer") return false;
       return true;
     });
+    // BUG-014 — Google calendars this team removed from Label are not
+    // synced at all: no mirror is re-created and none of their events are
+    // imported, until the calendar is restored from the Recycle Bin or
+    // Google is reconnected (removed-calendars.ts).
+    const removedCalendarIds = await listRemovedGoogleCalendarIds();
+    const targetCals = listedCals.filter((c) => !removedCalendarIds.has(c.id));
 
     // Prefetch Google Tasks before the Events pass so we can:
     //   1. Skip importing completed tasks that still appear in Events API
@@ -307,7 +314,12 @@ export async function syncGoogleCalendarAction(): Promise<{
     // along with its events. Local pure-CRM calendars
     // (external_calendar_id IS NULL) are untouched.
     {
-      const liveExternalIds = new Set(targetCals.map((c) => c.id));
+      // A removed calendar still counts as live here: its exclusion must
+      // never turn into a CRM-side delete of a mirror that is back.
+      const liveExternalIds = new Set([
+        ...listedCals.map((c) => c.id),
+        ...removedCalendarIds,
+      ]);
       const orphanCalendars = calendars.filter(
         (c) =>
           c.externalCalendarId &&
@@ -337,6 +349,14 @@ export async function syncGoogleCalendarAction(): Promise<{
     // everything into the first calendar like before — better than
     // silently dropping the sync entirely.
     const fallbackCalendarId = calendars[0]?.id;
+
+    // BUG-014 — local calendars never touch Google, in either direction: a
+    // row in a local calendar is never updated or deleted by the import, even
+    // if it carries a Google id (Label meetings the old push sent to
+    // 'primary'). Such rows still dedupe, so their Google copy isn't imported
+    // as a second meeting.
+    const isGoogleRow = (e: { calendarId: string }) =>
+      calendars.some((c) => c.id === e.calendarId && !!c.externalCalendarId);
 
     // PRE-SYNC DEDUP — defensive sweep. The partial unique index on
     // (user_id, external_id) WHERE external_id IS NOT NULL doesn't
@@ -395,7 +415,7 @@ export async function syncGoogleCalendarAction(): Promise<{
     for (const e of crmEvents) {
       if (e.externalId && e.source === "google") {
         mirroredGoogleIds.add(e.externalId);
-        crmByExternalId.set(e.externalId, e.id);
+        if (isGoogleRow(e)) crmByExternalId.set(e.externalId, e.id);
       }
       const shapeKey = [
         e.calendarId,
@@ -429,7 +449,7 @@ export async function syncGoogleCalendarAction(): Promise<{
           deleted += await purgeCompletedGoogleTask(
             supabaseEarly,
             t,
-            crmEvents,
+            crmEvents.filter(isGoogleRow),
             crmByExternalId,
             deletedIds,
           );
@@ -440,7 +460,7 @@ export async function syncGoogleCalendarAction(): Promise<{
         for (const e of crmEvents) {
           if (e.externalId && e.source === "google") {
             mirroredGoogleIds.add(e.externalId);
-            crmByExternalId.set(e.externalId, e.id);
+            if (isGoogleRow(e)) crmByExternalId.set(e.externalId, e.id);
           }
         }
       }
@@ -450,11 +470,12 @@ export async function syncGoogleCalendarAction(): Promise<{
       const supabase = await createClient();
       for (const cal of targetCals) {
         // Route this Google calendar's events into its OWN CRM
-        // mirror so per-calendar colors land in the grid. Falls
-        // back to the first CRM calendar if the create-mirror step
-        // didn't produce one (RLS, etc.).
-        const targetCalendarId =
-          calendarIdByGoogleId.get(cal.id) ?? fallbackCalendarId;
+        // mirror so per-calendar colors land in the grid. BUG-014: no
+        // mirror (RLS, etc.) → skip this calendar; Google events must not
+        // land in a local calendar (they used to fall back to the first
+        // CRM calendar).
+        const targetCalendarId = calendarIdByGoogleId.get(cal.id);
+        if (!targetCalendarId) continue;
         let events: Awaited<ReturnType<typeof listGoogleEvents>>;
         // Track whether THIS calendar did a full pull (no syncToken
         // either initially or after a 410 recovery). On full pull we
@@ -531,7 +552,7 @@ export async function syncGoogleCalendarAction(): Promise<{
               }
               for (const id of crmIdsMatchingCompletedTask(
                 ct,
-                crmEvents,
+                crmEvents.filter(isGoogleRow),
                 crmByExternalId,
               )) {
                 idsToRemove.add(id);
@@ -684,6 +705,7 @@ export async function syncGoogleCalendarAction(): Promise<{
           );
           const orphans = crmEvents.filter(
             (e) =>
+              isGoogleRow(e) &&
               e.source === "google" &&
               e.sourceCalendarId === cal.id &&
               e.externalId &&
@@ -726,7 +748,8 @@ export async function syncGoogleCalendarAction(): Promise<{
     // so each sync does a full pull of every task list. To avoid
     // duplicates we still go through `createCalendarEvent` which
     // dedups by externalId (the task id).
-    if (fallbackCalendarId) {
+    // The Tasks mirror can be removed from Label like any Google calendar.
+    if (fallbackCalendarId && !removedCalendarIds.has("__google_tasks__")) {
       const supabase = await createClient();
       let taskLists: Awaited<ReturnType<typeof listGoogleTaskLists>> = [];
       try {
@@ -764,7 +787,7 @@ export async function syncGoogleCalendarAction(): Promise<{
         }
       >();
       for (const e of refetchedAfterEvents) {
-        if (e.source !== "google") continue;
+        if (e.source !== "google" || !isGoogleRow(e)) continue;
         const dateKey = e.startsAt.slice(0, 10);
         const titleKey = (e.title ?? "").trim().toLowerCase();
         // First wins — if multiple rows share the same key, the
@@ -817,11 +840,13 @@ export async function syncGoogleCalendarAction(): Promise<{
           }
         }
       }
-      const taskTargetCalendarId = tasksCalendarId ?? fallbackCalendarId;
+      // BUG-014 — tasks only ever land in the Tasks mirror, never in a
+      // local calendar.
+      const taskTargetCalendarId = tasksCalendarId;
       // Track all currently-existing task ids so we can sweep any
       // CRM-mirrored task whose source disappeared (= deleted in
       // Google Tasks). Scoped per task list.
-      for (const tl of taskLists) {
+      for (const tl of taskTargetCalendarId ? taskLists : []) {
         let tasks: Awaited<ReturnType<typeof listGoogleTasks>> = [];
         try {
           tasks = await listGoogleTasks(tl.id);
@@ -836,7 +861,7 @@ export async function syncGoogleCalendarAction(): Promise<{
             deleted += await purgeCompletedGoogleTask(
               supabase,
               t,
-              refetchedAfterEvents,
+              refetchedAfterEvents.filter(isGoogleRow),
               crmByExternalId,
               deletedIds,
             );
@@ -957,6 +982,7 @@ export async function syncGoogleCalendarAction(): Promise<{
         // sweep any CRM-mirrored task not in the response).
         const orphanTasks = crmEvents.filter(
           (e) =>
+            isGoogleRow(e) &&
             e.isTask &&
             e.source === "google" &&
             e.sourceCalendarId === tl.id &&
@@ -991,7 +1017,7 @@ export async function syncGoogleCalendarAction(): Promise<{
     // the Tasks API as source of truth.
     if (completedTasksPrefetched.length > 0) {
       const supabaseFinal = await createClient();
-      const finalEvents = await listCalendarEvents();
+      const finalEvents = (await listCalendarEvents()).filter(isGoogleRow);
       const finalByExt = new Map<string, string>();
       for (const e of finalEvents) {
         if (e.externalId) finalByExt.set(e.externalId, e.id);

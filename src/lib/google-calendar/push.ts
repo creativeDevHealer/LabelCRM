@@ -15,44 +15,43 @@ import {
   patchGoogleCalendarListEntry,
   patchGoogleTask,
 } from "@/lib/google-calendar/client";
+import { TASKS_CALENDAR_TAG, googleTargetFor } from "@/lib/google-calendar/sync-plan";
 import {
   crmEventToGoogleBody,
   extractMeetLink,
   isEmailLike,
 } from "@/lib/google-calendar/event-mapper";
 
-export const TASKS_CALENDAR_TAG = "__google_tasks__";
+export { TASKS_CALENDAR_TAG };
 
 type PushTarget =
   | { kind: "event"; googleCalendarId: string }
   | { kind: "task"; taskListId: string };
 
-/** Resolve where a CRM row should be pushed on Google. */
+/**
+ * Resolve where a CRM row should be pushed on Google — or null when it must
+ * not be. BUG-014: decided by the event's CALENDAR (`googleTargetFor`): only
+ * an event in a connected Google calendar is pushed, and to THAT calendar.
+ * A local calendar's events never reach Google, connected user or not (this
+ * used to fall back to the user's primary calendar).
+ */
 export async function resolvePushTarget(
   event: CalendarEvent,
   calendars: Calendar[],
 ): Promise<PushTarget | null> {
+  const target = googleTargetFor(event, calendars);
+  if (!target) return null;
   const cfg = await getGoogleCalendarConfig();
   if (!cfg) return null;
-
-  const cal = calendars.find((c) => c.id === event.calendarId);
-  if (!cal) return null;
-
-  if (event.isTask || cal.externalCalendarId === TASKS_CALENDAR_TAG) {
-    let taskListId = event.sourceCalendarId;
+  if (target.kind === "task") {
+    let taskListId = target.taskListId;
     if (!taskListId) {
       const lists = await listGoogleTaskLists();
-      taskListId = lists[0]?.id;
+      taskListId = lists[0]?.id ?? null;
     }
-    if (!taskListId) return null;
-    return { kind: "task", taskListId };
+    return taskListId ? { kind: "task", taskListId } : null;
   }
-
-  if (cal.externalCalendarId && cal.externalCalendarId !== TASKS_CALENDAR_TAG) {
-    return { kind: "event", googleCalendarId: cal.externalCalendarId };
-  }
-
-  return { kind: "event", googleCalendarId: cfg.calendar_id || "primary" };
+  return target;
 }
 
 function crmTaskDue(event: CalendarEvent): string | undefined {

@@ -3,31 +3,22 @@
 import { revalidatePath } from "next/cache";
 import {
   createCalendar,
-  createCalendarEvent,
-  deleteCalendar,
-  deleteCalendarEvent,
   listCalendars,
   listCalendarEvents,
   listCalendarEventsLinkedTo,
   updateCalendar,
-  updateCalendarEvent,
   type Calendar,
   type CalendarEvent,
   type CalendarEventInput,
   type CalendarInput,
 } from "@/lib/db/calendars";
+import { pushCalendarMetadataToGoogle } from "@/lib/google-calendar/push";
 import {
-  getGoogleCalendarConfig,
-  saveGoogleCalendarConfig,
-} from "@/lib/google-calendar/client";
-import {
-  pushCalendarMetadataToGoogle,
-  pushCreateToGoogle,
-  pushDeleteToGoogle,
-  pushUpdateToGoogle,
-  resolvePushTarget,
-} from "@/lib/google-calendar/push";
-import { patchRecycleBinMeta } from "@/lib/recycle-bin/server";
+  createEventSynced,
+  deleteEventSynced,
+  removeCalendarFromLabel,
+  updateEventSynced,
+} from "@/lib/google-calendar/label-writes";
 import {
   getChatModel,
   getOpenAI,
@@ -151,11 +142,6 @@ ${input.location ? `מיקום: ${input.location}\n` : ""}${input.meetLink ? "כ
   }
 }
 
-async function getEventRow(id: string): Promise<CalendarEvent | null> {
-  const events = await listCalendarEvents();
-  return events.find((e) => e.id === id) ?? null;
-}
-
 export async function createCalendarAction(
   input: CalendarInput,
 ): Promise<{ data?: Calendar; error?: string }> {
@@ -232,54 +218,38 @@ export async function updateCalendarAction(
   return res;
 }
 
-/** Moves the calendar and its events to the Recycle Bin; `binIds` undo it. */
+/**
+ * Moves the calendar and its events to the Recycle Bin; `binIds` undo it.
+ * For a connected Google calendar this is "Remove from Label" (`google`):
+ * Google is never called — the Google calendar and its events stay as they
+ * are — and the importer stops syncing it until it's restored or Google is
+ * reconnected (BUG-014).
+ */
 export async function deleteCalendarAction(
   id: string,
-): Promise<{ error?: string; binIds?: string[] }> {
+): Promise<{ error?: string; binIds?: string[]; google?: boolean }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await deleteCalendar(id);
+  const res = await removeCalendarFromLabel(id);
   if (!res.error) touch();
   return res;
 }
 
+/** BUG-014 — pushed to Google only when the event's calendar is a connected
+ *  Google calendar (to that calendar); a local calendar stays local. */
 export async function createCalendarEventAction(
   input: CalendarEventInput,
   opts?: { addMeet?: boolean },
 ): Promise<{ data?: CalendarEvent; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await createCalendarEvent(input);
-  if (res.error || !res.data) return res;
-
-  try {
-    const cfg = await getGoogleCalendarConfig();
-    if (cfg) {
-      const calendars = await listCalendars();
-      const pushed = await pushCreateToGoogle(res.data, calendars, {
-        requestMeet: opts?.addMeet === true,
-      });
-      if (pushed) {
-        const stamped = await updateCalendarEvent(res.data.id, {
-          externalId: pushed.externalId,
-          source: "google",
-          sourceCalendarId: pushed.sourceCalendarId,
-          ...(pushed.meetLink ? { meetLink: pushed.meetLink } : {}),
-        });
-        if (stamped.data) {
-          touch();
-          return { data: stamped.data };
-        }
-      }
-    }
-  } catch {
-    /* CRM row exists; Google push can retry on next edit. */
-  }
-
-  touch();
+  const res = await createEventSynced(input, opts);
+  if (!res.error) touch();
   return res;
 }
 
+/** BUG-014 — edits of a Google calendar's event are pushed to it; moving an
+ *  event between calendars creates / moves / removes its Google copy. */
 export async function updateCalendarEventAction(
   id: string,
   patch: Partial<CalendarEventInput>,
@@ -287,112 +257,23 @@ export async function updateCalendarEventAction(
 ): Promise<{ data?: CalendarEvent; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const res = await updateCalendarEvent(id, patch);
-  if (res.error || !res.data) return res;
-
-  // Only request a Meet room when the user asked for one AND the event
-  // doesn't already have a link (avoids re-provisioning on every edit).
-  const wantMeet = opts?.addMeet === true && !res.data.meetLink;
-
-  try {
-    const cfg = await getGoogleCalendarConfig();
-    if (cfg) {
-      const calendars = await listCalendars();
-      if (res.data.externalId) {
-        const updated = await pushUpdateToGoogle(res.data, calendars, {
-          requestMeet: wantMeet,
-        });
-        if (updated?.meetLink) {
-          const stamped = await updateCalendarEvent(res.data.id, {
-            meetLink: updated.meetLink,
-          });
-          if (stamped.data) {
-            touch();
-            return { data: stamped.data };
-          }
-        }
-      } else {
-        const pushed = await pushCreateToGoogle(res.data, calendars, {
-          requestMeet: wantMeet,
-        });
-        if (pushed) {
-          const stamped = await updateCalendarEvent(res.data.id, {
-            externalId: pushed.externalId,
-            source: "google",
-            sourceCalendarId: pushed.sourceCalendarId,
-            ...(pushed.meetLink ? { meetLink: pushed.meetLink } : {}),
-          });
-          if (stamped.data) {
-            touch();
-            return { data: stamped.data };
-          }
-        }
-      }
-    }
-  } catch {
-    /* CRM update succeeded; Google push is best-effort. */
-  }
-
-  touch();
+  const res = await updateEventSynced(id, patch, opts);
+  if (!res.error) touch();
   return res;
 }
 
 /**
  * Recycle Bin — the event moves to the bin FIRST (if that fails nothing else
- * happens), then its Google copy is deleted. The bin entry records whether
- * the Google copy is gone (`meta.googleDeleted`), so a restore knows to
- * re-create it in Google (it gets a new Google id). `binIds` restore it.
+ * happens); then, only for an event of a connected Google calendar, its
+ * Google copy is deleted and the bin entry records it (`meta.googleDeleted`)
+ * so a restore re-creates it in Google. `binIds` restore it.
  */
 export async function deleteCalendarEventAction(
   id: string,
 ): Promise<{ error?: string; binIds?: string[] }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
-  const snapshot = await getEventRow(id);
-
-  const res = await deleteCalendarEvent(id, {
-    meta: { googleDeleted: false },
-  });
-  if (res.error) return res;
-
-  if (snapshot?.externalId) {
-    let googleDeleted = false;
-    try {
-      const cfg = await getGoogleCalendarConfig();
-      if (cfg) {
-        const calendars = await listCalendars();
-        if (await resolvePushTarget(snapshot, calendars)) {
-          await pushDeleteToGoogle(snapshot, calendars);
-          googleDeleted = true;
-        }
-      }
-    } catch {
-      /* Google copy stays; the tombstone below keeps pull from re-importing. */
-    }
-
-    // Tombstone so the pull sync won't resurrect the event (whether or not
-    // the Google delete went through).
-    try {
-      const cfg = await getGoogleCalendarConfig();
-      if (cfg) {
-        const existing = new Set(cfg.deleted_external_ids ?? []);
-        if (!existing.has(snapshot.externalId)) {
-          existing.add(snapshot.externalId);
-          await saveGoogleCalendarConfig({
-            ...cfg,
-            deleted_external_ids: Array.from(existing),
-          });
-        }
-      }
-    } catch {
-      /* Best-effort tombstone. */
-    }
-
-    if (googleDeleted && res.binIds?.length) {
-      await patchRecycleBinMeta(res.binIds, { googleDeleted: true });
-    }
-  }
-
-  touch();
+  const res = await deleteEventSynced(id);
+  if (!res.error) touch();
   return res;
 }

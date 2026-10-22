@@ -1,5 +1,14 @@
 # Google Calendar + Email integrations
 
+> **Current behaviour (BUG-014, 2026-10-23) — supersedes the "one-way" notes
+> below.** Sync is two-way and decided by the event's CALENDAR:
+> a Label calendar with `external_calendar_id` (a Google mirror, or the Tasks
+> mirror) syncs both ways with THAT Google calendar; a local calendar never
+> touches Google. Decision table: `sync-plan.ts`; Label write paths:
+> `label-writes.ts`. Removing a Google calendar from Label never calls Google —
+> it goes to the Recycle Bin and is listed in `removed_google_calendars`, which
+> the importer skips until it is restored from the bin or Google is reconnected.
+
 ## Spec 9.1 — Google Calendar ONE-WAY sync (Google → CRM)
 
 Per the client's clarification, sync is **one-way**: Google events

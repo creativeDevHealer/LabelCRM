@@ -166,7 +166,8 @@ import { useUndoableDelete } from "@/lib/use-delayed-delete";
 import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
 import {
   MOVED_TO_BIN_UNDO_LABEL,
-  movedToBinMessage,
+  deletedMessage,
+  restoredMessage,
 } from "@/lib/recycle-bin/types";
 import {
   ALLOWED_ATTACHMENT_ACCEPT,
@@ -894,7 +895,7 @@ export function ContactsView({
       showToastRaw(
         undoable
           ? {
-              message: movedToBinMessage(count),
+              message: deletedMessage("contact", count),
               variant: "success",
               undoLabel: MOVED_TO_BIN_UNDO_LABEL,
               onUndo: () => {
@@ -902,14 +903,14 @@ export function ContactsView({
                 undoRef.current = null;
               },
             }
-          : { message: movedToBinMessage(count) },
+          : { message: deletedMessage("contact", count) },
       );
     },
     [showToastRaw],
   );
   const onContactsRestored = React.useCallback(
     (count: number) =>
-      showToast(count === 1 ? "איש הקשר שוחזר" : `${count} אנשי קשר שוחזרו`),
+      showToast(restoredMessage("contact", count)),
     [showToast],
   );
   const commitDelete = useUndoableDelete({

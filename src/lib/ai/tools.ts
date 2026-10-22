@@ -34,8 +34,6 @@ import {
   listCalendarEvents,
   listCalendarEventsLinkedTo,
   ensureDefaultCalendar,
-  createCalendarEvent,
-  deleteCalendarEvent,
 } from "@/lib/db/calendars";
 import {
   getContact,
@@ -1330,7 +1328,10 @@ async function exec_meetings_create(args: Record<string, unknown>): Promise<Tool
   const endsAt = args.endsAt
     ? toZonedInstantIso(String(args.endsAt))
     : new Date(new Date(startsAtIso).getTime() + 60 * 60 * 1000).toISOString();
-  const res = await createCalendarEvent({
+  // BUG-014 — through the synced write, so a meeting the assistant creates
+  // in a connected Google calendar reaches Google (a local one stays local).
+  const { createEventSynced } = await import("@/lib/google-calendar/label-writes");
+  const res = await createEventSynced({
     calendarId,
     title,
     description: (args.description as string) ?? "",
@@ -1883,7 +1884,10 @@ async function exec_meetings_delete(
       mutated: false,
     };
   }
-  const res = await deleteCalendarEvent(id);
+  // BUG-014 — same path as the calendar screen: to the Recycle Bin, and out
+  // of Google too when the meeting belongs to a connected Google calendar.
+  const { deleteEventSynced } = await import("@/lib/google-calendar/label-writes");
+  const res = await deleteEventSynced(id);
   if (res.error) {
     return {
       result: { error: res.error },

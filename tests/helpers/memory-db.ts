@@ -39,6 +39,9 @@ export class MemoryDb {
   uniques: { table: string; columns: string[]; name: string }[] = [];
   /** BEFORE INSERT triggers, per table (may mutate the row). */
   beforeInsert: Record<string, (row: Row) => void> = {};
+  /** `generated always … stored` columns, per table: like Postgres, an insert
+   *  that writes one (any value, even null) is refused. */
+  generatedColumns: Record<string, string[]> = {};
   /** Force an operation to fail: `${table}:${op}` → error message. */
   failOn: Record<string, string> = {};
   /** users that exist in auth.users (for auth.admin.getUserById). */
@@ -287,6 +290,18 @@ class Query {
             error: {
               code: "23505",
               message: `duplicate key value violates unique constraint "${this.tableName}_pkey"`,
+            },
+          };
+        }
+        const generated = (this.db.generatedColumns[this.tableName] ?? []).find((c) =>
+          Object.prototype.hasOwnProperty.call(row, c),
+        );
+        if (generated) {
+          return {
+            data: null,
+            error: {
+              code: "428C9",
+              message: `cannot insert a non-DEFAULT value into column "${generated}"`,
             },
           };
         }

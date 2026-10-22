@@ -53,14 +53,48 @@ export const RECYCLE_BIN_MODULE: Record<RecycleBinEntityType, PermissionModule> 
 
 export const RECYCLE_BIN_RETENTION_DAYS = 30;
 
-/** Toast text after a delete. */
-export const MOVED_TO_BIN_MESSAGE = "הועבר לסל המחזור";
 /** Toast button that restores the item(s) just deleted. */
 export const MOVED_TO_BIN_UNDO_LABEL = "ביטול";
 
-export function movedToBinMessage(count: number): string {
-  return count > 1 ? `${count} פריטים הועברו לסל המחזור` : MOVED_TO_BIN_MESSAGE;
+/** Hebrew noun per entity: singular with its article, plural count form, and
+ *  grammatical gender (the verb agrees: נמחק / נמחקה). */
+const ENTITY_NOUN: Record<
+  RecycleBinEntityType,
+  { one: string; many: (n: number) => string; feminine: boolean }
+> = {
+  contact: { one: "איש הקשר", many: (n) => `${n} אנשי קשר`, feminine: false },
+  task: { one: "המשימה", many: (n) => `${n} משימות`, feminine: true },
+  pipeline_item: { one: "הפרויקט", many: (n) => `${n} פרויקטים`, feminine: false },
+  document: { one: "המסמך", many: (n) => `${n} מסמכים`, feminine: false },
+  calendar_event: { one: "הפגישה", many: (n) => `${n} פגישות`, feminine: true },
+  pipeline: { one: "הפייפליין", many: (n) => `${n} פייפליינים`, feminine: false },
+  calendar: { one: "היומן", many: (n) => `${n} יומנים`, feminine: false },
+};
+
+function entityMessage(
+  type: RecycleBinEntityType,
+  count: number,
+  verb: { m: string; f: string; plural: string },
+): string {
+  const noun = ENTITY_NOUN[type];
+  return count > 1
+    ? `${noun.many(count)} ${verb.plural} בהצלחה`
+    : `${noun.one} ${noun.feminine ? verb.f : verb.m} בהצלחה`;
 }
+
+/** BUG-016 — toast after a delete: "איש הקשר נמחק בהצלחה", "3 משימות נמחקו בהצלחה".
+ *  (The item is in the Recycle Bin; the toast's "ביטול" restores it.) */
+export function deletedMessage(type: RecycleBinEntityType, count = 1): string {
+  return entityMessage(type, count, { m: "נמחק", f: "נמחקה", plural: "נמחקו" });
+}
+
+/** BUG-016 — toast after a restore: "איש הקשר שוחזר בהצלחה". */
+export function restoredMessage(type: RecycleBinEntityType, count = 1): string {
+  return entityMessage(type, count, { m: "שוחזר", f: "שוחזרה", plural: "שוחזרו" });
+}
+
+/** BUG-016 — removing a connected Google calendar from Label (Google untouched). */
+export const CALENDAR_REMOVED_MESSAGE = "היומן הוסר מ-Label בהצלחה";
 
 export type RecycleBinItem = {
   id: string;

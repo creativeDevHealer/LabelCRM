@@ -8,6 +8,7 @@ import {
   restoreFromRecycleBin,
 } from "@/lib/recycle-bin/server";
 import { resyncRestoredCalendarEvents } from "@/lib/recycle-bin/calendar-google";
+import { clearRemovedGoogleCalendars } from "@/lib/google-calendar/removed-calendars";
 import type {
   RecycleBinEntityType,
   RecycleBinItem,
@@ -64,6 +65,17 @@ export async function restoreRecycleBinAction(
     if (res.error) return { ...empty, error: res.error };
 
     const warnings = [...res.warnings];
+    // BUG-014 — a restored Google calendar is synced again (from its saved
+    // sync token; the import dedupes on the Google event id).
+    for (const r of res.restored) {
+      const ext = r.originalRow.external_calendar_id;
+      if (r.entityType === "calendar" && typeof ext === "string" && ext) {
+        await clearRemovedGoogleCalendars({
+          teamId: String(r.originalRow.team_id ?? "") || null,
+          externalCalendarIds: [ext],
+        });
+      }
+    }
     try {
       warnings.push(...(await resyncRestoredCalendarEvents(res.restored)));
     } catch (e) {
