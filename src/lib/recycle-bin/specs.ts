@@ -18,6 +18,9 @@
  *   tasks     ──cascade──▶ task_activities                   (20260520120000)
  *   documents ──cascade──▶ document_activities               (20260601120000)
  *   calendar_events — nothing references them.
+ *   pipelines ──cascade──▶ pipeline_items (and, through them, everything
+ *                          above)                            (20260602120000)
+ *   calendars ──cascade──▶ calendar_events                   (20260604120000)
  *
  * (pipeline_items.assignee_id points at team_members since 20260812120000,
  * not at contacts, so it is not a contact reference.)
@@ -40,32 +43,43 @@ export type StorageObject = {
   url?: string;
 };
 
+export type RefSpec = { table: string; column: string };
+
+/** A reference held BY a row that may have been deleted while the row sat in
+ *  the bin. "null" clears it (and reports); "fail" refuses to restore — and
+ *  when the referenced row is itself in the bin as `binType`, says so with
+ *  `binMessage` ("restore the pipeline first"). */
+export type FkSpec = {
+  column: string;
+  table: string;
+  mode: "null" | "fail";
+  message: string;
+  binType?: RecycleBinEntityType;
+  binMessage?: string;
+};
+
 export type ChildSpec = {
   table: string;
-  /** Column pointing at the entity (ON DELETE CASCADE). */
+  /** Column pointing at the parent (ON DELETE CASCADE). */
   fk: string;
   /** Conflict target for the idempotent re-insert. */
   key: string;
   /** Other parents the child row needs; rows whose parent has since been
    *  deleted are skipped on restore (reported). */
   requires?: { column: string; table: string; message: string }[];
-};
-
-export type RefSpec = { table: string; column: string };
-
-/** A reference held BY the entity row that may have been deleted while the
- *  entity sat in the bin. "null" clears it (and reports); "fail" refuses to
- *  restore. */
-export type FkSpec = {
-  column: string;
-  table: string;
-  mode: "null" | "fail";
-  message: string;
+  /** Nullable references held by the child rows (cleared when gone). */
+  fks?: FkSpec[];
+  /** Rows that cascade from THIS child (a pipeline's projects' timelines). */
+  children?: ChildSpec[];
+  /** ON DELETE SET NULL references onto this child's rows. */
+  refs?: RefSpec[];
 };
 
 export type EntitySpec = {
   table: string;
   title: (row: Row) => string;
+  /** Short "what's inside" line for containers ("12 פרויקטים"). */
+  details?: (row: Row, children: Record<string, Row[]>) => string;
   children: ChildSpec[];
   refs: RefSpec[];
   fks: FkSpec[];
@@ -98,6 +112,44 @@ const CONTACT_CHILD_TABLES = [
   "contact_meetings",
   "contact_activities",
 ];
+
+function countLabel(n: number, one: string, many: string): string {
+  if (n === 0) return "ריק";
+  return n === 1 ? one : `${n} ${many}`;
+}
+
+const PIPELINE_ITEM_CHILDREN: ChildSpec[] = [
+  { table: "pipeline_item_activities", fk: "item_id", key: "id" },
+  { table: "pipeline_item_attachments", fk: "item_id", key: "id" },
+];
+
+const PIPELINE_ITEM_REFS: RefSpec[] = [
+  { table: "facebook_leads", column: "pipeline_item_id" },
+];
+
+const PIPELINE_ITEM_FKS: FkSpec[] = [
+  {
+    column: "contact_id",
+    table: "contacts",
+    mode: "null",
+    message: "איש הקשר שהיה מקושר לפרויקט כבר לא קיים",
+  },
+  {
+    column: "assignee_id",
+    table: "team_members",
+    mode: "null",
+    message: "המטפל בפרויקט כבר אינו חבר בצוות",
+  },
+];
+
+function attachmentObjects(children: Record<string, Row[]>): StorageObject[] {
+  return (children.pipeline_item_attachments ?? []).flatMap((a) => {
+    const path = pipelineAttachmentPath(a.url);
+    return path
+      ? [{ bucket: "pipeline-attachments", path, url: String(a.url) }]
+      : [];
+  });
+}
 
 export const ENTITY_SPECS: Record<RecycleBinEntityType, EntitySpec> = {
   contact: {
@@ -144,38 +196,21 @@ export const ENTITY_SPECS: Record<RecycleBinEntityType, EntitySpec> = {
   pipeline_item: {
     table: "pipeline_items",
     title: (r) => str(r.title) || str(r.contact_name) || "פרויקט ללא שם",
-    children: [
-      { table: "pipeline_item_activities", fk: "item_id", key: "id" },
-      { table: "pipeline_item_attachments", fk: "item_id", key: "id" },
-    ],
-    refs: [{ table: "facebook_leads", column: "pipeline_item_id" }],
+    children: PIPELINE_ITEM_CHILDREN,
+    refs: PIPELINE_ITEM_REFS,
     fks: [
       {
         column: "pipeline_id",
         table: "pipelines",
         mode: "fail",
-        message: "הפייפליין שאליו השתייך הפרויקט נמחק, ולכן לא ניתן לשחזר אותו",
+        message: "הפייפליין שאליו השתייך הפרויקט נמחק לצמיתות, ולכן לא ניתן לשחזר אותו",
+        binType: "pipeline",
+        binMessage:
+          "הפייפליין שאליו שייך הפרויקט נמצא בסל המחזור — יש לשחזר קודם את הפייפליין, ואז את הפרויקט",
       },
-      {
-        column: "contact_id",
-        table: "contacts",
-        mode: "null",
-        message: "איש הקשר שהיה מקושר לפרויקט כבר לא קיים",
-      },
-      {
-        column: "assignee_id",
-        table: "team_members",
-        mode: "null",
-        message: "המטפל בפרויקט כבר אינו חבר בצוות",
-      },
+      ...PIPELINE_ITEM_FKS,
     ],
-    storage: (_row, children) =>
-      (children.pipeline_item_attachments ?? []).flatMap((a) => {
-        const path = pipelineAttachmentPath(a.url);
-        return path
-          ? [{ bucket: "pipeline-attachments", path, url: String(a.url) }]
-          : [];
-      }),
+    storage: (_row, children) => attachmentObjects(children),
   },
 
   task: {
@@ -239,7 +274,39 @@ export const ENTITY_SPECS: Record<RecycleBinEntityType, EntitySpec> = {
     children: [],
     refs: [],
     // calendar_id is handled by the engine (falls back to another calendar
-    // of the team rather than refusing).
+    // of the team, or asks to restore the binned calendar first).
+    fks: [],
+    storage: () => [],
+  },
+
+  pipeline: {
+    table: "pipelines",
+    title: (r) => str(r.name) || "פייפליין ללא שם",
+    details: (_r, children) =>
+      countLabel((children.pipeline_items ?? []).length, "פרויקט אחד", "פרויקטים"),
+    // stages / statuses config lives on the pipeline row itself (jsonb).
+    children: [
+      {
+        table: "pipeline_items",
+        fk: "pipeline_id",
+        key: "id",
+        fks: PIPELINE_ITEM_FKS,
+        children: PIPELINE_ITEM_CHILDREN,
+        refs: PIPELINE_ITEM_REFS,
+      },
+    ],
+    refs: [],
+    fks: [],
+    storage: (_row, children) => attachmentObjects(children),
+  },
+
+  calendar: {
+    table: "calendars",
+    title: (r) => str(r.name) || "יומן ללא שם",
+    details: (_r, children) =>
+      countLabel((children.calendar_events ?? []).length, "אירוע אחד", "אירועים"),
+    children: [{ table: "calendar_events", fk: "calendar_id", key: "id" }],
+    refs: [],
     fks: [],
     storage: () => [],
   },
@@ -248,6 +315,8 @@ export const ENTITY_SPECS: Record<RecycleBinEntityType, EntitySpec> = {
 /** Restore order when several items come back at once: parents first, so a
  *  task restored together with its contact keeps its link. */
 export const RESTORE_ORDER: RecycleBinEntityType[] = [
+  "pipeline",
+  "calendar",
   "contact",
   "pipeline_item",
   "document",

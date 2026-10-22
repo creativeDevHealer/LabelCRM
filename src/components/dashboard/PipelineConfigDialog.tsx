@@ -971,8 +971,8 @@ function DeletePipelineConfirmDialog({
               <WarningTriangleGlyph small />
             </div>
             <ul className="space-y-1 text-right">
-              <li>• כל הנתונים יימחקו</li>
-              <li>• לא ניתן יהיה לשחזר</li>
+              <li>• הפייפליין וכל הפרויקטים שבו יועברו לסל המחזור</li>
+              <li>• ניתן לשחזר מסל המחזור במשך 30 יום</li>
               <li>• הפרויקט לא יופיע יותר ברשימה</li>
             </ul>
           </div>

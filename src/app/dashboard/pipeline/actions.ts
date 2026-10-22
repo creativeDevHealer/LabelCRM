@@ -147,9 +147,10 @@ export async function updatePipelineAction(
   return res;
 }
 
+/** Moves the whole pipeline to the Recycle Bin; `binIds` undo it. */
 export async function deletePipelineAction(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await deletePipeline(id);

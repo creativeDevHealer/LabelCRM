@@ -333,15 +333,20 @@ export async function updateCalendar(
   return { data: rowToCalendar(data as unknown as CalRow) };
 }
 
+/**
+ * Recycle Bin — the calendar and every event in it move to the bin as ONE
+ * entry; `binIds` restore it in one go. As before, deleting a calendar does
+ * not touch Google: the events' Google copies stay where they are, and the
+ * restored events come back still linked to them.
+ */
 export async function deleteCalendar(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
-  const supabase = await createClient();
-  const { error } = await supabase.from("calendars").delete().eq("id", id);
-  if (error) return { error: error.message };
-  return {};
+  const res = await moveToRecycleBin("calendar", [id]);
+  if (res.movedIds.length === 0) return { error: res.error ?? "המחיקה נכשלה" };
+  return { binIds: res.binIds };
 }
 
 // ---------------------------------------------------------------------------

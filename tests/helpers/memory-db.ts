@@ -35,6 +35,8 @@ export class MemoryDb {
   primaryKeys: Record<string, string[]> = {};
   fks: Fk[] = [];
   onDelete: OnDelete[] = [];
+  /** Extra (partial) unique indexes: enforced when every column is non-null. */
+  uniques: { table: string; columns: string[]; name: string }[] = [];
   /** BEFORE INSERT triggers, per table (may mutate the row). */
   beforeInsert: Record<string, (row: Row) => void> = {};
   /** Force an operation to fail: `${table}:${op}` → error message. */
@@ -291,6 +293,22 @@ class Query {
         const fk = this.fkError(row);
         if (fk) return { data: null, error: fk };
         this.db.beforeInsert[this.tableName]?.(row);
+        for (const u of this.db.uniques) {
+          if (u.table !== this.tableName) continue;
+          if (u.columns.some((c) => row[c] === null || row[c] === undefined)) continue;
+          const clash = [...table, ...toInsert].some((r) =>
+            u.columns.every((c) => r[c] === row[c]),
+          );
+          if (clash) {
+            return {
+              data: null,
+              error: {
+                code: "23505",
+                message: `duplicate key value violates unique constraint "${u.name}"`,
+              },
+            };
+          }
+        }
         toInsert.push(row);
       }
       table.push(...toInsert);

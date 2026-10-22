@@ -70,6 +70,13 @@ export function viewOnlyPermissions(teamId: string | null): TeamPermissions {
   };
 }
 
+/** Roles dialog ("ניהול תפקידים"): the owner, or an admin — a role holding
+ *  the `architecture_changes` capability (Ron, 2026-10-23). Mirrors the
+ *  `can_manage_team_roles` database helper that the team_roles RLS uses. */
+export function canManageTeamRoles(perms: TeamPermissions): boolean {
+  return perms.isOwner || perms.system.architectureChanges === true;
+}
+
 /** Team AI insights: the owner always; anyone else only through their role's
  *  `view_team_ai_insights` capability. */
 export function canViewTeamAiInsights(perms: TeamPermissions): boolean {

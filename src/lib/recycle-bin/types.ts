@@ -14,6 +14,8 @@ export const RECYCLE_BIN_ENTITY_TYPES = [
   "task",
   "document",
   "calendar_event",
+  "pipeline",
+  "calendar",
 ] as const;
 
 export type RecycleBinEntityType = (typeof RECYCLE_BIN_ENTITY_TYPES)[number];
@@ -32,6 +34,8 @@ export const RECYCLE_BIN_TYPE_LABEL: Record<RecycleBinEntityType, string> = {
   task: "משימה",
   document: "מסמך",
   calendar_event: "אירוע ביומן",
+  pipeline: "פייפליין",
+  calendar: "יומן",
 };
 
 /** Role module whose 'edit' permission allows deleting — and therefore
@@ -43,6 +47,8 @@ export const RECYCLE_BIN_MODULE: Record<RecycleBinEntityType, PermissionModule> 
   task: "tasks",
   document: "documents",
   calendar_event: "calendar",
+  pipeline: "pipeline",
+  calendar: "calendar",
 };
 
 export const RECYCLE_BIN_RETENTION_DAYS = 30;
@@ -61,6 +67,8 @@ export type RecycleBinItem = {
   entityType: RecycleBinEntityType;
   entityId: string;
   title: string;
+  /** What was inside a deleted pipeline / calendar ("12 פרויקטים"). */
+  details: string;
   deletedAt: string;
   purgeAfter: string;
   deletedByName: string;

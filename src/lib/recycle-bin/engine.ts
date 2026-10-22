@@ -20,6 +20,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   ENTITY_SPECS,
   RESTORE_ORDER,
+  type ChildSpec,
+  type FkSpec,
   type Row,
   type StorageObject,
 } from "@/lib/recycle-bin/specs";
@@ -53,11 +55,26 @@ const ID_CHUNK = 100;
 const PAGE = 1000;
 const PAYLOAD_VERSION = 1;
 
+/** A SET NULL reference onto a cascaded child row (a lead pointing at one of
+ *  a deleted pipeline's projects): on restore, `table.column = value` again
+ *  for `ids`. `of` is the child table `value` belongs to. */
+export type BinLink = {
+  table: string;
+  column: string;
+  of: string;
+  value: string;
+  ids: string[];
+};
+
 export type BinPayload = {
   v: number;
   row: Row;
+  /** Every cascaded row, flat by table (nested levels included). */
   children: Record<string, Row[]>;
+  /** SET NULL references onto the entity row itself: "table.column" → ids. */
   refs: Record<string, string[]>;
+  /** SET NULL references onto cascaded child rows. */
+  links?: BinLink[];
   meta: Record<string, unknown>;
 };
 
@@ -159,6 +176,64 @@ function groupBy(rows: Row[], column: string): Map<string, Row[]> {
   return map;
 }
 
+type Tree = {
+  /** entity id → cascaded rows, flat by table. */
+  children: Map<string, Record<string, Row[]>>;
+  /** entity id → SET NULL references onto its cascaded rows. */
+  links: Map<string, BinLink[]>;
+};
+
+/** Read `specs` (and their nested levels) under `parentIds`, filing every row
+ *  under the top-level entity it belongs to (`ownerOf`: parent id → entity). */
+async function collectTree(
+  admin: Db,
+  specs: ChildSpec[],
+  parentIds: string[],
+  ownerOf: Map<string, string>,
+  out: Tree,
+): Promise<string | null> {
+  if (parentIds.length === 0) return null;
+  for (const child of specs) {
+    const { rows, error } = await readAllIn(
+      admin,
+      child.table,
+      child.fk,
+      parentIds,
+      "*",
+      child.key.split(",")[0],
+    );
+    if (error) return `${child.table}: ${error}`;
+    const childOwner = new Map<string, string>();
+    for (const r of rows) {
+      const owner = ownerOf.get(r[child.fk] as string);
+      if (!owner) continue;
+      const rec = out.children.get(owner) ?? {};
+      (rec[child.table] ??= []).push(r);
+      out.children.set(owner, rec);
+      if (typeof r.id === "string") childOwner.set(r.id, owner);
+    }
+    const ids = [...childOwner.keys()];
+    if (ids.length === 0) continue;
+    for (const ref of child.refs ?? []) {
+      const res = await readAllIn(admin, ref.table, ref.column, ids, `id, ${ref.column}`);
+      if (res.error) return `${ref.table}: ${res.error}`;
+      for (const [value, list] of groupBy(res.rows, ref.column)) {
+        const owner = childOwner.get(value);
+        if (!owner) continue;
+        const refIds = list.map((r) => r.id).filter((v): v is string => typeof v === "string");
+        const arr = out.links.get(owner) ?? [];
+        arr.push({ table: ref.table, column: ref.column, of: child.table, value, ids: refIds });
+        out.links.set(owner, arr);
+      }
+    }
+    if (child.children?.length) {
+      const err = await collectTree(admin, child.children, ids, childOwner, out);
+      if (err) return err;
+    }
+  }
+  return null;
+}
+
 // ===========================================================================
 // Delete → bin
 // ===========================================================================
@@ -212,25 +287,23 @@ export async function moveRowsToBin(
   }
   const allowedIds = allowed.map((r) => r.id as string);
 
-  // 3. Everything the delete takes with it.
-  const childrenByTable: Record<string, Map<string, Row[]>> = {};
-  for (const child of spec.children) {
-    const { rows, error } = await readAllIn(
-      ctx.admin,
-      child.table,
-      child.fk,
-      allowedIds,
-      "*",
-      child.key.split(",")[0],
-    );
-    if (error) {
-      return {
-        error: `המחיקה בוטלה — לא ניתן היה לגבות את הנתונים (${child.table}): ${error}`,
-        movedIds: [],
-        binIds: [],
-      };
-    }
-    childrenByTable[child.table] = groupBy(rows, child.fk);
+  // 3. Everything the delete takes with it — every cascade level (a
+  //    pipeline → its projects → their timelines and attachments) and the
+  //    SET NULL references onto any of those rows.
+  const tree: Tree = { children: new Map(), links: new Map() };
+  const treeError = await collectTree(
+    ctx.admin,
+    spec.children,
+    allowedIds,
+    new Map(allowedIds.map((id) => [id, id])),
+    tree,
+  );
+  if (treeError) {
+    return {
+      error: `המחיקה בוטלה — לא ניתן היה לגבות את הנתונים (${treeError})`,
+      movedIds: [],
+      binIds: [],
+    };
   }
   const refsByKey: Record<string, Map<string, Row[]>> = {};
   for (const ref of spec.refs) {
@@ -254,11 +327,7 @@ export async function moveRowsToBin(
   // 4. Snapshot rows.
   const binRows = allowed.map((row) => {
     const id = row.id as string;
-    const children: Record<string, Row[]> = {};
-    for (const child of spec.children) {
-      const list = childrenByTable[child.table]?.get(id) ?? [];
-      if (list.length > 0) children[child.table] = list;
-    }
+    const children = tree.children.get(id) ?? {};
     const refs: Record<string, string[]> = {};
     for (const [key, map] of Object.entries(refsByKey)) {
       const list = (map.get(id) ?? [])
@@ -266,19 +335,25 @@ export async function moveRowsToBin(
         .filter((v): v is string => typeof v === "string");
       if (list.length > 0) refs[key] = list;
     }
+    const links = tree.links.get(id) ?? [];
     const payload: BinPayload = {
       v: PAYLOAD_VERSION,
       row,
       children,
       refs,
+      ...(links.length > 0 ? { links } : {}),
       meta: opts.meta ?? {},
     };
+    const details = spec.details?.(row, children) ?? "";
     return {
       id: newId(),
       team_id: row.team_id as string,
       entity_type: entityType,
       entity_id: id,
       title: spec.title(row).slice(0, 500),
+      // Only containers carry `details` (20261024120000), so plain entity
+      // deletes don't depend on that column.
+      ...(details ? { details: details.slice(0, 200) } : {}),
       payload,
       storage_objects: spec.storage(row, children),
       deleted_by: ctx.userId,
@@ -354,6 +429,8 @@ export type RestoredItem = {
   row: Row;
   /** The row as it was when deleted (before any restore repair). */
   originalRow: Row;
+  /** Cascaded rows as re-inserted (a restored calendar's events). */
+  children: Record<string, Row[]>;
   meta: Record<string, unknown>;
 };
 
@@ -456,8 +533,111 @@ function parsePayload(bin: BinRow): BinPayload | null {
     row: p.row as Row,
     children: (p.children && typeof p.children === "object" ? p.children : {}) as Record<string, Row[]>,
     refs: (p.refs && typeof p.refs === "object" ? p.refs : {}) as Record<string, string[]>,
+    links: Array.isArray(p.links) ? (p.links as BinLink[]) : [],
     meta: (p.meta && typeof p.meta === "object" ? p.meta : {}) as Record<string, unknown>,
   };
+}
+
+/** Whether `entityId` sits in the bin as `type` (so the user can be told to
+ *  restore it first rather than "it's gone"). */
+async function isBinned(admin: Db, type: RecycleBinEntityType, entityId: string): Promise<boolean> {
+  const { data } = await admin
+    .from("recycle_bin")
+    .select("id")
+    .eq("entity_type", type)
+    .eq("entity_id", entityId)
+    .limit(1);
+  return ((data ?? []) as Row[]).length > 0;
+}
+
+/** Child specs in insert order: every parent level before the levels under
+ *  it, each paired with the table its `fk` points at. */
+function flattenChildren(
+  specs: ChildSpec[],
+  parentTable: string,
+): { spec: ChildSpec; parentTable: string }[] {
+  const out: { spec: ChildSpec; parentTable: string }[] = [];
+  for (const spec of specs) out.push({ spec, parentTable });
+  for (const spec of specs) {
+    if (spec.children?.length) out.push(...flattenChildren(spec.children, spec.table));
+  }
+  return out;
+}
+
+/** Clear nullable references whose target is gone; returns how many rows
+ *  were touched per FK. */
+async function clearMissingRefs(
+  admin: Db,
+  rows: Row[],
+  fks: FkSpec[],
+): Promise<{ fk: FkSpec; count: number }[]> {
+  const out: { fk: FkSpec; count: number }[] = [];
+  for (const fk of fks) {
+    const values = uniqueIds(rows.map((r) => r[fk.column]));
+    if (values.length === 0) continue;
+    const have = await existingIds(admin, fk.table, values);
+    let count = 0;
+    for (const r of rows) {
+      const v = r[fk.column];
+      if (typeof v === "string" && v && !have.has(v)) {
+        r[fk.column] = null;
+        count++;
+      }
+    }
+    if (count > 0) out.push({ fk, count });
+  }
+  return out;
+}
+
+/** The origin triggers (20261002120000) re-classify rows on INSERT: an event
+ *  with source = 'google' / a calendar with an external id becomes "from
+ *  Google" — which would let a later Google disconnect delete a Label
+ *  meeting. Updates don't fire them, so put the snapshot's origin back. */
+async function repairOrigin(admin: Db, table: string, rows: Row[]): Promise<void> {
+  if (table !== "calendar_events" && table !== "calendars") return;
+  const ids = rows
+    .filter((r) => {
+      if (typeof r.origin !== "string" || r.origin === "google") return false;
+      return table === "calendar_events"
+        ? r.source === "google"
+        : r.external_calendar_id !== null && r.external_calendar_id !== undefined;
+    })
+    .map((r) => r.id as string);
+  for (const chunk of chunks(ids)) {
+    await admin.from(table).update({ origin: "crm" }).in("id", chunk);
+  }
+}
+
+/** Insert child rows; when a batch is refused (a unique key taken since —
+ *  e.g. the Google sync re-imported an event), fall back to row by row and
+ *  return the ids that could not come back. */
+async function insertChildren(
+  ctx: EngineCtx,
+  table: string,
+  rows: Row[],
+  key: string,
+): Promise<{ failed: Set<string>; error: PgError | null }> {
+  const failed = new Set<string>();
+  let lastError: PgError | null = null;
+  for (const chunk of chunks(rows, 500)) {
+    const err = await insertWithAuthorRepair(ctx, table, chunk, key);
+    if (!err) continue;
+    for (const r of chunk) {
+      const one = await insertWithAuthorRepair(ctx, table, [r], key);
+      if (one) {
+        lastError = one;
+        failed.add(rowKey(r, key));
+      }
+    }
+  }
+  return { failed, error: lastError };
+}
+
+function rowKey(r: Row, key: string): string {
+  return key
+    .split(",")
+    .map((k) => String(r[k.trim()] ?? ""))
+    .join(":");
 }
 
 /**
@@ -496,7 +676,12 @@ async function restoreOne(
     if (typeof value !== "string" || !value) continue;
     const exists = await existingIds(ctx.admin, fk.table, [value]);
     if (exists.has(value)) continue;
-    if (fk.mode === "fail") return fail(fk.message);
+    if (fk.mode === "fail") {
+      if (fk.binType && fk.binMessage && (await isBinned(ctx.admin, fk.binType, value))) {
+        return fail(fk.binMessage);
+      }
+      return fail(fk.message);
+    }
     row[fk.column] = null;
     warnings.push(`${title}: ${fk.message}`);
   }
@@ -507,6 +692,11 @@ async function restoreOne(
       ? await existingIds(ctx.admin, "calendars", [calId])
       : new Set<string>();
     if (!exists.has(calId)) {
+      if (calId && (await isBinned(ctx.admin, "calendar", calId))) {
+        return fail(
+          "היומן שאליו שייך האירוע נמצא בסל המחזור — יש לשחזר קודם את היומן, ואז את האירוע",
+        );
+      }
       const { data } = await ctx.admin
         .from("calendars")
         .select("id")
@@ -533,19 +723,35 @@ async function restoreOne(
 
   // The entity itself, under its original id.
   let insertError = await insertWithAuthorRepair(ctx, spec.table, [row]);
-  if (insertError && entityType === "document" && isUniqueViolation(insertError) &&
-      /doc_number/.test(`${insertError.message} ${insertError.details ?? ""}`)) {
+  const errText = () => `${insertError?.message ?? ""} ${insertError?.details ?? ""}`;
+  if (
+    insertError &&
+    entityType === "document" &&
+    isUniqueViolation(insertError) &&
+    /doc_number/.test(errText())
+  ) {
     // The number was handed to a newer document meanwhile.
     row.doc_number = await nextFreeDocNumber(ctx.admin, bin.team_id);
     warnings.push(`${title}: מספר המסמך כבר היה בשימוש — המסמך שוחזר כ-${row.doc_number}`);
     insertError = await insertWithAuthorRepair(ctx, spec.table, [row]);
   }
+  if (
+    insertError &&
+    entityType === "calendar" &&
+    isUniqueViolation(insertError) &&
+    /external/.test(errText()) &&
+    row.external_calendar_id
+  ) {
+    // The Google sync re-created its mirror of this Google calendar while it
+    // sat in the bin; the restored one comes back as a Label calendar.
+    row.external_calendar_id = null;
+    warnings.push(`${title}: היומן כבר סונכרן מחדש מ-Google — שוחזר כיומן של Label`);
+    insertError = await insertWithAuthorRepair(ctx, spec.table, [row]);
+  }
   if (insertError) {
     if (isUniqueViolation(insertError)) {
       const live = await existingIds(ctx.admin, spec.table, [bin.entity_id]);
-      const resynced =
-        entityType === "calendar_event" &&
-        /external/.test(`${insertError.message} ${insertError.details ?? ""}`);
+      const resynced = entityType === "calendar_event" && /external/.test(errText());
       if (live.has(bin.entity_id) || resynced) {
         // Already back (restored twice, or the Google sync re-imported the
         // event) — the bin entry is stale.
@@ -560,31 +766,26 @@ async function restoreOne(
     }
     return fail(`השחזור נכשל: ${insertError.message}`);
   }
+  await repairOrigin(ctx.admin, spec.table, [row]);
 
-  // calendar_events_origin_on_insert (20261002120000) stamps origin = 'google'
-  // on any insert with source = 'google' — which would turn a Label meeting
-  // that had been pushed to Google into a "Google" one, and a later Google
-  // disconnect would delete it. Updates don't fire it, so put origin back.
-  if (
-    entityType === "calendar_event" &&
-    row.source === "google" &&
-    typeof row.origin === "string" &&
-    row.origin !== "google"
-  ) {
-    await ctx.admin
-      .from("calendar_events")
-      .update({ origin: row.origin })
-      .eq("id", bin.entity_id);
-  }
-
-  // Cascaded children, under their original ids.
-  for (const child of spec.children) {
-    let rows = (payload.children[child.table] ?? []).filter(
-      (c) =>
-        c && typeof c === "object" &&
-        c[child.fk] === bin.entity_id &&
-        (c.team_id === undefined || c.team_id === null || c.team_id === bin.team_id),
-    );
+  // Cascaded rows, under their original ids — level by level, each only under
+  // parents that actually came back.
+  const flat = flattenChildren(spec.children, spec.table);
+  const restoredIds = new Map<string, Set<string>>([
+    [spec.table, new Set([bin.entity_id])],
+  ]);
+  const restoredChildren: Record<string, Row[]> = {};
+  for (const { spec: child, parentTable } of flat) {
+    const parents = restoredIds.get(parentTable) ?? new Set<string>();
+    let rows = (payload.children[child.table] ?? [])
+      .filter(
+        (c) =>
+          !!c &&
+          typeof c === "object" &&
+          parents.has(c[child.fk] as string) &&
+          (c.team_id === undefined || c.team_id === null || c.team_id === bin.team_id),
+      )
+      .map((c) => ({ ...c }));
     for (const req of child.requires ?? []) {
       const have = await existingIds(
         ctx.admin,
@@ -595,35 +796,64 @@ async function restoreOne(
       if (kept.length < rows.length) warnings.push(`${title}: ${req.message}`);
       rows = kept;
     }
+    for (const { fk, count } of await clearMissingRefs(ctx.admin, rows, child.fks ?? [])) {
+      warnings.push(`${title}: ${fk.message}${count > 1 ? ` (${count})` : ""}`);
+    }
     if (rows.length === 0) continue;
-    let failedChild: PgError | null = null;
-    for (const chunk of chunks(rows, 500)) {
-      failedChild = await insertWithAuthorRepair(ctx, child.table, chunk, child.key);
-      if (failedChild) break;
+    const { failed, error } = await insertChildren(ctx, child.table, rows, child.key);
+    if (failed.size > 0) {
+      const resynced =
+        child.table === "calendar_events" &&
+        isUniqueViolation(error) &&
+        /external/.test(`${error?.message ?? ""} ${error?.details ?? ""}`);
+      warnings.push(
+        resynced
+          ? `${title}: ${failed.size === 1 ? "אירוע אחד כבר קיים" : `${failed.size} אירועים כבר קיימים`} ביומן (סונכרנו מחדש מ-Google) ולא שוחזרו שוב`
+          : `${title}: ${failed.size} מהרשומות המקושרות לא שוחזרו${error ? ` (${error.message})` : ""}`,
+      );
     }
-    if (failedChild) {
-      warnings.push(`${title}: חלק מהנתונים המקושרים לא שוחזרו (${failedChild.message})`);
-    }
+    const back = rows.filter((r) => !failed.has(rowKey(r, child.key)));
+    await repairOrigin(ctx.admin, child.table, back);
+    restoredChildren[child.table] = back;
+    restoredIds.set(
+      child.table,
+      new Set(back.map((r) => r.id).filter((v): v is string => typeof v === "string")),
+    );
   }
 
   // References that ON DELETE SET NULL blanked — re-attached only where the
   // referencing row still exists and was not re-linked to something else.
-  for (const [key, ids] of Object.entries(payload.refs)) {
-    const [table, column] = key.split(".");
-    const spec2 = spec.refs.find((r) => r.table === table && r.column === column);
-    if (!spec2 || !Array.isArray(ids) || ids.length === 0) continue;
+  let relinkFailed = false;
+  const relink = async (table: string, column: string, value: string, ids: string[]) => {
     for (const chunk of chunks(uniqueIds(ids))) {
       const { error } = await ctx.admin
         .from(table)
-        .update({ [column]: bin.entity_id })
+        .update({ [column]: value })
         .in("id", chunk)
         .is(column, null);
       if (error) {
-        warnings.push(`${title}: חלק מהקישורים לא שוחזרו`);
-        break;
+        relinkFailed = true;
+        return;
       }
     }
+  };
+  for (const [key, ids] of Object.entries(payload.refs)) {
+    const [table, column] = key.split(".");
+    if (!spec.refs.some((r) => r.table === table && r.column === column)) continue;
+    if (Array.isArray(ids) && ids.length > 0) await relink(table, column, bin.entity_id, ids);
   }
+  const allowedLinks = new Set<string>();
+  for (const { spec: child } of flat) {
+    for (const r of child.refs ?? []) allowedLinks.add(`${child.table}|${r.table}.${r.column}`);
+  }
+  for (const link of payload.links ?? []) {
+    if (!allowedLinks.has(`${link.of}|${link.table}.${link.column}`)) continue;
+    if (!restoredIds.get(link.of)?.has(link.value)) continue;
+    if (Array.isArray(link.ids) && link.ids.length > 0) {
+      await relink(link.table, link.column, link.value, link.ids);
+    }
+  }
+  if (relinkFailed) warnings.push(`${title}: חלק מהקישורים לא שוחזרו`);
 
   const { error: binDelError } = await ctx.admin
     .from("recycle_bin")
@@ -642,6 +872,7 @@ async function restoreOne(
     entityId: bin.entity_id,
     row,
     originalRow: payload.row,
+    children: restoredChildren,
     meta: payload.meta,
   });
 }
@@ -882,16 +1113,24 @@ export async function purgeExpiredBinRows(
 export async function listBinRows(user: Db, teamId: string): Promise<RecycleBinItem[]> {
   const out: RecycleBinItem[] = [];
   let from = 0;
-  for (let i = 0; i < 20; i++) {
+  // `details` arrives with 20261024120000; until then list without it.
+  let withDetails = true;
+  for (let i = 0; i < 21; i++) {
     const { data, error } = await user
       .from("recycle_bin")
-      .select("id, entity_type, entity_id, title, deleted_by_name, deleted_at, purge_after")
+      .select(
+        `id, entity_type, entity_id, title, ${withDetails ? "details, " : ""}deleted_by_name, deleted_at, purge_after`,
+      )
       .eq("team_id", teamId)
       .order("deleted_at", { ascending: false })
       .order("id", { ascending: true })
       .range(from, from + PAGE - 1);
+    if (error && withDetails && /details/.test((error as PgError).message)) {
+      withDetails = false;
+      continue;
+    }
     if (error) break;
-    const page = (data ?? []) as Row[];
+    const page = (data ?? []) as unknown as Row[];
     if (page.length === 0) break;
     for (const r of page) {
       if (!isRecycleBinEntityType(r.entity_type)) continue;
@@ -900,6 +1139,7 @@ export async function listBinRows(user: Db, teamId: string): Promise<RecycleBinI
         entityType: r.entity_type,
         entityId: String(r.entity_id),
         title: String(r.title ?? ""),
+        details: String(r.details ?? ""),
         deletedAt: String(r.deleted_at ?? ""),
         purgeAfter: String(r.purge_after ?? ""),
         deletedByName: String(r.deleted_by_name ?? ""),

@@ -538,13 +538,52 @@ export function CalendarView({
     setCalendars((p) => p.map((c) => (c.id === id ? res.data! : c)));
   };
   const handleDeleteCalendar = async (id: string) => {
+    // Recycle Bin — the calendar and its events leave the grid at once; the
+    // server moves them to the bin as one entry, and "ביטול" restores all.
+    const removedCal = calendars.find((c) => c.id === id);
+    if (!removedCal) return;
+    const removedEvents = events.filter((e) => e.calendarId === id);
+    const takeOut = () => {
+      setCalendars((p) => p.filter((c) => c.id !== id));
+      setEvents((p) => p.filter((e) => e.calendarId !== id));
+    };
+    const putBack = () => {
+      setCalendars((p) =>
+        p.some((c) => c.id === id)
+          ? p
+          : [...p, removedCal].sort((a, b) => a.position - b.position),
+      );
+      setEvents((p) => {
+        const have = new Set(p.map((e) => e.id));
+        return [...p, ...removedEvents.filter((e) => !have.has(e.id))];
+      });
+    };
+    takeOut();
     const res = await deleteCalendarAction(id);
     if (res.error) {
+      putBack();
       showToast(res.error);
       return;
     }
-    setCalendars((p) => p.filter((c) => c.id !== id));
-    setEvents((p) => p.filter((e) => e.calendarId !== id));
+    const binIds = res.binIds ?? [];
+    showToastRaw({
+      message: MOVED_TO_BIN_MESSAGE,
+      variant: "success",
+      ...(binIds.length > 0
+        ? {
+            undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+            onUndo: () => {
+              putBack();
+              void restoreFromBin(binIds).then((r) => {
+                if (r.error) {
+                  takeOut();
+                  showToastRaw({ message: r.error, variant: "error" });
+                }
+              });
+            },
+          }
+        : {}),
+    });
   };
   const handleCreateEvent = async (input: {
     calendarId: string;
@@ -1992,7 +2031,7 @@ function DeleteCalendarConfirmDialog({
               <WarningGlyph size={16} className="text-[#FF2056]" />
             </div>
             <p className="text-[13px] leading-6 text-[var(--color-fg-muted)]">
-              כל האירועים השייכים ליומן הזה יימחקו לצמיתות. פעולה זו בלתי הפיכה.
+              היומן וכל האירועים השייכים אליו יועברו לסל המחזור, ויישמרו בו 30 יום לפני מחיקה לצמיתות.
             </p>
           </div>
         </div>

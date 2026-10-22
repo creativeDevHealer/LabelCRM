@@ -29,6 +29,11 @@ import {
 } from "@/lib/teams/send-invitation-email";
 import { billingGateError, billingReadGateError } from "@/lib/billing/access";
 import { syncSeatsAction } from "@/app/dashboard/settings/stripe-billing-actions";
+import {
+  ROLE_MANAGEMENT_FORBIDDEN,
+  roleManagementContext,
+} from "@/lib/db/role-management";
+import { checkRoleChange, type RoleChange } from "@/lib/permissions/role-guards";
 
 const touch = () => revalidatePath("/dashboard/users");
 
@@ -114,11 +119,26 @@ export async function listActiveTeamMembersAction(): Promise<TeamMember[]> {
 
 /* ----------------------- Roles ----------------------- */
 
+/**
+ * Admins manage roles (Ron, 2026-10-23): the owner OR an admin (a role with
+ * the `architecture_changes` capability) may create / edit / delete roles.
+ * Checked here for a clear message, then enforced again by the team_roles
+ * RLS + guard trigger (migration 20261024130000). Null = allowed.
+ */
+async function authorizeRoleChange(change: RoleChange): Promise<string | null> {
+  const ctx = await roleManagementContext();
+  if (!ctx) return "לא מחובר";
+  if (!ctx.allowed) return ROLE_MANAGEMENT_FORBIDDEN;
+  return checkRoleChange(change, ctx.guard);
+}
+
 export async function createRoleAction(
   input: TeamRoleInput,
 ): Promise<{ data?: TeamRole; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const denied = await authorizeRoleChange({ op: "create" });
+  if (denied) return { error: denied };
   const res = await createTeamRole(input);
   if (!res.error) touch();
   return res;
@@ -130,6 +150,12 @@ export async function updateRoleAction(
 ): Promise<{ data?: TeamRole; error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const denied = await authorizeRoleChange({
+    op: "update",
+    roleId: id,
+    nextAdmin: patch.systemPermissions?.architecture_changes,
+  });
+  if (denied) return { error: denied };
   const res = await updateTeamRole(id, patch);
   if (!res.error) touch();
   return res;
@@ -140,6 +166,8 @@ export async function deleteRoleAction(
 ): Promise<{ error?: string }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
+  const denied = await authorizeRoleChange({ op: "delete", roleId: id });
+  if (denied) return { error: denied };
   const res = await deleteTeamRole(id);
   if (!res.error) touch();
   return res;

@@ -19,6 +19,7 @@ import { Toast, Toaster, useToast } from "@/components/ui/Toast";
 import { useUndoableDelete } from "@/lib/use-delayed-delete";
 import { binRemover, restoreFromBin } from "@/lib/recycle-bin/client";
 import {
+  MOVED_TO_BIN_MESSAGE,
   MOVED_TO_BIN_UNDO_LABEL,
   movedToBinMessage,
 } from "@/lib/recycle-bin/types";
@@ -1794,17 +1795,61 @@ export function PipelinesView({
       showToast("חייב להישאר לפחות פרויקט אחד");
       return;
     }
+    // Recycle Bin — the pipeline (and every project in it) leaves the page
+    // at once; the server moves it to the bin as one entry, and "ביטול"
+    // restores the whole thing.
+    const removedPipeline = pipelines.find((p) => p.id === id);
+    if (!removedPipeline) return;
+    const removedItems = items.filter((i) => i.pipelineId === id);
+    const wasActive = activePipelineId === id;
+    const remaining = pipelines.filter((p) => p.id !== id);
+    const putBack = () => {
+      setPipelines((prev) =>
+        prev.some((p) => p.id === id)
+          ? prev
+          : [...prev, removedPipeline].sort((a, b) => a.position - b.position),
+      );
+      setItems((prev) => {
+        const have = new Set(prev.map((i) => i.id));
+        return [...prev, ...removedItems.filter((i) => !have.has(i.id))];
+      });
+    };
+    const takeOut = () => {
+      setPipelines((prev) => prev.filter((p) => p.id !== id));
+      setItems((prev) => prev.filter((i) => i.pipelineId !== id));
+    };
+    takeOut();
+    if (wasActive) setActivePipelineId(remaining[0]?.id ?? "");
+    setPipelineConfigPipeline(null);
+
     const res = await deletePipelineAction(id);
     if (res.error) {
-      showToast(res.error);
+      putBack();
+      if (wasActive) setActivePipelineId(id);
+      setErrorToast(res.error);
       return;
     }
-    const remaining = pipelines.filter((p) => p.id !== id);
-    setPipelines(remaining);
-    setItems((prev) => prev.filter((i) => i.pipelineId !== id));
-    if (activePipelineId === id) setActivePipelineId(remaining[0]?.id ?? "");
-    setPipelineConfigPipeline(null);
-    showToast("הפרויקט נמחק");
+    const binIds = res.binIds ?? [];
+    showToastRaw({
+      message: MOVED_TO_BIN_MESSAGE,
+      variant: "success",
+      ...(binIds.length > 0
+        ? {
+            undoLabel: MOVED_TO_BIN_UNDO_LABEL,
+            onUndo: () => {
+              putBack();
+              setActivePipelineId(id);
+              void restoreFromBin(binIds).then((r) => {
+                if (r.error) {
+                  takeOut();
+                  setActivePipelineId(remaining[0]?.id ?? "");
+                  setErrorToast(r.error);
+                }
+              });
+            },
+          }
+        : {}),
+    });
   };
 
   // Render ----------------------------------------------------------------

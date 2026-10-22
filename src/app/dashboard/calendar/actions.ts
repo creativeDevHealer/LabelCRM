@@ -232,9 +232,10 @@ export async function updateCalendarAction(
   return res;
 }
 
+/** Moves the calendar and its events to the Recycle Bin; `binIds` undo it. */
 export async function deleteCalendarAction(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const gate = await billingGateError();
   if (gate) return { error: gate };
   const res = await deleteCalendar(id);

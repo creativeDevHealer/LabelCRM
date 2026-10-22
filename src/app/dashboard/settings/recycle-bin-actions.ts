@@ -20,6 +20,8 @@ const ENTITY_PATH: Record<RecycleBinEntityType, string> = {
   task: "/dashboard/tasks",
   document: "/dashboard/documents",
   calendar_event: "/dashboard/calendar",
+  pipeline: "/dashboard/pipeline",
+  calendar: "/dashboard/calendar",
 };
 
 function validIds(ids: unknown): string[] | null {

@@ -70,6 +70,7 @@ import {
   updateMemberAction,
 } from "@/app/dashboard/users/actions";
 import { usePermissions } from "@/lib/permissions/PermissionsProvider";
+import { canManageTeamRoles } from "@/lib/permissions/types";
 import { loadSegments, saveSegments } from "@/lib/segments-storage";
 import { createPortal } from "react-dom";
 
@@ -186,7 +187,11 @@ export function UsersView({
   currentUserEmail?: string;
 }) {
   // Roster is readable by team members, but only the owner manages it.
-  const { isOwner } = usePermissions();
+  const permissions = usePermissions();
+  const { isOwner } = permissions;
+  // Roles ("ניהול תפקידים") — owner or admin (Ron, 2026-10-23). Enforced by
+  // the role actions + team_roles RLS; this only decides what renders.
+  const canManageRoles = canManageTeamRoles(permissions);
   /* ---------------- core state ---------------- */
   const [members, setMembers] = React.useState<TeamMember[]>(initialMembers);
   const [roles, setRoles] = React.useState<TeamRole[]>(initialRoles);
@@ -843,24 +848,28 @@ export function UsersView({
             ניהול אנשי צוות, הגדרת מנהלים, הרשאות וגישה למערכת
           </p>
         </div>
-        {isOwner && (
+        {(isOwner || canManageRoles) && (
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setRolesDialogOpen(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-2xl border border-[var(--color-border)] bg-white px-4 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
-            >
-              <ShieldGlyph />
-              <span>ניהול תפקידים</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNewUserOpen(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-2xl bg-[#0F1115] px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
-            >
-              <span aria-hidden="true">+</span>
-              <span>משתמש חדש</span>
-            </button>
+            {canManageRoles && (
+              <button
+                type="button"
+                onClick={() => setRolesDialogOpen(true)}
+                className="inline-flex h-10 items-center gap-2 rounded-2xl border border-[var(--color-border)] bg-white px-4 text-[14px] font-semibold text-[var(--color-fg)] transition-colors hover:bg-[var(--color-bg-soft)]"
+              >
+                <ShieldGlyph />
+                <span>ניהול תפקידים</span>
+              </button>
+            )}
+            {isOwner && (
+              <button
+                type="button"
+                onClick={() => setNewUserOpen(true)}
+                className="inline-flex h-10 items-center gap-2 rounded-2xl bg-[#0F1115] px-4 text-[14px] font-semibold text-white transition-opacity hover:opacity-90"
+              >
+                <span aria-hidden="true">+</span>
+                <span>משתמש חדש</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1595,7 +1604,7 @@ export function UsersView({
         />
       )}
 
-      {rolesDialogOpen && (
+      {rolesDialogOpen && canManageRoles && (
         <RoleManagementDialog
           roles={roles}
           onClose={() => setRolesDialogOpen(false)}

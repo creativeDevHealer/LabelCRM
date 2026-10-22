@@ -297,8 +297,15 @@ export function RecycleBinTab() {
                             ariaLabel={`בחירת ${it.title}`}
                           />
                         </td>
-                        <td className="max-w-[260px] truncate px-4 py-3 font-semibold text-[var(--color-fg)]" title={it.title}>
-                          {it.title || "—"}
+                        <td className="max-w-[260px] px-4 py-3" title={it.title}>
+                          <div className="truncate font-semibold text-[var(--color-fg)]">
+                            {it.title || "—"}
+                          </div>
+                          {it.details && (
+                            <div className="truncate text-[12px] text-[var(--color-fg-muted)]">
+                              {it.details}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
                           <span className="inline-flex items-center rounded-full bg-[var(--color-bg-soft)] px-2.5 py-0.5 text-[12px] font-semibold text-[var(--color-fg-muted)]">

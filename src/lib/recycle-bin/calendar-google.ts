@@ -29,15 +29,34 @@ import type { RestoredItem } from "@/lib/recycle-bin/engine";
 
 type EventRowArg = Parameters<typeof rowToEvent>[0];
 
+/** One restored event: a single bin entry, or one event of a restored
+ *  calendar (which shares the calendar entry's meta). */
+type EventEntry = {
+  row: Record<string, unknown>;
+  originalRow: Record<string, unknown>;
+  meta: Record<string, unknown>;
+};
+
+function eventEntries(items: RestoredItem[]): EventEntry[] {
+  const out: EventEntry[] = [];
+  for (const i of items) {
+    if (i.entityType === "calendar_event") {
+      out.push({ row: i.row, originalRow: i.originalRow, meta: i.meta });
+    } else if (i.entityType === "calendar") {
+      for (const ev of i.children.calendar_events ?? []) {
+        out.push({ row: ev, originalRow: ev, meta: i.meta });
+      }
+    }
+  }
+  return out.filter(
+    (e) => typeof e.originalRow.external_id === "string" && e.originalRow.external_id,
+  );
+}
+
 export async function resyncRestoredCalendarEvents(
   items: RestoredItem[],
 ): Promise<string[]> {
-  const events = items.filter(
-    (i) =>
-      i.entityType === "calendar_event" &&
-      typeof i.originalRow.external_id === "string" &&
-      i.originalRow.external_id,
-  );
+  const events = eventEntries(items);
   if (events.length === 0) return [];
 
   const warnings: string[] = [];
@@ -67,19 +86,24 @@ export async function resyncRestoredCalendarEvents(
 
   const toPush = events.filter((e) => e.meta.googleDeleted === true);
   if (toPush.length === 0) return warnings;
-  const title = (e: RestoredItem) =>
+  const title = (e: EventEntry) =>
     String(e.row.title ?? "").trim() || "אירוע ללא כותרת";
+  const report = (failedEvents: EventEntry[], why: string) => {
+    if (failedEvents.length === 0) return;
+    warnings.push(
+      failedEvents.length === 1
+        ? `"${title(failedEvents[0])}" שוחזר ב-Label בלבד — ${why}`
+        : `${failedEvents.length} אירועים שוחזרו ב-Label בלבד — ${why}`,
+    );
+  };
 
   if (!cfg) {
-    for (const e of toPush) {
-      warnings.push(
-        `"${title(e)}" שוחזר ב-Label בלבד — אין חיבור פעיל ל-Google Calendar, ולכן לא נוצר מחדש ב-Google`,
-      );
-    }
+    report(toPush, "אין חיבור פעיל ל-Google Calendar, ולכן לא נוצרו מחדש ב-Google");
     return warnings;
   }
 
   const calendars = await listCalendars();
+  const failed: EventEntry[] = [];
   for (const e of toPush) {
     try {
       const event = rowToEvent(e.row as unknown as EventRowArg);
@@ -91,10 +115,9 @@ export async function resyncRestoredCalendarEvents(
         sourceCalendarId: pushed.sourceCalendarId,
       });
     } catch {
-      warnings.push(
-        `"${title(e)}" שוחזר ב-Label, אך יצירתו מחדש ב-Google Calendar נכשלה`,
-      );
+      failed.push(e);
     }
   }
+  report(failed, "יצירתם מחדש ב-Google Calendar נכשלה");
   return warnings;
 }

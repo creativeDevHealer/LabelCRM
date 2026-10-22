@@ -49,6 +49,7 @@ function item(meta: Record<string, unknown>, externalId: string | null = "g-old"
     entityId: "e-1",
     row: { id: "e-1", title: "פגישה", calendar_id: "cal-1", external_id: meta.googleDeleted ? null : externalId },
     originalRow: { id: "e-1", title: "פגישה", external_id: externalId },
+    children: {},
     meta,
   };
 }

@@ -260,15 +260,19 @@ export async function updatePipeline(
   return { data: rowToPipeline(data as PipelineRow) };
 }
 
+/**
+ * Recycle Bin — the whole pipeline (stages config, every project with its
+ * timeline, attachments and links) moves to the bin as ONE entry; `binIds`
+ * restore it in one go.
+ */
 export async function deletePipeline(
   id: string,
-): Promise<{ error?: string }> {
+): Promise<{ error?: string; binIds?: string[] }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
-  const supabase = await createClient();
-  const { error } = await supabase.from("pipelines").delete().eq("id", id);
-  if (error) return { error: error.message };
-  return {};
+  const res = await moveToRecycleBin("pipeline", [id]);
+  if (res.movedIds.length === 0) return { error: res.error ?? "המחיקה נכשלה" };
+  return { binIds: res.binIds };
 }
 
 export async function duplicatePipeline(

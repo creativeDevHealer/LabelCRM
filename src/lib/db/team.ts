@@ -202,11 +202,16 @@ export async function createTeamRole(
 ): Promise<{ data?: TeamRole; error?: string }> {
   const userId = await getUserId();
   if (!userId) return { error: "לא מחובר" };
+  // Roles belong to the CURRENT team's owner workspace — an admin creating a
+  // role creates it there, not under their own account (RLS:
+  // can_manage_team_roles).
+  const team = await getCurrentTeam();
+  if (!team) return { error: "לא נבחר צוות" };
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("team_roles")
     .insert({
-      workspace_user_id: userId,
+      workspace_user_id: team.ownerUserId,
       name: input.name?.trim() || "תפקיד חדש",
       is_system: false,
       module_permissions: input.modulePermissions ?? emptyModulePermissions(),
@@ -223,6 +228,8 @@ export async function updateTeamRole(
   id: string,
   patch: TeamRoleInput,
 ): Promise<{ data?: TeamRole; error?: string }> {
+  const team = await getCurrentTeam();
+  if (!team) return { error: "לא נבחר צוות" };
   const supabase = await createClient();
   const row: Record<string, unknown> = {};
   if (patch.name !== undefined) row.name = patch.name.trim();
@@ -234,11 +241,16 @@ export async function updateTeamRole(
     .from("team_roles")
     .update(row)
     .eq("id", id)
+    // Only the current team's roles — an admin of several workspaces must
+    // not edit another workspace's role through this one's screen.
+    .eq("workspace_user_id", team.ownerUserId)
     .select(ROLE_SELECT)
     .single();
   if (error || !data) return { error: error?.message ?? "עדכון נכשל" };
   // If the name changed, refresh the cached `role_name` on every member
   // pointing at this role so the grid stays in sync without a join.
+  // (Owner-only under RLS; migration 20261024130000 also does this in a
+  // trigger so it holds when an admin renames the role.)
   if (patch.name !== undefined) {
     await supabase
       .from("team_members")
@@ -251,11 +263,20 @@ export async function updateTeamRole(
 export async function deleteTeamRole(
   id: string,
 ): Promise<{ error?: string }> {
+  const team = await getCurrentTeam();
+  if (!team) return { error: "לא נבחר צוות" };
   const supabase = await createClient();
   // RLS forbids deleting system roles via its policy, so a custom role can
-  // be removed but the four seeded ones are safe.
-  const { error } = await supabase.from("team_roles").delete().eq("id", id);
+  // be removed but the four seeded ones are safe. Ask for the deleted id
+  // back: an RLS-filtered delete is a silent no-op, not an error.
+  const { data: gone, error } = await supabase
+    .from("team_roles")
+    .delete()
+    .eq("id", id)
+    .eq("workspace_user_id", team.ownerUserId)
+    .select("id");
   if (error) return { error: error.message };
+  if (!gone || gone.length === 0) return { error: "מחיקה נכשלה" };
   // Clear role_id on any orphaned members.
   await supabase
     .from("team_members")

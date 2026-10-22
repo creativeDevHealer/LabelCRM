@@ -380,7 +380,7 @@ export function RoleManagementDialog({
                     />
                     <ToggleRow
                       title="עריכת ארכיטקטורה והגדרות"
-                      subtitle="מאפשר למשתמש ליצור פילוחים ציבוריים, להגדיר פייפליינים וכו׳."
+                      subtitle="מאפשר למשתמש ליצור פילוחים ציבוריים, להגדיר פייפליינים וכו׳ — וגם לנהל תפקידים והרשאות (מנהל מערכת)."
                       checked={
                         draft.systemPermissions.architecture_changes
                       }
